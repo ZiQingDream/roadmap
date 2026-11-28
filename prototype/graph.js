@@ -6,6 +6,7 @@
   const COLUMN_GAP = 52;
   const ROW_GAP = 31;
   const PLOT_DAY_WIDTH = 86;
+  const DEFAULT_TIMELINE_MIN_SCALE = 0.035;
   const TIMELINE_ROW_HEIGHT = 49;
   const DAY_MILLISECONDS = 86400000;
 
@@ -124,6 +125,17 @@
     }
   }
 
+  function revealFocusedButton(event, viewport, reveal) {
+    if (!event.target.matches("button:focus-visible")) return;
+    const box = event.target.getBoundingClientRect();
+    const view = viewport.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const dx = x < view.left || x > view.right ? view.left + view.width / 2 - x : 0;
+    const dy = y < view.top || y > view.bottom ? view.top + view.height / 2 - y : 0;
+    if (dx || dy) reveal(dx, dy);
+  }
+
   function zoomControls(change, fit) {
     const group = element("div", "pm-diagram-zoom");
     const scale = element("output", "pm-diagram-percentage");
@@ -221,31 +233,40 @@
     return signals;
   }
 
-  function graphCard(node, item, plan, reference, foldable, expanded, select, toggle) {
+  function graphCard(node, item, plan, externalLink, foldable, expanded, select, toggle) {
     const wrapper = element("div", "pm-flow-node");
     const milestone = node.kind === "milestone";
-    const parent = !reference && Boolean(item.children?.length);
+    const parent = !externalLink && Boolean(item.children?.length);
     const card = element("button", "pm-flow-card");
     card.type = "button";
     card.dataset.nodeId = node.id;
-    card.dataset.reference = String(reference);
+    card.dataset.reference = String(Boolean(externalLink?.reference));
     card.classList.toggle("pm-flow-card--milestone", milestone);
-    card.classList.toggle("pm-flow-card--reference", reference);
+    card.classList.toggle("pm-flow-card--external", Boolean(externalLink));
     card.classList.toggle("pm-flow-card--foldable", foldable);
 
     const header = element("div", "pm-flow-card-header");
     const glyph = element(
       "span",
       "pm-flow-card-glyph",
-      milestone ? "◇" : reference ? "↗" : parent ? "▤" : "□"
+      milestone ? "◇" : externalLink ? "↗" : parent ? "▤" : "□"
     );
     glyph.setAttribute("aria-hidden", "true");
     const heading = element("div", "pm-flow-card-heading");
     const title = element("strong", "pm-flow-card-title", node.title);
     title.title = node.title;
-    const details = element("span", "pm-flow-card-kind", reference ? plan : milestone ? "里程碑" : "");
-    if (node.parentId && !reference) details.textContent = "子任务";
-    if (parent) details.textContent = `子任务 ${item.progress.done}/${item.progress.total}`;
+    const details = element("span", "pm-flow-card-kind");
+    if (externalLink) {
+      const role = externalLink.reference ? "引用节点" : "跨计划后续";
+      details.textContent = `${role} · ${plan}`;
+      details.title = details.textContent;
+    } else if (parent) {
+      details.textContent = `子任务 ${item.progress.done}/${item.progress.total}`;
+    } else if (node.parentId) {
+      details.textContent = "子任务";
+    } else if (milestone) {
+      details.textContent = "里程碑";
+    }
     heading.append(title, details);
     header.append(glyph, heading);
 
@@ -282,6 +303,17 @@
     const model = getGraphData(project, scope);
     const plans = new Map(project.plans.map(plan => [plan.id, plan.name]));
     const automatic = graphLayout(model, project, scope);
+    const externalLinks = new Map();
+    for (const {from, to} of model.edges) {
+      const fromLocal = model.local.has(from);
+      if (fromLocal === model.local.has(to)) continue;
+      const externalId = fromLocal ? to : from;
+      const localId = fromLocal ? from : to;
+      const link = externalLinks.get(externalId) ?? {localIds: new Set(), reference: false};
+      link.localIds.add(localId);
+      link.reference ||= !fromLocal;
+      externalLinks.set(externalId, link);
+    }
     const state = {
       ...options.view,
       positions: {...options.view?.positions},
@@ -297,6 +329,8 @@
 
     const shell = element("section", "pm-diagram pm-flow");
     shell.setAttribute("aria-label", scope === "all" ? "项目总图" : "计划图");
+    shell.style.setProperty("--graph-card-width", `${CARD_WIDTH}px`);
+    shell.style.setProperty("--graph-card-height", `${CARD_HEIGHT}px`);
     const surface = element("div", "pm-diagram-surface pm-flow-surface");
     surface.tabIndex = 0;
     surface.setAttribute("aria-label", "画布，可拖动空白处平移，使用滚轮缩放");
@@ -311,7 +345,7 @@
     const footer = element("div", "pm-diagram-toolbar pm-flow-toolbar");
     const legend = element("div", "pm-diagram-legend");
     for (const [kind, label] of [
-      ["task", "任务"], ["milestone", "里程碑"], ["reference", "引用节点"], ["dependency", "依赖方向"]
+      ["task", "任务"], ["milestone", "里程碑"], ["external", "引用节点 / 跨计划后续"], ["dependency", "依赖方向"]
     ]) {
       const key = element("span", "pm-diagram-key", label);
       key.prepend(element("span", `pm-diagram-swatch pm-diagram-swatch--${kind}`));
@@ -361,7 +395,6 @@
         zone.style.width = `${outer.width + 44}px`;
         zone.style.top = `${area.top - 38}px`;
         zone.style.height = `${area.height + 57}px`;
-        zone.dataset.planId = plan.id;
         zone.classList.toggle("pm-flow-zone--alternate", index % 2 === 1);
         zone.append(element("h3", "pm-flow-zone-title", plan.name));
         zoneLayer.append(zone);
@@ -414,6 +447,25 @@
       wrapper.style.top = `${point.y}px`;
     }
 
+    function externalPosition(id, link, visible) {
+      const origin = automatic[id];
+      let nearestId;
+      let nearestDistance = Infinity;
+      // Anchor to the nearest visible neighbor in the default layout so dragging never changes the anchor.
+      for (const localId of link.localIds) {
+        if (!visible.has(localId)) continue;
+        const local = automatic[localId];
+        const distance = Math.hypot(local.x - origin.x, local.y - origin.y);
+        if (distance >= nearestDistance) continue;
+        nearestDistance = distance;
+        nearestId = localId;
+      }
+      const moved = state.positions[nearestId];
+      if (!moved) return origin;
+      const anchor = automatic[nearestId];
+      return {x: origin.x + moved.x - anchor.x, y: origin.y + moved.y - anchor.y};
+    }
+
     function updateCardSelection() {
       markSelection(cardLayer, selectedId);
       for (const [id, wrapper] of cards) {
@@ -428,8 +480,11 @@
       cards = new Map();
       for (const node of model.nodes) {
         if (!visible.has(node.id)) continue;
-        const reference = !model.local.has(node.id);
-        const point = {node, ...(reference ? automatic[node.id] : state.positions[node.id] ?? automatic[node.id])};
+        const externalLink = externalLinks.get(node.id);
+        const position = externalLink
+          ? externalPosition(node.id, externalLink, visible)
+          : state.positions[node.id] ?? automatic[node.id];
+        const point = {node, ...position};
         points.set(node.id, point);
         const item = analysis.items[node.id];
         const open = state.expanded.includes(node.id);
@@ -437,8 +492,8 @@
           node,
           item,
           plans.get(node.planId),
-          reference,
-          scope !== "all" && !reference && item.children.length > 0,
+          externalLink,
+          scope !== "all" && !externalLink && item.children.length > 0,
           open,
           () => {
             if (!ignoreClick) onSelect?.(node.id);
@@ -446,7 +501,7 @@
           () => {
             state.expanded = open ? state.expanded.filter(id => id !== node.id) : [...state.expanded, node.id];
             renderCards();
-            cards.get(node.id)?.querySelector(".pm-flow-fold")?.focus();
+            cards.get(node.id)?.querySelector(".pm-flow-fold")?.focus({preventScroll: true});
             publish();
           }
         );
@@ -524,6 +579,12 @@
       points.set(id, point);
       state.positions[id] = {x: point.x, y: point.y};
       positionCard(cards.get(id), point);
+      for (const [externalId, link] of externalLinks) {
+        const related = points.get(externalId);
+        if (!related || !link.localIds.has(id)) continue;
+        Object.assign(related, externalPosition(externalId, link, points));
+        positionCard(cards.get(externalId), related);
+      }
       renderZones();
       renderLinks();
     }
@@ -555,6 +616,14 @@
     surface.addEventListener("pointercancel", endDrag);
     surface.addEventListener("lostpointercapture", endDrag);
     surface.addEventListener("keydown", keyPan);
+    cardLayer.addEventListener("focusin", event => {
+      const camera = state.camera;
+      if (!camera) return;
+      revealFocusedButton(event, surface, (dx, dy) => {
+        moveCamera({...camera, x: camera.x + dx, y: camera.y + dy});
+        publish();
+      });
+    });
     renderCards();
     if (!points.size) surface.append(element("p", "pm-diagram-empty", "当前范围没有画布节点"));
     const observer = new ResizeObserver(() => {
@@ -577,6 +646,7 @@
           x: surface.clientWidth / 2 - (point.x + CARD_WIDTH / 2) * scale,
           y: surface.clientHeight / 2 - (point.y + CARD_HEIGHT / 2) * scale
         });
+        cards.get(id).querySelector(".pm-flow-card").focus({preventScroll: true});
         publish();
         return true;
       },
@@ -608,8 +678,11 @@
     return Date.parse(`${date}T00:00:00Z`) / DAY_MILLISECONDS;
   }
 
-  function dayText(day) {
-    return new Date(day * DAY_MILLISECONDS).toISOString().slice(5, 10);
+  function dayText(day, showYear) {
+    const date = new Date(day * DAY_MILLISECONDS);
+    if (!Number.isFinite(date.getTime())) return "";
+    const key = date.toISOString().split("T")[0];
+    return showYear ? key : key.slice(-5);
   }
 
   function timelineEdge(from, to) {
@@ -637,6 +710,8 @@
     };
     let selectedId = options.selectedId;
     let rows = new Map();
+    let firstDay;
+    let lastDay;
     let drag = null;
     let wheelSave = 0;
     const conflicts = edgeConflicts(analysis);
@@ -644,6 +719,7 @@
 
     const shell = element("section", "pm-diagram pm-timeline");
     shell.setAttribute("aria-label", "只读时间轴");
+    shell.style.setProperty("--timeline-row", `${TIMELINE_ROW_HEIGHT}px`);
     const toolbar = element("div", "pm-diagram-toolbar pm-timeline-toolbar");
     const settings = element("div", "pm-timeline-settings");
     const dates = element("div", "pm-timeline-date-toggle");
@@ -740,9 +816,10 @@
       current.setAttribute("aria-pressed", String(state.dateMode === "due"));
       original.setAttribute("aria-pressed", String(state.dateMode === "originalDue"));
       empty.hidden = rows.size > 0;
-      if (!Number.isFinite(state.anchorDay)) {
-        state.anchorDay = rows.size ? Math.min(...[...rows.values()].map(row => row.day)) : calendarDay(localDate());
-      }
+      const days = [...rows.values()].map(row => row.day);
+      firstDay = days.length ? Math.min(...days) : calendarDay(localDate());
+      lastDay = days.length ? Math.max(...days) : firstDay;
+      if (!Number.isFinite(state.anchorDay)) state.anchorDay = firstDay;
       updateSelection();
     }
 
@@ -753,14 +830,16 @@
 
     function drawScale(camera) {
       const interval = PLOT_DAY_WIDTH * camera.scale;
+      const showYear = plot.clientWidth / interval >= 365;
+      const minimumStep = (showYear ? 78 : 54) / interval;
       const tickSizes = [1, 2, 3, 7, 14, 30, 60, 120, 365];
-      const step = tickSizes.find(value => value * interval >= 54) ?? 365;
+      const step = tickSizes.find(value => value >= minimumStep) ?? Math.ceil(minimumStep / 365) * 365;
       const from = Math.floor(-camera.x / (interval * step)) * step;
       const to = Math.ceil((plot.clientWidth - camera.x) / (interval * step)) * step;
       const axisFragment = document.createDocumentFragment();
       const gridFragment = document.createDocumentFragment();
       for (let offset = from; offset <= to; offset += step) {
-        const date = element("span", "pm-timeline-tick", dayText(state.anchorDay + offset));
+        const date = element("span", "pm-timeline-tick", dayText(state.anchorDay + offset, showYear));
         const line = element("span", "pm-timeline-grid-line");
         const left = `${camera.x + offset * interval}px`;
         date.style.left = left;
@@ -792,20 +871,25 @@
     function moveCamera(camera, layout = false) {
       if (layout || camera.scale !== state.camera?.scale) layoutMarkers(camera);
       state.camera = camera;
-      zoom.scale.textContent = `${Math.round(camera.scale * 100)}%`;
+      const percent = camera.scale * 100;
+      zoom.scale.textContent = `${percent < 1 ? Number(percent.toPrecision(2)) : Math.round(percent)}%`;
       stage.style.transform = `translate(${camera.x}px, ${camera.y}px)`;
       labels.style.setProperty("--timeline-y", `${camera.y}px`);
       plot.style.setProperty("--timeline-y", `${camera.y}px`);
       drawScale(camera);
     }
 
+    function fitScale() {
+      const padding = Math.min(35, plot.clientWidth / 4);
+      const width = Math.max(lastDay - firstDay, 1) * PLOT_DAY_WIDTH;
+      return Math.min(1, (plot.clientWidth - padding * 2) / width);
+    }
+
     function fit() {
       if (!plot.clientWidth) return;
-      const days = [...rows.values()].map(row => row.day);
-      const left = days.length ? Math.min(...days) - state.anchorDay : 0;
-      const width = days.length ? Math.max(...days) - state.anchorDay - left : 0;
-      const scale = Math.max(0.035, Math.min(1, (plot.clientWidth - 70) / (Math.max(width, 1) * PLOT_DAY_WIDTH)));
-      const x = (plot.clientWidth - width * PLOT_DAY_WIDTH * scale) / 2 - left * PLOT_DAY_WIDTH * scale;
+      const scale = fitScale();
+      const midpoint = (firstDay + lastDay) / 2 - state.anchorDay;
+      const x = plot.clientWidth / 2 - midpoint * PLOT_DAY_WIDTH * scale;
       moveCamera({scale, x, y: 0}, true);
       publish();
     }
@@ -825,8 +909,9 @@
 
     function zoomTo(factor, x, save) {
       const camera = state.camera;
-      if (!camera) return;
-      const scale = Math.max(0.035, Math.min(4, camera.scale * factor));
+      if (!camera || !plot.clientWidth) return;
+      const minScale = Math.min(DEFAULT_TIMELINE_MIN_SCALE, fitScale() / 2, camera.scale);
+      const scale = Math.max(minScale, Math.min(4, camera.scale * factor));
       const ratio = scale / camera.scale;
       moveCamera({scale, x: x - (x - camera.x) * ratio, y: camera.y});
       if (save) publish();
@@ -885,6 +970,14 @@
       event.preventDefault();
       pan(state.camera.x + delta.x, state.camera.y + delta.y);
       publish();
+    });
+    plot.addEventListener("focusin", event => {
+      const camera = state.camera;
+      if (!camera) return;
+      revealFocusedButton(event, plot, (dx, dy) => {
+        pan(camera.x + dx, camera.y + dy);
+        publish();
+      });
     });
 
     renderRows();

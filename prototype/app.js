@@ -149,7 +149,6 @@
         viewStore[activeScope] = nextView;
         saveTrial();
       },
-      onAddDependency: openDependencyDialog,
     };
     viewController = viewName === "graph" ? graph.mountGraph(content, options) : graph.mountTimeline(content, options);
   }
@@ -331,7 +330,6 @@
         selectNode(id);
         byId("detail-content").querySelector(".detail-name")?.focus();
       }, "button-quiet related-link") : make("span", "", item.node.title);
-      if (interactive) link.dataset.relatedId = id;
       entry.append(link, make("span", "meta", item.node.owner || "未分配跟进人"));
       list.append(entry);
     }
