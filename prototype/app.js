@@ -30,7 +30,7 @@
   let viewName = "graph";
   let viewController = null;
   let selectedId = scope === "release" ? "M-RELEASE" : null;
-  let highlightId = null;
+  let highlightId = saved ? null : selectedId;
   let plansCollapsed = window.innerWidth <= 1120;
   let floatingPosition = null;
   let followDrag = null;
@@ -682,7 +682,7 @@
       timelineViews = {};
       viewName = "graph";
       selectedId = "M-RELEASE";
-      highlightId = null;
+      highlightId = selectedId;
       dockFollow();
       byId("follow-list").scrollTop = 0;
       buildPlanNavigation();
@@ -690,7 +690,6 @@
       renderView();
       renderFollow();
       renderDetail(true);
-      locateNode(selectedId);
       saveTrial();
     }));
   }
@@ -811,6 +810,5 @@
   renderView();
   renderFollow();
   renderDetail(true);
-  if (!saved && selectedId) locateNode(selectedId);
   saveTrial();
 })();
