@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>产品发布 · 项目路线图工作台</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="graph.css">
+  <script src="domain.js" defer></script>
+  <script src="graph.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="identity">
+        <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="identity-copy">
+          <h1 id="project-title">产品发布</h1>
+          <div id="scope-label" class="scope-label">发布计划</div>
+        </div>
+      </div>
+      <nav class="view-tabs" aria-label="工作区视图">
+        <button type="button" data-view="graph" aria-pressed="true">画布</button>
+        <button type="button" data-view="list" aria-pressed="false">任务清单</button>
+        <button type="button" data-view="timeline" aria-pressed="false">时间轴</button>
+      </nav>
+      <div class="top-actions">
+        <button id="show-metrics" type="button" class="button-secondary">指标</button>
+        <button id="reset-project" type="button" class="button-quiet">重置示例</button>
+      </div>
+    </header>
+    <div id="save-status" class="status-banner" role="alert" hidden></div>
+    <main class="workspace">
+      <aside id="plan-nav" class="plan-nav" aria-labelledby="plans-title">
+        <div class="pane-heading">
+          <h2 id="plans-title">项目计划</h2>
+          <button id="toggle-plans" class="button-quiet" type="button" aria-expanded="true"
+            aria-controls="plan-buttons" aria-label="折叠项目计划" title="折叠项目计划">‹</button>
+        </div>
+        <nav id="plan-buttons" aria-label="画布范围"></nav>
+      </aside>
+      <section class="center-pane" aria-labelledby="view-title">
+        <header class="center-heading">
+          <div class="center-context">
+            <h2 id="view-title">发布计划</h2>
+          </div>
+          <div class="center-actions">
+            <button id="add-dependency" type="button" class="button-primary">新增依赖</button>
+          </div>
+        </header>
+        <div id="view-content" class="view-content"></div>
+      </section>
+      <aside id="right-pane" class="right-pane" aria-label="近期跟进和节点详情">
+        <section id="follow-panel" class="follow-panel" aria-labelledby="follow-title">
+          <header id="follow-heading" class="panel-heading">
+            <h2 id="follow-title">近期跟进</h2>
+            <button id="detach-follow" type="button" class="button-quiet">拖出</button>
+            <button id="dock-follow" type="button" class="button-quiet" hidden>停靠到侧栏</button>
+          </header>
+          <div id="follow-list" class="follow-list"></div>
+        </section>
+        <div id="dock-hint" class="dock-hint" hidden>拖到这里停靠</div>
+        <section id="detail-panel" class="detail-panel" aria-labelledby="detail-title" hidden>
+          <header class="panel-heading">
+            <h2 id="detail-title">节点详情</h2>
+            <button id="clear-selection" type="button" class="button-quiet">关闭详情</button>
+          </header>
+          <div id="detail-content" class="detail-content"></div>
+        </section>
+      </aside>
+    </main>
+    <div id="floating-layer"></div>
+  </div>
+  <dialog id="dialog" class="modal" aria-labelledby="dialog-title">
+    <div class="dialog-content">
+      <header class="dialog-heading">
+        <h2 id="dialog-title"></h2>
+        <button id="close-dialog" class="button-quiet" type="button">关闭</button>
+      </header>
+      <div id="dialog-body" class="dialog-body"></div>
+    </div>
+  </dialog>
+</body>
+</html>
