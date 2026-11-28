@@ -1,0 +1,69 @@
+#pragma once
+
+#include "project.hpp"
+#include "theme.hpp"
+
+#include <QMainWindow>
+
+class GraphView;
+class FollowPanel;
+class DetailPanel;
+class MetricsPanel;
+class TaskListPanel;
+class TimelinePanel;
+class QLabel;
+class QStackedWidget;
+class QButtonGroup;
+class QDockWidget;
+
+class ThemeHook : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit ThemeHook(QWidget *parent = nullptr) : QWidget(parent) {}
+    virtual void apply(const Theme &theme) = 0;
+};
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    void setPage(int index);
+    void openScope(const QString &scope);
+
+protected:
+    void showEvent(QShowEvent *event) override;
+
+private:
+    void buildToolbar();
+    void buildDocks();
+    void applyTheme(const Theme &theme);
+    void refreshChrome();
+    void refreshStatus();
+    void locate(const QString &id, bool switchPlan);
+
+    Project project_;
+    Theme theme_ = Theme::light();
+    GraphView *graph_ = nullptr;
+    FollowPanel *follow_ = nullptr;
+    DetailPanel *detail_ = nullptr;
+    MetricsPanel *metrics_ = nullptr;
+    TaskListPanel *list_ = nullptr;
+    TimelinePanel *timeline_ = nullptr;
+    QStackedWidget *stack_ = nullptr;
+    QDockWidget *planDock_ = nullptr;
+    QDockWidget *followDock_ = nullptr;
+    QDockWidget *detailDock_ = nullptr;
+    QDockWidget *metricsDock_ = nullptr;
+    QLabel *scopeLabel_ = nullptr;
+    QLabel *pageTitle_ = nullptr;
+    QLabel *zoomLabel_ = nullptr;
+    ThemeHook *brand_ = nullptr;
+    ThemeHook *legend_ = nullptr;
+    QButtonGroup *pages_ = nullptr;
+    QButtonGroup *plans_ = nullptr;
+    QByteArray defaultDocks_;
+    bool laidOut_ = false;
+    int page_ = 0;
+};
