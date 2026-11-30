@@ -55,7 +55,7 @@ class MetricsPanel : public QWidget {
 public:
     explicit MetricsPanel(Project *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
-    void followScope(const QString &scope);
+    void followScope(const QString &scope, bool resetPin = false);
     void showMilestone(const QString &id);
     void sync();
 
@@ -101,16 +101,16 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    struct Row { QString id; QPoint anchor; QRect hitArea; };
-    void rebuild();
+    struct Row { QString id; QRectF labelArea; QRectF markerArea; };
     QRect plot() const;
 
     Project *project_;
     Theme theme_;
     bool original_ = false;
+    bool fitPending_ = true;
     qreal zoom_ = 1;
     QPoint origin_;
-    QString filter_ = QStringLiteral("scope");
+    QString filter_;
     QVector<Row> rows_;
     class QComboBox *filterBox_ = nullptr;
     class QPushButton *currentButton_ = nullptr;

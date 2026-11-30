@@ -23,6 +23,8 @@ Project::Project(QObject *parent) : QObject(parent) {
     loadSample();
 }
 
+Project::Project(Empty) : today_(QDate::currentDate()) {}
+
 void Project::loadSample() {
     today_ = QDate::currentDate();
     title_ = QStringLiteral("产品发布");
@@ -39,26 +41,26 @@ void Project::loadSample() {
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
 
     add({QStringLiteral("T-PACK"), QStringLiteral("发布准备"), QStringLiteral("release"), QStringLiteral("陈晨"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), {}, {}, {}, {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), {}, day(-7), {}, {}, {}, false, false, {}});
     add({QStringLiteral("T-CHECK"), QStringLiteral("核对交付清单"), QStringLiteral("release"), QStringLiteral("陈晨"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
-         day(-3), {}, day(-3), {}, day(-4), false, false, {}});
+         day(-3), day(-7), day(-3), {}, day(-4), false, false, {}});
     add({QStringLiteral("T-ROLL"), QStringLiteral("验证回滚步骤"), QStringLiteral("release"), QStringLiteral("李明"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
-         day(-2), {}, day(-2), {}, day(-2), false, false, {}});
+         day(-2), day(-2), day(-2), {}, day(-2), false, false, {}});
     add({QStringLiteral("T-NOTE"), QStringLiteral("整理发布说明"), QStringLiteral("release"), QStringLiteral("周岚"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
          day(-1), {}, day(-1), {}, day(-1), false, false, {}});
     add({QStringLiteral("M-RELEASE"), QStringLiteral("发布验收"), QStringLiteral("release"), QStringLiteral("周岚"),
          {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(1), {}, day(1), {}, {}, false, false, {}});
     add({QStringLiteral("T-LAUNCH"), QStringLiteral("上线准备"), QStringLiteral("release"), QStringLiteral("李明"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), day(2), {}, day(2), {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), day(2), day(1), day(2), {}, {}, false, false, {}});
     add({QStringLiteral("M-SIGN"), QStringLiteral("客户签收"), QStringLiteral("release"), QStringLiteral("周岚"),
          {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(4), {}, day(4), {}, {}, false, false, {}});
     add({QStringLiteral("T-MATERIAL"), QStringLiteral("提交评审材料"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("done"), day(-3), {}, day(-3), {}, day(-3), false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("done"), day(-3), day(-5), day(-3), {}, day(-3), false, false, {}});
     add({QStringLiteral("T-SEC"), QStringLiteral("安全评审"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("doing"), day(-2), {}, day(-1), day(-1), {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("doing"), day(-2), day(-2), day(-1), day(-1), {}, false, false, {}});
 
     edges_ = {{QStringLiteral("T-MATERIAL"), QStringLiteral("T-SEC")},
               {QStringLiteral("T-SEC"), QStringLiteral("M-RELEASE")},
@@ -82,10 +84,36 @@ QString Project::scopeTitle() const {
     return planName(scope_);
 }
 
+bool Project::hasScope(const QString &scope) const {
+    return scope == QLatin1String("all") || std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &plan) {
+        return plan.first == scope;
+    });
+}
+
 void Project::setScope(const QString &scope) {
-    if (scope_ == scope) return;
+    if (scope_ == scope || !hasScope(scope)) return;
     scope_ = scope;
     emit changed();
+}
+
+void Project::replaceWith(Project &&project) {
+    title_ = std::move(project.title_);
+    today_ = project.today_;
+    scope_ = std::move(project.scope_);
+    selectedId_ = std::move(project.selectedId_);
+    plans_ = std::move(project.plans_);
+    nodes_ = std::move(project.nodes_);
+    edges_ = std::move(project.edges_);
+    efforts_ = std::move(project.efforts_);
+    expanded_ = std::move(project.expanded_);
+    positions_ = std::move(project.positions_);
+    analysis_ = std::move(project.analysis_);
+    conflictEdges_ = std::move(project.conflictEdges_);
+    commands_.clear();
+    commandIndex_ = 0;
+    emit undoStateChanged();
+    emit changed();
+    emit selectionChanged(selectedId_);
 }
 
 void Project::setSelectedId(const QString &id) {
@@ -428,16 +456,20 @@ QVector<QString> Project::listIds(const QString &scope) const {
 }
 
 QVector<QString> Project::timelineIds(const QString &scope) const {
-    QSet<QString> ids;
-    for (const QString &id : canvasIds(scope)) ids.insert(id);
+    const auto local = listIds(scope);
+    const QSet<QString> localIds(local.cbegin(), local.cend());
+    QSet<QString> ids = localIds;
     if (scope != QLatin1String("all")) {
-        for (const auto &item : nodes_)
-            if (item.planId == scope && !item.archived) ids.insert(item.id);
+        for (const auto &edge : edges_) {
+            if (localIds.contains(edge.first)) ids.insert(edge.second);
+            if (localIds.contains(edge.second)) ids.insert(edge.first);
+        }
     }
     QVector<QString> ordered;
     for (const QString &id : ids) {
         const Node *item = node(id);
-        if (item && (item->startDate.isValid() || item->endDate.isValid() || item->originalDue.isValid())) ordered.push_back(id);
+        if (item && !item->archived && (item->startDate.isValid() || item->endDate.isValid() || item->originalDue.isValid()))
+            ordered.push_back(id);
     }
     const auto firstDate = [this](const QString &id) {
         const Node &item = *node(id);

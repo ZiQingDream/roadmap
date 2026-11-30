@@ -39,6 +39,8 @@ add_executable(roadmap-workbench
     ${UI_DIR}/theme.cpp
     ${UI_DIR}/project.hpp
     ${UI_DIR}/project.cpp
+    ${UI_DIR}/canvasfile.hpp
+    ${UI_DIR}/canvasfile.cpp
     ${UI_DIR}/graphmodel.hpp
     ${UI_DIR}/graphmodel.cpp
     ${UI_DIR}/graphview.hpp

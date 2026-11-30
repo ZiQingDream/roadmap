@@ -91,7 +91,8 @@ void GraphModel::placeExternalNodes(const QVector<QString> &ids) {
             const NodeId neighbor = incomingToPlan ? edge.inNodeId : edge.outNodeId;
             const QPointF delta = defaults.value(neighbor) - defaults.value(key);
             const qreal distance = std::hypot(delta.x(), delta.y());
-            if (incomingToPlan != reference || distance < nearest || (distance == nearest && neighbor < node.anchor)) {
+            if (incomingToPlan != reference || distance < nearest ||
+                (distance == nearest && card(neighbor).id < card(node.anchor).id)) {
                 node.anchor = neighbor;
                 nearest = distance;
                 reference = incomingToPlan;

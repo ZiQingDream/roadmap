@@ -9,6 +9,9 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
+
+class QJsonObject;
 
 class Project : public QObject {
     Q_OBJECT
@@ -94,6 +97,7 @@ public:
     QDate today() const { return today_; }
     QString scope() const { return scope_; }
     QString scopeTitle() const;
+    bool hasScope(const QString &scope) const;
     void setScope(const QString &scope);
     QVector<QPair<QString, QString>> plans() const { return plans_; }
 
@@ -141,6 +145,9 @@ public:
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double effortDays, QString *error);
     void reset();
+    QJsonObject toJson() const;
+    static std::unique_ptr<Project> fromJson(const QJsonObject &json, QString *error);
+    void replaceWith(Project &&project);
     QString undoText() const;
     QString redoText() const;
     bool undo(QString *error);
@@ -152,6 +159,8 @@ signals:
     void undoStateChanged();
 
 private:
+    struct Empty {};
+    explicit Project(Empty);
     void loadSample();
     void rebuild();
     void normalize();

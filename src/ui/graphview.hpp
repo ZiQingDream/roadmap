@@ -14,6 +14,7 @@
 class GraphModel;
 class Project;
 class QGraphicsPathItem;
+class QImage;
 class QRubberBand;
 
 namespace QtNodes {
@@ -25,6 +26,11 @@ class GraphView : public QGraphicsView {
     Q_OBJECT
 
 public:
+    struct Camera {
+        qreal scale = 1;
+        QPointF center;
+    };
+
     explicit GraphView(Project *project, QWidget *parent = nullptr);
     ~GraphView() override;
     void setTheme(const Theme &theme);
@@ -40,6 +46,9 @@ public:
     void resetZoom();
     void restoreCamera(const QTransform &transform, const QPointF &center);
     QPointF cameraCenter() const;
+    QHash<QString, Camera> cameras() const;
+    void restoreCameras(QHash<QString, Camera> cameras);
+    QImage renderCanvas();
     QPointF newNodePosition(const QString &parent = {}) const;
     QStringList highlightedIds() const { return highlight_; }
     void showDependencies(const QString &id, bool upstream);
@@ -88,6 +97,7 @@ private:
     void cancelGesture();
     void drawPlanZones();
     void applyDefaultView();
+    void applyScopeCamera();
     void centerCamera(const QPointF &position);
     void zoomAt(qreal scale, const QPoint &anchor);
     void fitBounds(const QRectF &bounds);
@@ -98,8 +108,8 @@ private:
     QString selected_;
     QSet<QString> selectedIds_;
     QStringList highlight_;
-    QHash<QString, QTransform> cameras_;
-    QHash<QString, QPointF> centers_;
+    QHash<QString, Camera> cameras_;
+    bool renderingImage_ = false;
     std::unique_ptr<GraphModel> model_;
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
     QString connectionCandidate_;

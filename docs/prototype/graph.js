@@ -718,7 +718,7 @@
     const conflictNodes = new Set((analysis.conflicts ?? []).flatMap(({from, to}) => [from, to]));
 
     const shell = element("section", "pm-diagram pm-timeline");
-    shell.setAttribute("aria-label", "只读时间轴");
+    shell.setAttribute("aria-label", "只读甘特图");
     shell.style.setProperty("--timeline-row", `${TIMELINE_ROW_HEIGHT}px`);
     const toolbar = element("div", "pm-diagram-toolbar pm-timeline-toolbar");
     const settings = element("div", "pm-timeline-settings");
@@ -746,7 +746,7 @@
 
     const surface = element("div", "pm-diagram-surface pm-timeline-surface");
     surface.tabIndex = 0;
-    surface.setAttribute("aria-label", "时间轴，可拖动平移，使用滚轮缩放");
+    surface.setAttribute("aria-label", "甘特图，可拖动平移，使用滚轮缩放");
     const columnLabel = element("div", "pm-timeline-column-label", "节点");
     const scaleHeader = element("div", "pm-timeline-axis");
     scaleHeader.setAttribute("aria-hidden", "true");

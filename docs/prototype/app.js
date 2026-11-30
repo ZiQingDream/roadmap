@@ -107,7 +107,7 @@
     const currentTitle = scopeName();
     byId("project-title").textContent = project.title;
     byId("scope-label").textContent = currentTitle;
-    byId("view-title").textContent = { graph: currentTitle, list: "任务清单", timeline: "时间轴" }[viewName];
+    byId("view-title").textContent = { graph: currentTitle, list: "任务清单", timeline: "甘特图" }[viewName];
     byId("add-dependency").hidden = viewName !== "graph";
     for (const tab of document.querySelectorAll("[data-view]")) {
       tab.setAttribute("aria-pressed", String(tab.dataset.view === viewName));

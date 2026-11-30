@@ -1,5 +1,6 @@
 #include "mainwindow.hpp"
 
+#include "canvasfile.hpp"
 #include "dialogs.hpp"
 #include "graphview.hpp"
 #include "panels.hpp"
@@ -7,14 +8,20 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QButtonGroup>
+#include <QCloseEvent>
+#include <QDir>
 #include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QImageWriter>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QSaveFile>
 #include <QShortcut>
 #include <QShowEvent>
 #include <QStackedWidget>
@@ -115,9 +122,20 @@ QFrame *bar(const QString &name) {
     return frame;
 }
 
+QString chooseSavePath(QWidget *parent, const QString &title, const QString &suggestion,
+                       const QString &filter, const QString &suffix) {
+    QFileDialog dialog(parent, title);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setFileMode(QFileDialog::AnyFile);
+    dialog.setNameFilter(filter);
+    dialog.setDefaultSuffix(suffix);
+    dialog.selectFile(suggestion);
+    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
+}
+
 }  // namespace
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(project_.toJson()) {
     setWindowTitle(QStringLiteral("产品发布 — 发布计划 — 项目路线图工作台"));
     resize(1440, 900);
     setMinimumSize(1024, 680);
@@ -132,6 +150,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     auto *headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(16, 0, 12, 0);
     pageTitle_ = new QLabel(QStringLiteral("发布计划"), header);
+    pageTitle_->setTextFormat(Qt::PlainText);
     pageTitle_->setFont(appFont(13.5, QFont::Medium));
     graph_ = new GraphView(&project_, graphPage);
     backButton_ = makeButton(QStringLiteral("返回"), QStringLiteral("quiet"), header);
@@ -336,9 +355,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
 void MainWindow::buildToolbar() {
     auto *file = menuBar()->addMenu(QStringLiteral("文件"));
+    file->addAction(QStringLiteral("打开画布…"), this, &MainWindow::openCanvas)->setShortcut(QKeySequence::Open);
+    file->addAction(QStringLiteral("保存画布"), this, [this] { saveCanvas(false); })->setShortcut(QKeySequence::Save);
+    file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); })->setShortcut(QKeySequence::SaveAs);
+    file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
+    file->addSeparator();
     file->addAction(QStringLiteral("重置示例"), this, [this] {
         auto box = new QMessageBox(QMessageBox::Warning, QStringLiteral("重置示例"),
-                                   QStringLiteral("重置将清除任务修改、跟进与投入记录，以及各画布的试用布局。"),
+                                   QStringLiteral("将打开内置示例。尚未保存的任务修改、跟进与投入记录以及画布布局将被清除。"),
                                    QMessageBox::Cancel, this);
         auto *confirm = box->addButton(QStringLiteral("确认重置"), QMessageBox::AcceptRole);
         box->button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
@@ -349,7 +373,13 @@ void MainWindow::buildToolbar() {
         if (accepted) {
             canvasHistory_.clear();
             backButton_->hide();
+            canvasPath_.clear();
             project_.reset();
+            rebuildPlanButtons();
+            metrics_->followScope(project_.scope(), true);
+            setPage(0);
+            graph_->restoreCameras({});
+            savedProject_ = project_.toJson();
         }
     });
     file->addSeparator();
@@ -415,7 +445,7 @@ void MainWindow::buildToolbar() {
     });
     help->addAction(QStringLiteral("关于"), this, [this] {
         QMessageBox::information(this, QStringLiteral("项目路线图工作台"),
-                                 QStringLiteral("桌面工作台界面。当前打开的是内置示例「产品发布」。"));
+                                 QStringLiteral("当前项目为「%1」。").arg(project_.title()));
     });
 
     auto *toolbar = addToolBar(QStringLiteral("主工具栏"));
@@ -428,12 +458,14 @@ void MainWindow::buildToolbar() {
     auto *identityLayout = new QVBoxLayout(identity);
     identityLayout->setContentsMargins(0, 0, 0, 0);
     identityLayout->setSpacing(0);
-    auto *title = new QLabel(QStringLiteral("产品发布"), identity);
-    title->setFont(appFont(15, QFont::Medium));
+    projectTitle_ = new QLabel(project_.title(), identity);
+    projectTitle_->setTextFormat(Qt::PlainText);
+    projectTitle_->setFont(appFont(15, QFont::Medium));
     scopeLabel_ = new QLabel(QStringLiteral("发布计划"), identity);
+    scopeLabel_->setTextFormat(Qt::PlainText);
     scopeLabel_->setFont(appFont(10.5));
     scopeLabel_->setProperty("role", "muted");
-    identityLayout->addWidget(title);
+    identityLayout->addWidget(projectTitle_);
     identityLayout->addWidget(scopeLabel_);
     identity->setMinimumWidth(220);
     toolbar->addWidget(brand);
@@ -448,7 +480,7 @@ void MainWindow::buildToolbar() {
     switchLayout->setContentsMargins(3, 3, 3, 3);
     switchLayout->setSpacing(2);
     pages_ = new QButtonGroup(this);
-    const QStringList names = {QStringLiteral("画布"), QStringLiteral("任务清单"), QStringLiteral("时间轴")};
+    const QStringList names = {QStringLiteral("画布"), QStringLiteral("任务清单"), QStringLiteral("甘特图")};
     for (int index = 0; index < names.size(); ++index) {
         auto *button = makeButton(names.at(index), QStringLiteral("segment"), switcher);
         button->setCheckable(true);
@@ -475,35 +507,14 @@ void MainWindow::buildDocks() {
     planDock_ = new QDockWidget(QStringLiteral("项目计划"), this);
     planDock_->setObjectName(QStringLiteral("planDock"));
     auto *planBody = new QWidget(planDock_);
-    auto *planLayout = new QVBoxLayout(planBody);
-    planLayout->setContentsMargins(12, 12, 12, 12);
-    planLayout->setSpacing(6);
+    planLayout_ = new QVBoxLayout(planBody);
+    planLayout_->setContentsMargins(12, 12, 12, 12);
+    planLayout_->setSpacing(6);
     plans_ = new QButtonGroup(this);
     plans_->setExclusive(true);
-    for (const auto &plan : project_.plans()) {
-        auto *button = new QPushButton(plan.second, planBody);
-        button->setObjectName(QStringLiteral("planButton"));
-        button->setCheckable(true);
-        button->setProperty("scope", plan.first);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFont(appFont(12, QFont::Medium));
-        plans_->addButton(button);
-        planLayout->addWidget(button);
-        connect(button, &QPushButton::clicked, this, [this, id = plan.first] { project_.setScope(id); });
-    }
-    planLayout->addSpacing(8);
-    auto *overview = new QPushButton(QStringLiteral("总图"), planBody);
-    overview->setObjectName(QStringLiteral("planButton"));
-    overview->setCheckable(true);
-    overview->setProperty("scope", QStringLiteral("all"));
-    overview->setCursor(Qt::PointingHandCursor);
-    overview->setFont(appFont(12, QFont::Medium));
-    plans_->addButton(overview);
-    planLayout->addWidget(overview);
-    planLayout->addStretch();
-    connect(overview, &QPushButton::clicked, this, [this] { project_.setScope(QStringLiteral("all")); });
     planDock_->setWidget(planBody);
     planDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+    rebuildPlanButtons();
 
     follow_ = new FollowPanel(&project_, this);
     followDock_ = new QDockWidget(QStringLiteral("近期跟进"), this);
@@ -529,6 +540,29 @@ void MainWindow::buildDocks() {
     setDockNestingEnabled(true);
 }
 
+void MainWindow::rebuildPlanButtons() {
+    while (QLayoutItem *item = planLayout_->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    const auto add = [this](const QString &id, const QString &name) {
+        auto *button = new QPushButton(name, planDock_->widget());
+        button->setObjectName(QStringLiteral("planButton"));
+        button->setCheckable(true);
+        button->setProperty("scope", id);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFont(appFont(12, QFont::Medium));
+        plans_->addButton(button);
+        planLayout_->addWidget(button);
+        button->setChecked(id == project_.scope());
+        connect(button, &QPushButton::clicked, this, [this, id] { project_.setScope(id); });
+    };
+    for (const auto &plan : project_.plans()) add(plan.first, plan.second);
+    planLayout_->addSpacing(8);
+    add(QStringLiteral("all"), QStringLiteral("总图"));
+    planLayout_->addStretch();
+}
+
 void MainWindow::applyTheme(const Theme &theme) {
     theme_ = theme;
     theme_.apply(qApp);
@@ -543,9 +577,10 @@ void MainWindow::applyTheme(const Theme &theme) {
 
 void MainWindow::refreshChrome() {
     const QString scope = project_.scopeTitle();
+    projectTitle_->setText(project_.title());
     scopeLabel_->setText(scope);
     if (pageTitle_) {
-        const QString page = page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("时间轴") : scope;
+        const QString page = page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图") : scope;
         pageTitle_->setText(page);
     }
     setWindowTitle(QStringLiteral("%1 — %2 — 项目路线图工作台").arg(project_.title(), scope));
@@ -561,8 +596,90 @@ void MainWindow::refreshStatus() {
     const QString message = page_ == 0
         ? QStringLiteral("%1 · %2 · 左键框选，右键长按拖动平移 · 观察日 %3")
               .arg(zoomButton_->text(), name, dateText(project_.today()))
-        : QStringLiteral("示例会话 · %1 · 观察日 %2").arg(name, dateText(project_.today()));
+        : QStringLiteral("%1 · %2 · 观察日 %3").arg(project_.scopeTitle(), name, dateText(project_.today()));
     statusBar()->showMessage(message);
+}
+
+void MainWindow::openCanvas() {
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("打开画布"), canvasPath_,
+                                                      QStringLiteral("画布文件 (*.json)"));
+    if (path.isEmpty() || !confirmSaveChanges()) return;
+
+    QString error;
+    auto file = CanvasFile::open(path, &error);
+    if (!file.project) {
+        QMessageBox::warning(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
+        return;
+    }
+    canvasHistory_.clear();
+    backButton_->hide();
+    canvasPath_ = path;
+    project_.replaceWith(std::move(*file.project));
+    rebuildPlanButtons();
+    metrics_->followScope(project_.scope(), true);
+    setPage(0);
+    graph_->restoreCameras(std::move(file.cameras));
+    savedProject_ = project_.toJson();
+    statusBar()->showMessage(QStringLiteral("已打开画布 %1").arg(QFileInfo(path).fileName()), 5000);
+}
+
+bool MainWindow::saveCanvas(bool choosePath) {
+    QString path = canvasPath_;
+    if (choosePath || path.isEmpty()) {
+        const QString suggestion = path.isEmpty() ? project_.title() + QStringLiteral(".json") : path;
+        path = chooseSavePath(this, QStringLiteral("保存画布"), suggestion,
+                              QStringLiteral("画布文件 (*.json)"), QStringLiteral("json"));
+    }
+    if (path.isEmpty()) return false;
+    QString error;
+    if (!CanvasFile::save(path, project_, graph_->cameras(), &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
+        return false;
+    }
+    canvasPath_ = path;
+    savedProject_ = project_.toJson();
+    statusBar()->showMessage(QStringLiteral("已保存画布 %1").arg(QFileInfo(path).fileName()), 5000);
+    return true;
+}
+
+void MainWindow::exportCanvas() {
+    const QString name = QStringLiteral("%1 - %2.png").arg(project_.title(), project_.scopeTitle());
+    const QString suggestion = canvasPath_.isEmpty() ? name : QFileInfo(canvasPath_).dir().filePath(name);
+    const QString path = chooseSavePath(this, QStringLiteral("导出画布图片"), suggestion,
+                                       QStringLiteral("PNG 图片 (*.png)"), QStringLiteral("png"));
+    if (path.isEmpty()) return;
+    const QImage image = graph_->renderCanvas();
+    QString error;
+    if (image.isNull()) {
+        error = QStringLiteral("无法分配画布图片所需的内存。");
+    } else {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {
+            error = file.errorString();
+        } else {
+            QImageWriter writer(&file, "png");
+            if (!writer.write(image)) error = writer.errorString();
+            else if (!file.commit()) error = file.errorString();
+        }
+    }
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("无法导出图片"), QStringLiteral("%1\n%2").arg(path, error));
+        return;
+    }
+    statusBar()->showMessage(QStringLiteral("已导出图片 %1").arg(QFileInfo(path).fileName()), 5000);
+}
+
+bool MainWindow::confirmSaveChanges() {
+    if (savedProject_ == project_.toJson()) return true;
+    QMessageBox box(QMessageBox::Question, QStringLiteral("保存画布"),
+                    QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    box.button(QMessageBox::Save)->setText(QStringLiteral("保存"));
+    box.button(QMessageBox::Discard)->setText(QStringLiteral("放弃更改"));
+    box.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
+    box.setDefaultButton(QMessageBox::Save);
+    const int choice = box.exec();
+    return choice == QMessageBox::Discard || (choice == QMessageBox::Save && saveCanvas(false));
 }
 
 void MainWindow::locate(const QString &id, bool switchPlan) {
@@ -609,10 +726,19 @@ void MainWindow::openScope(const QString &scope) {
 void MainWindow::setPage(int index) {
     page_ = index;
     stack_->setCurrentIndex(index);
+    if (index == 0) graph_->showReady();
     detail_->setReadOnly(index == 2);
     detail_->sync(false);
     refreshChrome();
     refreshStatus();
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (!confirmSaveChanges()) {
+        event->ignore();
+        return;
+    }
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::showEvent(QShowEvent *event) {

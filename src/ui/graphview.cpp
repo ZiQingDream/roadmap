@@ -15,11 +15,13 @@
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QHelpEvent>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLineF>
 #include <QMenu>
 #include <QPainter>
 #include <QRubberBand>
+#include <QScopedValueRollback>
 #include <QStyleOptionGraphicsItem>
 #include <QToolTip>
 #include <QUndoStack>
@@ -63,8 +65,8 @@ public:
 
 class CardPainter final : public AbstractNodePainter {
 public:
-    CardPainter(const GraphModel &model, const Theme &theme, const QStringList &highlight)
-        : model_(model), theme_(theme), highlight_(highlight) {}
+    CardPainter(const GraphModel &model, const Theme &theme, const QStringList &highlight, const bool &renderingImage)
+        : model_(model), theme_(theme), highlight_(highlight), renderingImage_(renderingImage) {}
 
     void paint(QPainter *painter, NodeGraphicsObject &node) const override;
 
@@ -72,19 +74,21 @@ private:
     const GraphModel &model_;
     const Theme &theme_;
     const QStringList &highlight_;
+    const bool &renderingImage_;
 };
 
 void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
     const auto &card = model_.card(node.nodeId());
-    const bool highlighted = highlight_.contains(card.id);
+    const bool selected = !renderingImage_ && node.isSelected();
+    const bool highlighted = !renderingImage_ && highlight_.contains(card.id);
     painter->setRenderHint(QPainter::Antialiasing);
-    const qreal lod = QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
+    const qreal lod = renderingImage_ ? 1 : QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform());
     const QRectF bounds(0, 0, kCardWidth, kCardHeight);
-    const QColor border = node.isSelected() ? theme_.interactive : highlighted ? theme_.focus
+    const QColor border = selected ? theme_.interactive : highlighted ? theme_.focus
                            : card.external ? theme_.cross
                            : card.milestone ? theme_.focus
                                         : theme_.outline;
-    painter->setPen(QPen(border, node.isSelected() || highlighted ? 2.0 : 1.0, card.external ? Qt::DashLine : Qt::SolidLine));
+    painter->setPen(QPen(border, selected || highlighted ? 2.0 : 1.0, card.external ? Qt::DashLine : Qt::SolidLine));
     painter->setBrush(theme_.surface);
     painter->drawRoundedRect(bounds.adjusted(1, 1, -1, -1), 8, 8);
 
@@ -204,8 +208,9 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
 class EdgePainter final : public AbstractConnectionPainter {
 public:
     EdgePainter(const Project &project, const GraphModel &model, const Theme &theme,
-                const QStringList &highlight, const QString &selected)
-        : project_(project), model_(model), theme_(theme), highlight_(highlight), selected_(selected) {}
+                const QStringList &highlight, const QString &selected, const bool &renderingImage)
+        : project_(project), model_(model), theme_(theme), highlight_(highlight), selected_(selected),
+          renderingImage_(renderingImage) {}
 
     void paint(QPainter *painter, const ConnectionGraphicsObject &edge) const override {
         const auto &id = edge.connectionId();
@@ -213,8 +218,8 @@ public:
         const auto &target = model_.card(id.inNodeId);
         const bool cross = source.planId != target.planId;
         const bool conflict = project_.edgeConflict(source.id, target.id);
-        const bool hot = (selected_ == source.id && highlight_.contains(target.id))
-                      || (selected_ == target.id && highlight_.contains(source.id));
+        const bool hot = !renderingImage_ && ((selected_ == source.id && highlight_.contains(target.id))
+                                          || (selected_ == target.id && highlight_.contains(source.id)));
         const QColor color = conflict ? theme_.conflict : cross ? theme_.cross : hot ? theme_.focus : theme_.link;
         QPen pen(color, hot ? 2.2 : 1.6, cross || conflict ? Qt::DashLine : Qt::SolidLine);
         pen.setCosmetic(true);
@@ -255,6 +260,7 @@ private:
     const Theme &theme_;
     const QStringList &highlight_;
     const QString &selected_;
+    const bool &renderingImage_;
 };
 
 }  // namespace
@@ -263,8 +269,9 @@ GraphView::GraphView(Project *project, QWidget *parent)
     : QGraphicsView(parent), project_(project), theme_(Theme::light()), model_(std::make_unique<GraphModel>(*project)),
       graphScene_(std::make_unique<BasicGraphicsScene>(*model_)) {
     graphScene_->setNodeGeometry(std::make_unique<CardGeometry>(*model_));
-    graphScene_->setNodePainter(std::make_unique<CardPainter>(*model_, theme_, highlight_));
-    graphScene_->setConnectionPainter(std::make_unique<EdgePainter>(*project_, *model_, theme_, highlight_, selected_));
+    graphScene_->setNodePainter(std::make_unique<CardPainter>(*model_, theme_, highlight_, renderingImage_));
+    graphScene_->setConnectionPainter(std::make_unique<EdgePainter>(*project_, *model_, theme_, highlight_,
+                                                                   selected_, renderingImage_));
     graphScene_->setGroupingEnabled(false);
     setScene(graphScene_.get());
     setFrameShape(QFrame::NoFrame);
@@ -297,24 +304,25 @@ void GraphView::setTheme(const Theme &theme) {
 }
 
 void GraphView::applyDefaultView() {
-    const QString focus = project_->focusMilestone(scope_ == QLatin1String("all") ? QStringLiteral("release") : scope_);
+    resetTransform();
+    const QString focus = project_->focusMilestone(scope_);
     auto *node = graphScene_->nodeGraphicsObject(model_->nodeId(focus));
-    if (scope_ != QLatin1String("all") && node) {
-        resetTransform();
-        centerCamera(node->sceneBoundingRect().center());
-    } else {
-        fitAll();
-    }
-    cameras_.insert(scope_, transform());
-    centers_.insert(scope_, mapToScene(viewport()->rect().center()));
+    if (node) centerCamera(node->sceneBoundingRect().center());
+    else fitAll();
     emit zoomChanged(transform().m11());
 }
 
+void GraphView::applyScopeCamera() {
+    const auto saved = cameras_.constFind(scope_);
+    if (saved == cameras_.cend()) applyDefaultView();
+    else restoreCamera(QTransform::fromScale(saved->scale, saved->scale), saved->center);
+}
+
 void GraphView::showReady() {
+    if (ready_) return;
     ready_ = viewport()->width() >= 160 && viewport()->height() >= 160;
     if (!ready_) return;
-    cameras_.remove(scope_);
-    applyDefaultView();
+    applyScopeCamera();
 }
 
 void GraphView::sync() {
@@ -322,10 +330,7 @@ void GraphView::sync() {
     const QString next = project_->scope();
     const bool first = scope_.isEmpty();
     const bool switching = !first && next != scope_;
-    if (ready_ && !first) {
-        cameras_.insert(scope_, transform());
-        centers_.insert(scope_, mapToScene(viewport()->rect().center()));
-    }
+    if (ready_ && !first) cameras_.insert(scope_, {transform().m11(), cameraCenter()});
     const QTransform keptTransform = transform();
     const QPointF keptCenter = mapToScene(viewport()->rect().center());
     scope_ = next;
@@ -351,16 +356,8 @@ void GraphView::sync() {
         emit zoomChanged(1);
         return;
     }
-    if (switching && cameras_.contains(next)) {
-        setTransform(cameras_.value(next));
-        centerCamera(centers_.value(next));
-    } else if (!switching && !first) {
-        setTransform(keptTransform);
-        centerCamera(keptCenter);
-    } else {
-        applyDefaultView();
-    }
-    emit zoomChanged(transform().m11());
+    if (switching || first) applyScopeCamera();
+    else restoreCamera(keptTransform, keptCenter);
 }
 
 void GraphView::setSelected(const QString &id) {
@@ -426,6 +423,48 @@ void GraphView::restoreCamera(const QTransform &transform, const QPointF &center
     setTransform(transform);
     centerCamera(center);
     emit zoomChanged(this->transform().m11());
+}
+
+QHash<QString, GraphView::Camera> GraphView::cameras() const {
+    auto result = cameras_;
+    if (ready_) result.insert(scope_, {transform().m11(), cameraCenter()});
+    return result;
+}
+
+void GraphView::restoreCameras(QHash<QString, Camera> cameras) {
+    cameras_ = std::move(cameras);
+    selectNodes({project_->selectedId()}, project_->selectedId(), false);
+    clearHighlight();
+    if (!ready_) return;
+    setSceneRect(graphScene_->sceneRect());
+    applyScopeCamera();
+}
+
+QImage GraphView::renderCanvas() {
+    cancelGesture();
+    QRectF content;
+    for (const QGraphicsItem *item : graphScene_->items()) {
+        if (!item->isVisible()) continue;
+        const auto *edge = qgraphicsitem_cast<const ConnectionGraphicsObject *>(item);
+        content |= edge ? edge->mapRectToScene(edge->shape().boundingRect()) : item->sceneBoundingRect();
+    }
+    const QRectF bounds = content.isEmpty() ? QRectF(0, 0, 320, 180) : content.adjusted(-32, -32, 32, 32);
+    constexpr int maxDimension = 8192;
+    constexpr qreal maxPixels = 32 * 1024 * 1024;
+    const qreal scale = std::min({qreal(2), maxDimension / qMax(bounds.width(), bounds.height()),
+                                 std::sqrt(maxPixels / (bounds.width() * bounds.height()))});
+    const QSize size(qBound(1, int(std::ceil(bounds.width() * scale)), maxDimension),
+                     qBound(1, int(std::ceil(bounds.height() * scale)), maxDimension));
+    QImage image(size, QImage::Format_RGB32);
+    if (image.isNull()) return {};
+    image.fill(theme_.canvas);
+
+    QScopedValueRollback<bool> rendering(renderingImage_, true);
+    QPainter painter(&image);
+    painter.setRenderHints(renderHints());
+    graphScene_->render(&painter, QRectF(QPointF(), size), bounds, Qt::KeepAspectRatio);
+    painter.end();
+    return image;
 }
 
 void GraphView::zoomAt(qreal scale, const QPoint &anchor) {
