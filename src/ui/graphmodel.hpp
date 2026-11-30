@@ -35,6 +35,7 @@ public:
     void sync(const QString &scope);
     QtNodes::NodeId nodeId(const QString &id) const;
     const Card &card(QtNodes::NodeId id) const;
+    void previewPosition(QtNodes::NodeId id, const QPointF &position);
 
     std::unordered_set<QtNodes::NodeId> allNodeIds() const override;
     std::unordered_set<QtNodes::ConnectionId> allConnectionIds(QtNodes::NodeId id) const override;

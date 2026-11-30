@@ -11,6 +11,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
@@ -51,7 +52,10 @@ private:
 
 class LegendBar : public ThemeHook {
 public:
-    explicit LegendBar(QWidget *parent = nullptr) : ThemeHook(parent) { setFixedHeight(40); }
+    explicit LegendBar(QWidget *parent = nullptr) : ThemeHook(parent) {
+        setFixedHeight(40);
+        setToolTip(QStringLiteral("任务、里程碑、引用节点／跨计划后续、依赖、跨计划依赖"));
+    }
     void apply(const Theme &theme) override { theme_ = theme; update(); }
 
 protected:
@@ -62,10 +66,14 @@ protected:
         painter.setFont(appFont(10.5));
         int x = 16;
         auto key = [&](const QString &label, auto draw) {
-            draw(x + 8, 20);
-            painter.setPen(theme_.muted);
             painter.setFont(appFont(10.5));
             const int textWidth = painter.fontMetrics().horizontalAdvance(label);
+            if (x + 22 + textWidth > width()) {
+                x = width();
+                return;
+            }
+            draw(x + 8, 20);
+            painter.setPen(theme_.muted);
             painter.drawText(x + 22, 14, textWidth + 2, 16, Qt::AlignVCenter, label);
             x += 22 + textWidth + 18;
         };
@@ -125,30 +133,70 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     headerLayout->setContentsMargins(16, 0, 12, 0);
     pageTitle_ = new QLabel(QStringLiteral("发布计划"), header);
     pageTitle_->setFont(appFont(13.5, QFont::Medium));
+    graph_ = new GraphView(&project_, graphPage);
+    backButton_ = makeButton(QStringLiteral("返回"), QStringLiteral("quiet"), header);
+    backButton_->setToolTip(QStringLiteral("返回原画布和视角（Alt+←）"));
+    backButton_->hide();
+    connect(backButton_, &QPushButton::clicked, this, &MainWindow::returnToCanvas);
+    auto *search = makeButton(QStringLiteral("搜索"), QStringLiteral("quiet"), header);
+    search->setToolTip(QStringLiteral("跨计划搜索（Ctrl+F）"));
+    connect(search, &QPushButton::clicked, this, &MainWindow::openSearch);
+    auto *create = makeButton(QStringLiteral("新建"), QStringLiteral("secondary"), header);
+    auto *createMenu = new QMenu(create);
+    create->setMenu(createMenu);
+    createMenu->addAction(QStringLiteral("任务…"), this, [this] {
+        createNodeDialog(this, &project_, QStringLiteral("task"), {}, graph_->newNodePosition());
+    });
+    createMenu->addAction(QStringLiteral("里程碑…"), this, [this] {
+        createNodeDialog(this, &project_, QStringLiteral("milestone"), {}, graph_->newNodePosition());
+    });
     auto *addEdge = makeButton(QStringLiteral("新增依赖"), QStringLiteral("secondary"), header);
     addEdge->setToolTip(QStringLiteral("可在图中拖动右侧连接点到后续节点的左侧连接点，或在表单中选择节点"));
+    auto *layoutButton = makeButton(QStringLiteral("布局"), QStringLiteral("quiet"), header);
+    auto *layoutMenu = new QMenu(layoutButton);
+    layoutButton->setMenu(layoutMenu);
+    auto *alignLeft = layoutMenu->addAction(QStringLiteral("左对齐"), graph_, [this] { graph_->arrangeSelection(Qt::Horizontal, false); });
+    auto *alignTop = layoutMenu->addAction(QStringLiteral("顶端对齐"), graph_, [this] { graph_->arrangeSelection(Qt::Vertical, false); });
+    auto *spaceHorizontal = layoutMenu->addAction(QStringLiteral("水平等距分布"), graph_, [this] { graph_->arrangeSelection(Qt::Horizontal, true); });
+    auto *spaceVertical = layoutMenu->addAction(QStringLiteral("垂直等距分布"), graph_, [this] { graph_->arrangeSelection(Qt::Vertical, true); });
+    layoutMenu->addSeparator();
+    layoutMenu->addAction(QStringLiteral("重新布局当前画布"), graph_, &GraphView::relayout);
+    connect(layoutMenu, &QMenu::aboutToShow, this, [=] {
+        const int count = graph_->movableSelectionCount();
+        alignLeft->setEnabled(count >= 2);
+        alignTop->setEnabled(count >= 2);
+        spaceHorizontal->setEnabled(count >= 3);
+        spaceVertical->setEnabled(count >= 3);
+    });
     headerLayout->addWidget(pageTitle_);
     headerLayout->addStretch();
+    headerLayout->addWidget(backButton_);
+    headerLayout->addWidget(search);
+    headerLayout->addWidget(create);
     headerLayout->addWidget(addEdge);
-    graph_ = new GraphView(&project_, graphPage);
+    headerLayout->addWidget(layoutButton);
     legend_ = new LegendBar(graphPage);
     auto *legend = static_cast<LegendBar *>(legend_);
     auto *legendHost = bar(QStringLiteral("legendBar"));
     auto *legendLayout = new QHBoxLayout(legendHost);
     legendLayout->setContentsMargins(0, 0, 8, 0);
     legend->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    zoomLabel_ = new QLabel(QStringLiteral("100%"), legendHost);
-    zoomLabel_->setFont(appFont(10.5));
-    zoomLabel_->setProperty("role", "muted");
-    zoomLabel_->setMinimumWidth(48);
-    zoomLabel_->setAlignment(Qt::AlignCenter);
+    zoomButton_ = makeButton(QStringLiteral("100%"), QStringLiteral("quiet"), legendHost);
+    zoomButton_->setToolTip(QStringLiteral("恢复到 100% 缩放"));
+    zoomButton_->setAccessibleDescription(QStringLiteral("显示当前缩放比例，按下恢复到 100%"));
+    zoomButton_->setMinimumWidth(56);
     auto *zoomOut = makeButton(QStringLiteral("−"), QStringLiteral("quiet"), legendHost);
     auto *zoomIn = makeButton(QStringLiteral("+"), QStringLiteral("quiet"), legendHost);
-    auto *fit = makeButton(QStringLiteral("适配"), QStringLiteral("quiet"), legendHost);
+    auto *fit = makeButton(QStringLiteral("适配全部"), QStringLiteral("quiet"), legendHost);
+    fit->setToolTip(QStringLiteral("适配全部（Ctrl+0）"));
+    auto *fitSelection = makeButton(QStringLiteral("聚焦所选"), QStringLiteral("quiet"), legendHost);
+    zoomOut->setAccessibleName(QStringLiteral("缩小"));
+    zoomIn->setAccessibleName(QStringLiteral("放大"));
     legendLayout->addWidget(legend, 1);
     legendLayout->addWidget(zoomOut);
-    legendLayout->addWidget(zoomLabel_);
+    legendLayout->addWidget(zoomButton_);
     legendLayout->addWidget(zoomIn);
+    legendLayout->addWidget(fitSelection);
     legendLayout->addWidget(fit);
     graphLayout->addWidget(header);
     graphLayout->addWidget(graph_, 1);
@@ -165,7 +213,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(&project_, &Project::changed, this, [this, legend] {
         refreshChrome();
         graph_->sync();
-        graph_->setSelected(project_.selectedId());
         follow_->sync();
         detail_->setReadOnly(page_ == 2);
         detail_->sync(false);
@@ -183,9 +230,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         timeline_->sync();
         refreshStatus();
     });
-    connect(graph_, &GraphView::nodeSelected, this, [this](const QString &id) {
-        graph_->clearHighlight();
-        project_.setSelectedId(id);
+    connect(graph_, &GraphView::nodeSelected, &project_, &Project::setSelectedId);
+    connect(graph_, &GraphView::selectionCountChanged, this, [this, fitSelection] {
+        fitSelection->setEnabled(graph_->selectionCount() > 0);
+        refreshStatus();
+    });
+    connect(graph_, &GraphView::nodeCreateRequested, this, [this](const QString &kind, const QString &parent, const QPointF &point) {
+        createNodeDialog(this, &project_, kind, parent, point);
+    });
+    connect(graph_, &GraphView::followRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
+    connect(graph_, &GraphView::locateRequested, this, &MainWindow::locate);
+    connect(graph_, &GraphView::interactionMessage, this, [this](const QString &message) {
+        statusBar()->showMessage(message, 5000);
     });
     const auto editNode = [this](const QString &id) {
         project_.setSelectedId(id);
@@ -194,20 +250,24 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(graph_, &GraphView::nodeEditRequested, this, editNode);
     connect(graph_, &GraphView::dependencyAddRequested, this, [this](const QString &from, const QString &to) {
         QString error;
-        if (!project_.addEdge(from, to, &error))
-            QMessageBox::warning(this, QStringLiteral("无法新增依赖"), error);
+        if (project_.addEdge(from, to, &error))
+            statusBar()->showMessage(QStringLiteral("依赖已添加，可撤销"), 5000);
+        else
+            statusBar()->showMessage(error, 5000);
     });
     connect(graph_, &GraphView::dependencyRemoveRequested, this, [this](const QString &from, const QString &to) {
         removeDependencyDialog(this, &project_, from, to);
     });
     connect(graph_, &GraphView::zoomChanged, this, [this](qreal scale) {
-        zoomLabel_->setText(QStringLiteral("%1%").arg(qRound(scale * 100)));
+        zoomButton_->setText(QStringLiteral("%1%").arg(qRound(scale * 100)));
         refreshStatus();
     });
     connect(addEdge, &QPushButton::clicked, this, [this] { dependencyDialog(this, &project_); });
     connect(zoomIn, &QPushButton::clicked, this, [this] { graph_->zoomBy(1.12); });
     connect(zoomOut, &QPushButton::clicked, this, [this] { graph_->zoomBy(1 / 1.12); });
-    connect(fit, &QPushButton::clicked, this, [this] { graph_->fitAll(); });
+    connect(fit, &QPushButton::clicked, graph_, &GraphView::fitAll);
+    connect(fitSelection, &QPushButton::clicked, graph_, &GraphView::fitSelection);
+    connect(zoomButton_, &QPushButton::clicked, graph_, &GraphView::resetZoom);
 
     connect(follow_, &FollowPanel::openRequested, &project_, &Project::setSelectedId);
     connect(follow_, &FollowPanel::recordRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
@@ -238,6 +298,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(list_, &TaskListPanel::editRequested, this, editNode);
     connect(timeline_, &TimelinePanel::openRequested, &project_, &Project::setSelectedId);
 
+    auto *searchShortcut = new QShortcut(QKeySequence::Find, this);
+    connect(searchShortcut, &QShortcut::activated, this, &MainWindow::openSearch);
+    auto *backShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Left), this);
+    connect(backShortcut, &QShortcut::activated, this, &MainWindow::returnToCanvas);
     auto *locateShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this);
     connect(locateShortcut, &QShortcut::activated, this, [this] {
         if (!project_.selectedId().isEmpty()) locate(project_.selectedId(), false);
@@ -245,7 +309,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     auto *fitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
     connect(fitShortcut, &QShortcut::activated, graph_, &GraphView::fitAll);
     new QShortcut(QKeySequence(Qt::Key_F6), this, [this] {
-        QWidget *panes[] = {planDock_, stack_, followDock_, detailDock_};
+        QWidget *center = page_ == 0 ? static_cast<QWidget *>(graph_) : stack_->currentWidget();
+        QWidget *panes[] = {planDock_, center, followDock_, detailDock_};
         QWidget *focus = QApplication::focusWidget();
         int index = 0;
         for (int i = 0; i < 4; ++i) {
@@ -254,6 +319,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         panes[index]->setFocus(Qt::TabFocusReason);
     });
 
+    connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &message) {
+        if (message.isEmpty()) refreshStatus();
+    });
     applyTheme(theme_);
     refreshChrome();
     graph_->sync();
@@ -278,7 +346,11 @@ void MainWindow::buildToolbar() {
         box->exec();
         const bool accepted = box->clickedButton() == confirm;
         delete box;
-        if (accepted) project_.reset();
+        if (accepted) {
+            canvasHistory_.clear();
+            backButton_->hide();
+            project_.reset();
+        }
     });
     file->addSeparator();
     file->addAction(QStringLiteral("退出"), this, &QWidget::close);
@@ -288,8 +360,26 @@ void MainWindow::buildToolbar() {
     undo->setShortcut(QKeySequence::Undo);
     undo->setEnabled(false);
     auto *redo = edit->addAction(QStringLiteral("重做"));
-    redo->setShortcut(QKeySequence::Redo);
+    auto redoKeys = QKeySequence::keyBindings(QKeySequence::Redo);
+    const QKeySequence ctrlY(Qt::CTRL | Qt::Key_Y);
+    if (!redoKeys.contains(ctrlY)) redoKeys.append(ctrlY);
+    redo->setShortcuts(redoKeys);
     redo->setEnabled(false);
+    auto replay = [this](bool undoing) {
+        QString error;
+        const bool applied = undoing ? project_.undo(&error) : project_.redo(&error);
+        if (!applied && !error.isEmpty()) statusBar()->showMessage(error, 5000);
+    };
+    connect(undo, &QAction::triggered, this, [replay] { replay(true); });
+    connect(redo, &QAction::triggered, this, [replay] { replay(false); });
+    connect(&project_, &Project::undoStateChanged, this, [this, undo, redo] {
+        const QString undoText = project_.undoText();
+        const QString redoText = project_.redoText();
+        undo->setEnabled(!undoText.isEmpty());
+        redo->setEnabled(!redoText.isEmpty());
+        undo->setText(undoText.isEmpty() ? QStringLiteral("撤销") : QStringLiteral("撤销 %1").arg(undoText));
+        redo->setText(redoText.isEmpty() ? QStringLiteral("重做") : QStringLiteral("重做 %1").arg(redoText));
+    });
     edit->addSeparator();
     edit->addAction(QStringLiteral("删除依赖…"), this, [this] { removeDependencyDialog(this, &project_); });
 
@@ -316,6 +406,13 @@ void MainWindow::buildToolbar() {
     });
 
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
+    help->addAction(QStringLiteral("画布操作"), this, [this] {
+        QMessageBox::information(this, QStringLiteral("画布操作"),
+            QStringLiteral("左键点击选择节点，Ctrl+单击增减选区，空白处左键拖动框选。\n"
+                           "右键长按后拖动平移，短按打开菜单。滚轮围绕指针缩放。\n"
+                           "方向键选择节点，F2 编辑，回车定位，Shift+F10 打开节点菜单。\n"
+                           "Ctrl+F 搜索，Ctrl+0 适配全部，Alt+← 返回跳转前的视角。"));
+    });
     help->addAction(QStringLiteral("关于"), this, [this] {
         QMessageBox::information(this, QStringLiteral("项目路线图工作台"),
                                  QStringLiteral("桌面工作台界面。当前打开的是内置示例「产品发布」。"));
@@ -458,20 +555,51 @@ void MainWindow::refreshChrome() {
 
 void MainWindow::refreshStatus() {
     const Project::Node *node = project_.node(project_.selectedId());
-    const QString name = node ? node->title : QStringLiteral("未选择");
-    statusBar()->showMessage(QStringLiteral("示例会话 · %1 · %2 · 观察日 %3")
-                                 .arg(zoomLabel_ ? zoomLabel_->text() : QStringLiteral("100%"), name, dateText(project_.today())));
+    const int count = graph_ ? graph_->selectionCount() : 0;
+    const QString name = page_ == 0 && count > 1 ? QStringLiteral("已选 %1 个节点").arg(count)
+                                                 : node ? node->title : QStringLiteral("未选择");
+    const QString message = page_ == 0
+        ? QStringLiteral("%1 · %2 · 左键框选，右键长按拖动平移 · 观察日 %3")
+              .arg(zoomButton_->text(), name, dateText(project_.today()))
+        : QStringLiteral("示例会话 · %1 · 观察日 %2").arg(name, dateText(project_.today()));
+    statusBar()->showMessage(message);
 }
 
 void MainWindow::locate(const QString &id, bool switchPlan) {
     const Project::Node *node = project_.node(id);
-    if (!node) return;
+    if (!node || node->archived) return;
+    if (switchPlan && node->planId != project_.scope()) {
+        canvasHistory_.append({project_.scope(), project_.selectedId(), graph_->transform(),
+                              graph_->cameraCenter(), graph_->highlightedIds()});
+        backButton_->show();
+    }
     project_.reveal(id);
     if (switchPlan || !project_.visibleOnCanvas(project_.scope(), id)) project_.setScope(node->planId);
     setPage(0);
     project_.setSelectedId(id);
+    graph_->setSelected(id);
     graph_->setHighlight(project_.explicitNeighbors(id));
     graph_->centerOnId(id);
+    graph_->setFocus(Qt::OtherFocusReason);
+}
+
+void MainWindow::openSearch() {
+    const QString id = searchNodesDialog(this, &project_);
+    if (!id.isEmpty()) locate(id, false);
+}
+
+void MainWindow::returnToCanvas() {
+    if (canvasHistory_.isEmpty()) return;
+    const CanvasLocation location = canvasHistory_.takeLast();
+    backButton_->setVisible(!canvasHistory_.isEmpty());
+    project_.setScope(location.scope);
+    setPage(0);
+    const auto *node = project_.node(location.id);
+    project_.setSelectedId(node && !node->archived ? location.id : QString());
+    graph_->setSelected(project_.selectedId());
+    graph_->setHighlight(location.highlight);
+    graph_->restoreCamera(location.transform, location.center);
+    graph_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::openScope(const QString &scope) {
@@ -484,6 +612,7 @@ void MainWindow::setPage(int index) {
     detail_->setReadOnly(index == 2);
     detail_->sync(false);
     refreshChrome();
+    refreshStatus();
 }
 
 void MainWindow::showEvent(QShowEvent *event) {

@@ -74,7 +74,7 @@ void GraphModel::placeExternalNodes(const QVector<QString> &ids) {
         const NodeId key = nodeId(id);
         const QPointF pos = project_.defaultPosition(scope_, id);
         defaults.insert(key, pos);
-        if (!card(key).external) occupied.append(QRectF(pos, cardSize));
+        if (!card(key).external) occupied.append(QRectF(nodes_.at(key).position, cardSize));
     }
 
     for (const QString &id : ids) {
@@ -102,7 +102,7 @@ void GraphModel::placeExternalNodes(const QVector<QString> &ids) {
         node.card.originPlan = project_.planName(node.card.planId);
         if (node.anchor == InvalidNodeId) continue;
 
-        const QPointF anchor = defaults.value(node.anchor);
+        const QPointF anchor = nodes_.at(node.anchor).position;
         const qreal column = cardSize.width() + 72;
         QPointF pos = anchor + QPointF(reference ? -column : column, 0);
         while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &rect) {
@@ -175,15 +175,20 @@ bool GraphModel::setNodeData(NodeId id, NodeRole role, QVariant value) {
     const auto it = nodes_.find(id);
     if (it == nodes_.end() || role != NodeRole::Position || it->second.card.external || !value.canConvert<QPointF>()) return false;
     const QPointF pos = value.toPointF();
-    it->second.position = pos;
     project_.setPosition(scope_, it->second.card.id, pos);
+    previewPosition(id, pos);
+    return true;
+}
+
+void GraphModel::previewPosition(NodeId id, const QPointF &pos) {
+    Node &moved = nodes_.at(id);
+    moved.position = pos;
     emit nodePositionUpdated(id);
-    for (const ConnectionId &edge : it->second.edges) {
+    for (const ConnectionId &edge : moved.edges) {
         const NodeId other = edge.outNodeId == id ? edge.inNodeId : edge.outNodeId;
         Node &node = nodes_.at(other);
         if (node.anchor != id) continue;
         node.position = pos + node.anchorOffset;
         emit nodePositionUpdated(other);
     }
-    return true;
 }

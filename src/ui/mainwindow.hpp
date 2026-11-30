@@ -4,6 +4,7 @@
 #include "theme.hpp"
 
 #include <QMainWindow>
+#include <QTransform>
 
 class GraphView;
 class FollowPanel;
@@ -15,6 +16,7 @@ class QLabel;
 class QStackedWidget;
 class QButtonGroup;
 class QDockWidget;
+class QPushButton;
 
 class ThemeHook : public QWidget {
     Q_OBJECT
@@ -42,6 +44,17 @@ private:
     void refreshChrome();
     void refreshStatus();
     void locate(const QString &id, bool switchPlan);
+    void openSearch();
+    void returnToCanvas();
+
+    struct CanvasLocation {
+        QString scope;
+        QString id;
+        QTransform transform;
+        QPointF center;
+        QStringList highlight;
+    };
+    QVector<CanvasLocation> canvasHistory_;
 
     Project project_;
     Theme theme_ = Theme::light();
@@ -58,7 +71,8 @@ private:
     QDockWidget *metricsDock_ = nullptr;
     QLabel *scopeLabel_ = nullptr;
     QLabel *pageTitle_ = nullptr;
-    QLabel *zoomLabel_ = nullptr;
+    QPushButton *zoomButton_ = nullptr;
+    QPushButton *backButton_ = nullptr;
     ThemeHook *brand_ = nullptr;
     ThemeHook *legend_ = nullptr;
     QButtonGroup *pages_ = nullptr;

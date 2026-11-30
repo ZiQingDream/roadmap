@@ -2,9 +2,10 @@
 
 #include "theme.hpp"
 
+#include <QUuid>
+
 #include <algorithm>
 #include <cmath>
-#include <functional>
 
 namespace {
 
@@ -68,6 +69,9 @@ void Project::loadSample() {
 }
 
 void Project::reset() {
+    commands_.clear();
+    commandIndex_ = 0;
+    emit undoStateChanged();
     loadSample();
     emit changed();
     emit selectionChanged(selectedId_);
@@ -172,7 +176,13 @@ QVector<QString> Project::canvasIds(const QString &scope) const {
     QVector<QString> local;
     for (const auto &item : nodes_) {
         if (item.archived || item.planId != scope) continue;
-        if (!item.parentId.isEmpty() && folded(item.parentId) && !blockingChildren.contains(item.id)) continue;
+        bool hidden = false;
+        for (const Node *ancestor = node(item.parentId); ancestor; ancestor = node(ancestor->parentId)) {
+            if (!folded(ancestor->id)) continue;
+            hidden = true;
+            break;
+        }
+        if (hidden && !blockingChildren.contains(item.id)) continue;
         local.push_back(item.id);
     }
     ids = local;
@@ -242,6 +252,68 @@ QPointF Project::defaultPosition(const QString &scope, const QString &id) const 
 
 void Project::setPosition(const QString &scope, const QString &id, const QPointF &pos) {
     positions_.insert(layoutKey(scope, id), pos);
+}
+
+void Project::recordCommand(const QString &label, std::function<bool(bool, QString *)> replay) {
+    commands_.resize(commandIndex_);
+    commands_.append({label, std::move(replay)});
+    ++commandIndex_;
+    emit undoStateChanged();
+}
+
+QString Project::undoText() const {
+    return commandIndex_ > 0 ? commands_.at(commandIndex_ - 1).label : QString();
+}
+
+QString Project::redoText() const {
+    return commandIndex_ < commands_.size() ? commands_.at(commandIndex_).label : QString();
+}
+
+bool Project::undo(QString *error) {
+    if (commandIndex_ == 0 || !commands_[commandIndex_ - 1].replay(true, error)) return false;
+    --commandIndex_;
+    emit changed();
+    emit undoStateChanged();
+    return true;
+}
+
+bool Project::redo(QString *error) {
+    if (commandIndex_ >= commands_.size() || !commands_[commandIndex_].replay(false, error)) return false;
+    ++commandIndex_;
+    emit changed();
+    emit undoStateChanged();
+    return true;
+}
+
+void Project::moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label) {
+    QHash<QString, QPointF> before;
+    QHash<QString, QPointF> after;
+    for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
+        const Node *item = node(it.key());
+        if (!item || item->archived || isExternal(scope, item->id) || position(scope, item->id) == it.value()) continue;
+        before.insert(item->id, position(scope, item->id));
+        after.insert(item->id, it.value());
+        setPosition(scope, item->id, it.value());
+    }
+    if (after.isEmpty()) return;
+    recordCommand(label, [this, scope, before, after](bool undoing, QString *) {
+        const auto &coordinates = undoing ? before : after;
+        for (auto it = coordinates.cbegin(); it != coordinates.cend(); ++it) setPosition(scope, it.key(), it.value());
+        return true;
+    });
+    emit changed();
+}
+
+QVector<QString> Project::search(const QString &query) const {
+    const QString term = query.trimmed();
+    QVector<QString> matches;
+    if (term.isEmpty()) return matches;
+    for (const auto &item : nodes_) {
+        if (item.archived) continue;
+        if (item.title.contains(term, Qt::CaseInsensitive) || item.notes.contains(term, Qt::CaseInsensitive) ||
+            item.owner.contains(term, Qt::CaseInsensitive)) matches.append(item.id);
+    }
+    return matches;
 }
 
 QStringList Project::explicitNeighbors(const QString &id) const {
@@ -425,10 +497,15 @@ void Project::reveal(const QString &id) {
 
 QVector<QPair<QString, QString>> Project::constraintEdges(const QString &overrideId, const QString &overrideMilestone) const {
     QVector<QPair<QString, QString>> edges = edges_;
+    QSet<QString> parents;
+    for (const auto &item : nodes_) {
+        if (item.archived || item.parentId.isEmpty()) continue;
+        parents.insert(item.parentId);
+        edges.push_back({item.id, item.parentId});
+    }
     for (const auto &item : nodes_) {
         if (item.archived) continue;
-        if (!item.parentId.isEmpty()) edges.push_back({item.id, item.parentId});
-        const bool leaf = analysisOf(item.id).leaf && item.kind == QLatin1String("task");
+        const bool leaf = item.kind == QLatin1String("task") && !parents.contains(item.id);
         QString milestone = item.milestoneId;
         if (item.id == overrideId) milestone = overrideMilestone;
         if (leaf && !milestone.isEmpty()) edges.push_back({item.id, milestone});
@@ -536,54 +613,146 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     return true;
 }
 
-bool Project::addEdge(const QString &from, const QString &to, QString *error) {
-    if (from.isEmpty() || to.isEmpty()) {
-        if (error) *error = QStringLiteral("请选择前置节点和后续节点。");
-        return false;
+QPointF Project::freePosition(const QString &scope, const QString &plan, const QPointF &start) const {
+    constexpr qreal width = 232;
+    constexpr qreal height = 156;
+    QVector<QRectF> occupied;
+    for (const auto &item : nodes_) {
+        if (item.archived || (scope != QLatin1String("all") && item.planId != plan)) continue;
+        occupied.append(QRectF(position(scope, item.id), QSizeF(width, height)));
     }
-    const Node *source = node(from);
-    const Node *target = node(to);
-    if (!source || !target || source->archived || target->archived) {
-        if (error) *error = QStringLiteral("请选择有效的前置节点和后续节点。");
-        return false;
+    QPointF position = start;
+    while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &area) {
+        return area.intersects(QRectF(position, QSizeF(width, height)));
+    })) position.ry() += height;
+    return position;
+}
+
+QString Project::createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
+                            const QString &canvas, const QPointF &point, QString *error) {
+    const Node *parentNode = node(parent);
+    const bool validPlan = std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &entry) {
+        return entry.first == plan;
+    });
+    if (title.trimmed().isEmpty() || !validPlan ||
+        (canvas != QLatin1String("all") && canvas != plan) ||
+        (kind != QLatin1String("task") && kind != QLatin1String("milestone")) ||
+        (!parent.isEmpty() && (!parentNode || parentNode->archived || parentNode->planId != plan ||
+                               parentNode->kind != QLatin1String("task") || kind != QLatin1String("task")))) {
+        if (error) *error = QStringLiteral("请填写名称并选择有效的所属计划和父任务。");
+        return {};
     }
-    if (from == to) {
-        if (error) *error = QStringLiteral("节点不能依赖自己。");
-        return false;
-    }
-    for (const auto &edge : edges_) {
-        if (edge.first == from && edge.second == to) {
-            if (error) *error = QStringLiteral("这条依赖已经存在。");
+
+    Node item;
+    item.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    item.title = title.trimmed();
+    item.kind = kind;
+    item.planId = plan;
+    item.parentId = parent;
+    item.status = kind == QLatin1String("milestone") ? QStringLiteral("pending") : QStringLiteral("todo");
+    auto initialPosition = [&](const QString &scope) {
+        if (scope == canvas) return point;
+        QPointF start = scope == QLatin1String("all") ? QPointF(48, 72) : QPointF(36, 28);
+        if (parentNode) start = position(scope, parent) + QPointF(280, 0);
+        else if (scope == QLatin1String("all")) {
+            for (const auto &other : nodes_) {
+                if (!other.archived && other.planId == plan) {
+                    start = position(scope, other.id) + QPointF(0, 156);
+                    break;
+                }
+            }
+        }
+        return freePosition(scope, plan, start);
+    };
+    setPosition(plan, item.id, initialPosition(plan));
+    setPosition(QStringLiteral("all"), item.id, initialPosition(QStringLiteral("all")));
+    const QString id = item.id;
+    nodes_.append(std::move(item));
+    for (const Node *ancestor = node(parent); ancestor; ancestor = node(ancestor->parentId)) expanded_.insert(ancestor->id);
+    remember(id, QStringLiteral("新建节点"));
+    StateChanges changes;
+    normalizeCommand(changes);
+    recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()),
+                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable {
+        Node *item = node(id);
+        if (undoing && (!explicitNeighbors(id).isEmpty() || std::any_of(nodes_.cbegin(), nodes_.cend(), [&](const Node &other) {
+            return !other.archived && (other.parentId == id || other.milestoneId == id);
+        }))) {
+            if (error) *error = QStringLiteral("此节点仍有依赖、子任务或归属任务，无法撤销新建。");
             return false;
         }
-    }
+        const bool wasArchived = item->archived;
+        item->archived = undoing;
+        if (introducesCycle(constraintEdges({}, {}), nullptr)) {
+            item->archived = wasArchived;
+            if (error) *error = QStringLiteral("当前的依赖或里程碑归属会形成循环，无法应用此操作。");
+            return false;
+        }
+        const QString prefix = undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · ");
+        remember(id, prefix + (undoing ? QStringLiteral("归档新建节点") : QStringLiteral("恢复新建节点")));
+        normalizeCommand(changes, prefix);
+        if (undoing && selectedId_ == id) setSelectedId({});
+        if (!undoing && (scope_ == QLatin1String("all") || scope_ == item->planId)) setSelectedId(id);
+        return true;
+    });
+    emit changed();
+    setSelectedId(id);
+    return id;
+}
+
+QString Project::dependencyError(const QString &from, const QString &to) const {
+    if (from.isEmpty() || to.isEmpty()) return QStringLiteral("请选择前置节点和后续节点。");
+    const Node *source = node(from);
+    const Node *target = node(to);
+    if (!source || !target || source->archived || target->archived)
+        return QStringLiteral("请选择有效的前置节点和后续节点。");
+    if (from == to) return QStringLiteral("节点不能依赖自己。");
+    if (edges_.contains(qMakePair(from, to))) return QStringLiteral("这条依赖已经存在。");
+
     auto edges = constraintEdges({}, {});
     edges.push_back({from, to});
     QStringList cycle;
-    if (introducesCycle(edges, &cycle)) {
-        QStringList names;
-        for (const QString &step : cycle) names << (node(step) ? node(step)->title : step);
-        if (error) *error = QStringLiteral("这条依赖会形成循环：%1。原有依赖未改动。").arg(names.join(QStringLiteral(" → ")));
-        return false;
-    }
-    edges_.push_back({from, to});
-    remember(to, QStringLiteral("新增依赖：%1 → %2").arg(source->title, target->title));
-    normalize();
-    emit changed();
-    return true;
+    if (!introducesCycle(edges, &cycle)) return {};
+
+    QStringList names;
+    for (const QString &step : cycle) names << (node(step) ? node(step)->title : step);
+    return QStringLiteral("这条依赖会形成循环：%1。").arg(names.join(QStringLiteral(" → ")));
+}
+
+bool Project::addEdge(const QString &from, const QString &to, QString *error) {
+    return changeDependency(from, to, true, error);
 }
 
 bool Project::removeEdge(const QString &from, const QString &to, QString *error) {
-    const auto edge = std::find(edges_.begin(), edges_.end(), qMakePair(from, to));
-    if (edge == edges_.end()) {
-        if (error) *error = QStringLiteral("这条依赖已不存在。");
-        return false;
-    }
-    const Node *source = node(from);
-    const Node *target = node(to);
-    edges_.erase(edge);
-    remember(to, QStringLiteral("删除依赖：%1 → %2").arg(source ? source->title : from, target ? target->title : to));
-    normalize();
+    return changeDependency(from, to, false, error);
+}
+
+bool Project::changeDependency(const QString &from, const QString &to, bool present, QString *error) {
+    const auto edge = qMakePair(from, to);
+    auto apply = [this, edge, changes = StateChanges{}]
+                 (bool add, const QString &prefix, QString *failure) mutable {
+        const auto &from = edge.first;
+        const auto &to = edge.second;
+        const QString issue = add ? dependencyError(from, to)
+            : edges_.contains(edge) ? QString() : QStringLiteral("这条依赖已不存在。");
+        if (!issue.isEmpty()) {
+            if (failure) *failure = issue;
+            return false;
+        }
+
+        if (add) edges_.append(edge);
+        else edges_.removeOne(edge);
+        const QString action = add ? QStringLiteral("新增依赖：%1 → %2") : QStringLiteral("删除依赖：%1 → %2");
+        remember(to, prefix + action.arg(node(from)->title, node(to)->title));
+        normalizeCommand(changes, prefix);
+        return true;
+    };
+
+    if (!apply(present, {}, error)) return false;
+    recordCommand(present ? QStringLiteral("新增依赖") : QStringLiteral("删除依赖"),
+        [apply = std::move(apply), present](bool undoing, QString *failure) mutable {
+            return apply(undoing ? !present : present, undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · "), failure);
+        });
     emit changed();
     return true;
 }
@@ -684,6 +853,34 @@ void Project::remember(const QString &id, const QString &message) {
     Node *item = node(id);
     if (!item) return;
     item->history.push_back({message, QDateTime::currentDateTime()});
+}
+
+void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
+    QHash<QString, NodeState> previous;
+    for (auto &item : nodes_) {
+        const NodeState current{item.status, item.riskAccepted};
+        previous.insert(item.id, current);
+        // Preserve later edits to fields that the previous application of this command changed.
+        const auto change = changes.constFind(item.id);
+        if (change != changes.cend() && current == change->second) {
+            item.status = change->first.first;
+            item.riskAccepted = change->first.second;
+        }
+    }
+    normalize();
+
+    changes.clear();
+    for (const auto &item : nodes_) {
+        const NodeState after{item.status, item.riskAccepted};
+        const NodeState before = previous.value(item.id);
+        if (before == after) continue;
+        changes.insert(item.id, qMakePair(before, after));
+        if (prefix.isEmpty()) continue;
+        if (before.first != after.first)
+            remember(item.id, prefix + QStringLiteral("状态变更：%1").arg(statusLabel(item.id)));
+        if (before.second != after.second)
+            remember(item.id, prefix + (after.second ? QStringLiteral("恢复风险标记") : QStringLiteral("解除风险标记")));
+    }
 }
 
 void Project::normalize() {

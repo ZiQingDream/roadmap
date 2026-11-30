@@ -10,10 +10,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShortcut>
 #include <QVBoxLayout>
 
 namespace {
@@ -100,6 +102,99 @@ void showError(QDialog *dialog, const QString &message) {
 
 }  // namespace
 
+void createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
+                      const QPointF &position) {
+    const QString canvas = project->scope();
+    const Project::Node *parentNode = project->node(parentId);
+    const QString heading = parentNode ? QStringLiteral("新建子任务") : kind == QLatin1String("milestone")
+                                ? QStringLiteral("新建里程碑") : QStringLiteral("新建任务");
+    auto *body = new QWidget;
+    auto *form = new QVBoxLayout(body);
+    auto *title = new QLineEdit(body);
+    auto *name = new QLabel(QStringLiteral("名称"), body);
+    name->setBuddy(title);
+    form->addWidget(name);
+    form->addWidget(title);
+    auto *plan = new QComboBox(body);
+    if (canvas == QLatin1String("all") && !parentNode)
+        plan->addItem(QStringLiteral("选择计划"), QString());
+    for (const auto &item : project->plans()) plan->addItem(item.second, item.first);
+    const QString planId = parentNode ? parentNode->planId : canvas;
+    plan->setCurrentIndex(qMax(0, plan->findData(planId)));
+    plan->setEnabled(canvas == QLatin1String("all") && !parentNode);
+    auto *planLabel = new QLabel(QStringLiteral("所属计划"), body);
+    planLabel->setBuddy(plan);
+    form->addWidget(planLabel);
+    form->addWidget(plan);
+    if (parentNode) {
+        auto *parentLabel = new QLabel(QStringLiteral("父任务 · %1").arg(parentNode->title), body);
+        parentLabel->setTextFormat(Qt::PlainText);
+        form->addWidget(parentLabel);
+    }
+    const DialogParts parts = formDialog(parent, heading, body, QStringLiteral("创建"), true);
+    title->setFocus();
+    QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [=] {
+        QString error;
+        const QString id = project->createNode(title->text(), kind, plan->currentData().toString(),
+                                               parentId, canvas, position, &error);
+        if (!id.isEmpty()) parts.dialog->accept();
+        else showError(parts.dialog, error);
+    });
+    parts.dialog->exec();
+    delete parts.dialog;
+}
+
+QString searchNodesDialog(QWidget *parent, Project *project) {
+    auto *body = new QWidget;
+    auto *layout = new QVBoxLayout(body);
+    auto *search = new QLineEdit(body);
+    const QString prompt = QStringLiteral("搜索节点名称、备注或跟进人");
+    search->setPlaceholderText(prompt);
+    search->setAccessibleName(prompt);
+    search->setClearButtonEnabled(true);
+    auto *results = new QListWidget(body);
+    results->setAccessibleName(QStringLiteral("跨计划搜索结果"));
+    auto *summary = new QLabel(QStringLiteral("输入关键词，在所有计划中搜索。"), body);
+    summary->setWordWrap(true);
+    layout->addWidget(search);
+    layout->addWidget(summary);
+    layout->addWidget(results);
+    const DialogParts parts = formDialog(parent, QStringLiteral("搜索节点"), body, QStringLiteral("在图中定位"), true);
+    parts.accept->setEnabled(false);
+    QObject::connect(search, &QLineEdit::textChanged, parts.dialog, [=](const QString &text) {
+        results->clear();
+        for (const QString &id : project->search(text)) {
+            const auto *node = project->node(id);
+            QStringList labels{node->title, project->planName(node->planId)};
+            if (!node->owner.isEmpty()) labels.append(node->owner);
+            auto *item = new QListWidgetItem(labels.join(QStringLiteral(" · ")), results);
+            item->setData(Qt::UserRole, id);
+        }
+        summary->setText(text.trimmed().isEmpty() ? QStringLiteral("输入关键词，在所有计划中搜索。")
+                         : results->count() ? QStringLiteral("%1 个结果。选择结果可查看详情。").arg(results->count())
+                                            : QStringLiteral("没有匹配的节点。"));
+    });
+    QObject::connect(results, &QListWidget::currentItemChanged, parts.dialog, [=](QListWidgetItem *item) {
+        parts.accept->setEnabled(item != nullptr);
+        if (item) project->setSelectedId(item->data(Qt::UserRole).toString());
+    });
+    auto *down = new QShortcut(QKeySequence(Qt::Key_Down), search);
+    down->setContext(Qt::WidgetShortcut);
+    QObject::connect(down, &QShortcut::activated, results, [=] {
+        if (!results->count()) return;
+        results->setFocus();
+        if (results->currentRow() < 0) results->setCurrentRow(0);
+    });
+    QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, &QDialog::accept);
+    QObject::connect(results, &QListWidget::itemActivated, parts.dialog, &QDialog::accept);
+    search->setFocus();
+    QString id;
+    if (parts.dialog->exec() == QDialog::Accepted && results->currentItem())
+        id = results->currentItem()->data(Qt::UserRole).toString();
+    delete parts.dialog;
+    return id;
+}
+
 void editNodeDialog(QWidget *parent, Project *project, const QString &id) {
     const Project::Node *node = project->node(id);
     if (!node) return;
@@ -136,9 +231,10 @@ void editNodeDialog(QWidget *parent, Project *project, const QString &id) {
     if (milestoneEditable) {
         milestone = new QComboBox(body);
         milestone->addItem(QStringLiteral("无归属"), QString());
-        for (const QString &candidate : {QStringLiteral("M-RELEASE"), QStringLiteral("M-SIGN")}) {
+        for (const QString &candidate : project->listIds(QStringLiteral("all"))) {
             const Project::Node *item = project->node(candidate);
-            if (item) milestone->addItem(item->title + QStringLiteral(" · ") + project->planName(item->planId), item->id);
+            if (item->kind == QLatin1String("milestone"))
+                milestone->addItem(item->title + QStringLiteral(" · ") + project->planName(item->planId), item->id);
         }
         const int index = milestone->findData(node->milestoneId);
         milestone->setCurrentIndex(index < 0 ? 0 : index);

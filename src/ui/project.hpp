@@ -8,6 +8,8 @@
 #include <QSet>
 #include <QVector>
 
+#include <functional>
+
 class Project : public QObject {
     Q_OBJECT
 
@@ -115,6 +117,9 @@ public:
     QStringList predecessors(const QString &id) const;
     QStringList successors(const QString &id) const;
     bool edgeConflict(const QString &from, const QString &to) const;
+    QString dependencyError(const QString &from, const QString &to) const;
+    QVector<QString> search(const QString &query) const;
+    void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
     QVector<FollowRow> followUps(const QString &scope) const;
     Metrics metrics(const QString &scope) const;
@@ -127,6 +132,8 @@ public:
     void reveal(const QString &id);
 
     bool editNode(const QString &id, const Edit &edit, QString *error);
+    QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
+                       const QString &canvas, const QPointF &position, QString *error);
     bool addEdge(const QString &from, const QString &to, QString *error);
     bool removeEdge(const QString &from, const QString &to, QString *error);
     StatusResult setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error);
@@ -134,20 +141,31 @@ public:
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double effortDays, QString *error);
     void reset();
+    QString undoText() const;
+    QString redoText() const;
+    bool undo(QString *error);
+    bool redo(QString *error);
 
 signals:
     void changed();
     void selectionChanged(const QString &id);
+    void undoStateChanged();
 
 private:
     void loadSample();
     void rebuild();
     void normalize();
+    using NodeState = QPair<QString, bool>;
+    using StateChanges = QHash<QString, QPair<NodeState, NodeState>>;
+    void normalizeCommand(StateChanges &changes, const QString &historyPrefix = {});
     void remember(const QString &id, const QString &message);
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     QVector<QPair<QString, QString>> constraintEdges(const QString &overrideId, const QString &overrideMilestone) const;
     bool inScope(const Node &node, const QString &scope) const;
     QString layoutKey(const QString &scope, const QString &id) const;
+    void recordCommand(const QString &label, std::function<bool(bool, QString *)> replay);
+    bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
+    QPointF freePosition(const QString &scope, const QString &plan, const QPointF &start) const;
 
     QString title_ = QStringLiteral("产品发布");
     QDate today_;
@@ -161,4 +179,10 @@ private:
     QSet<QString> conflictEdges_;
     QSet<QString> expanded_;
     QHash<QString, QPointF> positions_;
+    struct Command {
+        QString label;
+        std::function<bool(bool, QString *)> replay;
+    };
+    QVector<Command> commands_;
+    int commandIndex_ = 0;
 };

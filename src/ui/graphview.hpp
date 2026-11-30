@@ -6,12 +6,15 @@
 
 #include <QGraphicsView>
 #include <QHash>
+#include <QSet>
+#include <QTimer>
 
 #include <memory>
 
 class GraphModel;
 class Project;
 class QGraphicsPathItem;
+class QRubberBand;
 
 namespace QtNodes {
 class BasicGraphicsScene;
@@ -33,6 +36,18 @@ public:
     void fitAll();
     void zoomBy(qreal factor);
     void showReady();
+    void fitSelection();
+    void resetZoom();
+    void restoreCamera(const QTransform &transform, const QPointF &center);
+    QPointF cameraCenter() const;
+    QPointF newNodePosition(const QString &parent = {}) const;
+    QStringList highlightedIds() const { return highlight_; }
+    void showDependencies(const QString &id, bool upstream);
+    void arrangeSelection(Qt::Orientation axis, bool distribute);
+    void relayout();
+
+    int selectionCount() const { return selectedIds_.size(); }
+    int movableSelectionCount() const;
 
 signals:
     void nodeSelected(const QString &id);
@@ -40,9 +55,17 @@ signals:
     void dependencyAddRequested(const QString &from, const QString &to);
     void dependencyRemoveRequested(const QString &from, const QString &to);
     void zoomChanged(qreal scale);
+    void selectionCountChanged();
+    void nodeCreateRequested(const QString &kind, const QString &parent, const QPointF &point);
+    void followRequested(const QString &id);
+    void locateRequested(const QString &id, bool switchPlan);
+    void interactionMessage(const QString &message);
 
 protected:
     void drawBackground(QPainter *painter, const QRectF &rect) override;
+    void drawForeground(QPainter *painter, const QRectF &rect) override;
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
     bool viewportEvent(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
@@ -55,25 +78,41 @@ protected:
 private:
     QtNodes::NodeGraphicsObject *nodeAt(const QPoint &pos) const;
     const QtNodes::NodeGraphicsObject *portNodeAt(const QPoint &pos, QtNodes::PortType type) const;
+    enum class Gesture { Idle, RightPending, Pan, Box, Move, Connect };
+
+    void selectNodes(QSet<QString> ids, const QString &primary, bool notify = true);
+    QString nearestNode(const QPointF &origin, const QPointF &direction = {}) const;
+    QHash<QString, QPointF> selectedPositions() const;
+    void showContextMenu(const QPoint &pos, bool keyboard = false);
     void updateConnectionDrag(const QPoint &pos);
-    void cancelConnectionDrag();
+    void cancelGesture();
     void drawPlanZones();
     void applyDefaultView();
     void centerCamera(const QPointF &position);
+    void zoomAt(qreal scale, const QPoint &anchor);
+    void fitBounds(const QRectF &bounds);
 
     Project *project_ = nullptr;
     Theme theme_;
     QString scope_;
     QString selected_;
+    QSet<QString> selectedIds_;
     QStringList highlight_;
     QHash<QString, QTransform> cameras_;
     QHash<QString, QPointF> centers_;
     std::unique_ptr<GraphModel> model_;
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
-    QString connectionSource_;
+    QString connectionCandidate_;
+    QString connectionIssue_;
     QGraphicsPathItem *connectionPreview_ = nullptr;
-    bool guard_ = false;
+    QRubberBand *rubberBand_ = nullptr;
+    Gesture gesture_ = Gesture::Idle;
+    QTimer panDelay_;
+    QPoint pressPos_;
+    QPoint lastPos_;
+    QString pressedNode_;
+    QHash<QString, QPointF> dragPositions_;
+    bool dragStarted_ = false;
+    bool extendSelection_ = false;
     bool ready_ = false;
-    bool panning_ = false;
-    QPoint panOrigin_;
 };
