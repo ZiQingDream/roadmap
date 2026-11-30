@@ -1,0 +1,13 @@
+*.pyc
+CMakeLists.txt.user
+
+build*/
+.vscode/
+
+qt-build
+
+tags
+
+# OpenSpec working directory (local planning)
+openspec/
+.claude/
