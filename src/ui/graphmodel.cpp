@@ -35,14 +35,14 @@ void GraphModel::sync(const QString &scope) {
         card.folded = project_.folded(id);
         card.kind = card.milestone ? QStringLiteral("里程碑")
                                    : info.leaf ? QStringLiteral("任务") : QStringLiteral("父任务");
-        card.footLeft = dateText(item->due);
-        card.footRight = item->owner;
+        card.dates = dateRangeText(item->startDate, item->endDate);
         if (card.milestone) {
-            card.footRight = info.total == 0 ? QStringLiteral("暂无归属任务")
-                                             : QStringLiteral("%1/%2").arg(info.done).arg(info.total);
-        } else if (!info.leaf && !card.external) {
-            card.footLeft = item->owner;
-            card.footRight = QStringLiteral("子任务 %1/%2").arg(info.done).arg(info.total);
+            card.progress = info.total == 0 ? QStringLiteral("暂无归属任务")
+                                           : QStringLiteral("%1/%2").arg(info.done).arg(info.total);
+        } else {
+            card.owner = item->owner;
+            if (!info.leaf && !card.external)
+                card.progress = QStringLiteral("子任务 %1/%2").arg(info.done).arg(info.total);
         }
         node.position = project_.position(scope_, id);
     }

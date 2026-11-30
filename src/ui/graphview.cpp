@@ -10,9 +10,14 @@
 #include <QtNodes/internal/ConnectionGraphicsObject.hpp>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
+#include <QContextMenuEvent>
 #include <QFontMetrics>
+#include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QHelpEvent>
+#include <QKeyEvent>
+#include <QLineF>
+#include <QMenu>
 #include <QPainter>
 #include <QScopedValueRollback>
 #include <QStyleOptionGraphicsItem>
@@ -27,6 +32,10 @@ using namespace QtNodes;
 constexpr qreal kCardWidth = GraphModel::cardSize.width();
 constexpr qreal kCardHeight = GraphModel::cardSize.height();
 
+QPointF cardPort(PortType type) {
+    return QPointF(type == PortType::Out ? kCardWidth : 0, kCardHeight / 2);
+}
+
 QRectF foldButton() {
     return QRectF(kCardWidth - 36, 8, 28, 28);
 }
@@ -35,12 +44,10 @@ class CardGeometry final : public AbstractNodeGeometry {
 public:
     using AbstractNodeGeometry::AbstractNodeGeometry;
 
-    QRectF boundingRect(NodeId) const override { return QRectF(-6, -6, kCardWidth + 12, kCardHeight + 12); }
+    QRectF boundingRect(NodeId) const override { return QRectF(-14, -6, kCardWidth + 28, kCardHeight + 12); }
     QSize size(NodeId) const override { return GraphModel::cardSize; }
     void recomputeSize(NodeId) const override {}
-    QPointF portPosition(NodeId, PortType type, PortIndex) const override {
-        return QPointF(type == PortType::Out ? kCardWidth : 0, kCardHeight / 2);
-    }
+    QPointF portPosition(NodeId, PortType type, PortIndex) const override { return cardPort(type); }
     PortIndex checkPortHit(NodeId, PortType, QPointF) const override { return InvalidPortIndex; }
     QPointF portTextPosition(NodeId, PortType, PortIndex) const override { return {}; }
     QPointF captionPosition(NodeId) const override { return {}; }
@@ -78,6 +85,15 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
     painter->setPen(QPen(border, node.isSelected() || highlighted ? 2.0 : 1.0, card.external ? Qt::DashLine : Qt::SolidLine));
     painter->setBrush(theme_.surface);
     painter->drawRoundedRect(bounds.adjusted(1, 1, -1, -1), 8, 8);
+
+    const qreal portRadius = qBound<qreal>(4.5, 3.8 / lod, 12);
+    QPen portPen(theme_.interactive, 1.5);
+    portPen.setCosmetic(true);
+    painter->setPen(portPen);
+    painter->setBrush(theme_.surface);
+    painter->drawEllipse(cardPort(PortType::In), portRadius, portRadius);
+    painter->setBrush(theme_.interactive);
+    painter->drawEllipse(cardPort(PortType::Out), portRadius, portRadius);
 
     QRectF glyph(12, 12, 32, 32);
     painter->setPen(Qt::NoPen);
@@ -161,10 +177,15 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
 
     painter->setPen(theme_.text);
     painter->setFont(caption);
-    painter->drawText(QRectF(12, 92, 110, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                      captionMetrics.elidedText(card.footLeft, Qt::ElideRight, 110));
-    painter->drawText(QRectF(122, 92, 74, 20), Qt::AlignRight | Qt::AlignVCenter,
-                      captionMetrics.elidedText(card.footRight, Qt::ElideRight, 74));
+    painter->drawText(QRectF(12, 85, kCardWidth - 24, 17), Qt::AlignLeft | Qt::AlignVCenter,
+                      captionMetrics.elidedText(card.dates, Qt::ElideRight, int(kCardWidth - 24)));
+    painter->setPen(theme_.muted);
+    const int progressWidth = captionMetrics.horizontalAdvance(card.progress);
+    const int ownerWidth = int(kCardWidth - 24) - (progressWidth > 0 ? progressWidth + 8 : 0);
+    painter->drawText(QRectF(12, 103, ownerWidth, 17), Qt::AlignLeft | Qt::AlignVCenter,
+                      captionMetrics.elidedText(card.owner, Qt::ElideRight, ownerWidth));
+    painter->drawText(QRectF(kCardWidth - 12 - progressWidth, 103, progressWidth, 17),
+                      Qt::AlignRight | Qt::AlignVCenter, card.progress);
 }
 
 class EdgePainter final : public AbstractConnectionPainter {
@@ -241,6 +262,7 @@ GraphView::GraphView(Project *project, QWidget *parent)
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(QStringLiteral("路线图画布"));
     connect(graphScene_.get(), &QGraphicsScene::selectionChanged, this, [this] {
         if (guard_) return;
         const auto selected = graphScene_->selectedNodes();
@@ -280,6 +302,7 @@ void GraphView::showReady() {
 }
 
 void GraphView::sync() {
+    cancelConnectionDrag();
     const QString next = project_->scope();
     const bool first = scope_.isEmpty();
     const bool switching = !first && next != scope_;
@@ -412,6 +435,47 @@ NodeGraphicsObject *GraphView::nodeAt(const QPoint &pos) const {
     return nullptr;
 }
 
+const NodeGraphicsObject *GraphView::portNodeAt(const QPoint &pos, PortType type) const {
+    constexpr int hitRadius = 9;
+    const QRect search = QRect(pos, QSize(1, 1)).adjusted(-hitRadius, -hitRadius, hitRadius, hitRadius);
+    const auto *top = nodeAt(pos);
+    const NodeGraphicsObject *nearest = nullptr;
+    qreal distance = hitRadius + 1;
+    for (auto *item : items(search, Qt::IntersectsItemBoundingRect)) {
+        const auto *node = qgraphicsitem_cast<NodeGraphicsObject *>(item);
+        if (!node || (top && node != top)) continue;
+        const QPoint point = mapFromScene(node->mapToScene(cardPort(type)));
+        const qreal length = QLineF(point, pos).length();
+        if (length <= hitRadius && length < distance) {
+            nearest = node;
+            distance = length;
+        }
+    }
+    return nearest;
+}
+
+void GraphView::updateConnectionDrag(const QPoint &pos) {
+    const auto *source = graphScene_->nodeGraphicsObject(model_->nodeId(connectionSource_));
+    const auto *target = portNodeAt(pos, PortType::In);
+    const QPointF start = source->mapToScene(cardPort(PortType::Out));
+    const QPointF end = target ? target->mapToScene(cardPort(PortType::In)) : mapToScene(pos);
+    const qreal offset = qBound<qreal>(28, std::abs(end.x() - start.x()) / 2, 140);
+    QPainterPath path(start);
+    path.cubicTo(start + QPointF(offset, 0), end - QPointF(offset, 0), end);
+    QPen pen(theme_.interactive, 2, target ? Qt::SolidLine : Qt::DashLine);
+    pen.setCosmetic(true);
+    connectionPreview_->setPen(pen);
+    connectionPreview_->setPath(path);
+}
+
+void GraphView::cancelConnectionDrag() {
+    if (!connectionPreview_) return;
+    delete connectionPreview_;
+    connectionPreview_ = nullptr;
+    connectionSource_.clear();
+    unsetCursor();
+}
+
 void GraphView::drawBackground(QPainter *painter, const QRectF &rect) {
     painter->fillRect(rect, theme_.canvas);
     if (transform().m11() < 0.45) return;
@@ -426,18 +490,70 @@ void GraphView::drawBackground(QPainter *painter, const QRectF &rect) {
 }
 
 bool GraphView::viewportEvent(QEvent *event) {
+    if (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide) cancelConnectionDrag();
     if (event->type() == QEvent::ToolTip) {
         const auto *help = static_cast<QHelpEvent *>(event);
+        if (portNodeAt(help->pos(), PortType::Out)) {
+            QToolTip::showText(help->globalPos(), QStringLiteral("拖到后续节点的左侧连接点"), viewport());
+            return true;
+        }
+        if (portNodeAt(help->pos(), PortType::In)) {
+            QToolTip::showText(help->globalPos(), QStringLiteral("接收前置节点的连线"), viewport());
+            return true;
+        }
         if (const auto *node = nodeAt(help->pos())) {
             const auto &card = model_->card(node->nodeId());
             QStringList lines{card.title, card.kind, card.originPlan, card.badges.join(QStringLiteral(" · ")),
-                              card.footLeft, card.footRight};
+                              card.dates, card.owner, card.progress, QStringLiteral("双击编辑节点，选中后也可按 F2")};
             lines.removeAll(QString());
             QToolTip::showText(help->globalPos(), lines.join(QLatin1Char('\n')), viewport());
             return true;
         }
     }
     return QGraphicsView::viewportEvent(event);
+}
+
+void GraphView::contextMenuEvent(QContextMenuEvent *event) {
+    if (event->reason() != QContextMenuEvent::Mouse || nodeAt(event->pos())) {
+        QGraphicsView::contextMenuEvent(event);
+        return;
+    }
+    const QRect search = QRect(event->pos(), QSize(1, 1)).adjusted(-3, -3, 3, 3);
+    QMenu menu(this);
+    QHash<QAction *, QPair<QString, QString>> choices;
+    for (auto *item : items(search)) {
+        const auto *edge = qgraphicsitem_cast<ConnectionGraphicsObject *>(item);
+        if (!edge) continue;
+        const auto id = edge->connectionId();
+        const auto &from = model_->card(id.outNodeId);
+        const auto &to = model_->card(id.inNodeId);
+        auto *remove = menu.addAction(QStringLiteral("删除 %1 → %2").arg(from.title, to.title));
+        choices.insert(remove, qMakePair(from.id, to.id));
+    }
+    if (choices.isEmpty()) {
+        QGraphicsView::contextMenuEvent(event);
+        return;
+    }
+    if (auto *action = menu.exec(event->globalPos())) {
+        const auto edge = choices.value(action);
+        emit dependencyRemoveRequested(edge.first, edge.second);
+    }
+    event->accept();
+}
+
+void GraphView::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Escape && connectionPreview_) {
+        cancelConnectionDrag();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_F2 && model_->nodeExists(model_->nodeId(selected_))) {
+        const QString id = selected_;
+        emit nodeEditRequested(id);
+        event->accept();
+        return;
+    }
+    QGraphicsView::keyPressEvent(event);
 }
 
 void GraphView::wheelEvent(QWheelEvent *event) {
@@ -448,6 +564,17 @@ void GraphView::wheelEvent(QWheelEvent *event) {
 void GraphView::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
         const QPoint pos = eventPos(event);
+        if (const auto *source = portNodeAt(pos, PortType::Out)) {
+            setFocus(Qt::MouseFocusReason);
+            connectionSource_ = model_->card(source->nodeId()).id;
+            connectionPreview_ = graphScene_->addPath(QPainterPath());
+            connectionPreview_->setZValue(2);
+            connectionPreview_->setAcceptedMouseButtons(Qt::NoButton);
+            setCursor(Qt::CrossCursor);
+            updateConnectionDrag(pos);
+            event->accept();
+            return;
+        }
         auto *node = nodeAt(pos);
         if (!node) {
             panning_ = true;
@@ -468,7 +595,28 @@ void GraphView::mousePressEvent(QMouseEvent *event) {
     QGraphicsView::mousePressEvent(event);
 }
 
+void GraphView::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        const QPoint pos = eventPos(event);
+        if (const auto *node = nodeAt(pos)) {
+            const auto &card = model_->card(node->nodeId());
+            const bool onFold = transform().m11() >= 0.4 && card.foldable
+                && foldButton().contains(node->mapFromScene(mapToScene(pos)));
+            const QString id = card.id;
+            if (!onFold && !portNodeAt(pos, PortType::In) && !portNodeAt(pos, PortType::Out)) emit nodeEditRequested(id);
+            event->accept();
+            return;
+        }
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
+}
+
 void GraphView::mouseMoveEvent(QMouseEvent *event) {
+    if (connectionPreview_) {
+        updateConnectionDrag(eventPos(event));
+        event->accept();
+        return;
+    }
     if (panning_) {
         const QPoint delta = eventPos(event) - panOrigin_;
         panOrigin_ = eventPos(event);
@@ -480,6 +628,15 @@ void GraphView::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void GraphView::mouseReleaseEvent(QMouseEvent *event) {
+    if (connectionPreview_ && event->button() == Qt::LeftButton) {
+        const QString from = connectionSource_;
+        const auto *target = portNodeAt(eventPos(event), PortType::In);
+        const QString to = target ? model_->card(target->nodeId()).id : QString();
+        cancelConnectionDrag();
+        if (!to.isEmpty()) emit dependencyAddRequested(from, to);
+        event->accept();
+        return;
+    }
     if (panning_ && event->button() == Qt::LeftButton) {
         panning_ = false;
         unsetCursor();

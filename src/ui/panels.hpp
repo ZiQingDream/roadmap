@@ -101,7 +101,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    struct Row { QString id; QDate date; QRect marker; };
+    struct Row { QString id; QPoint anchor; QRect hitArea; };
     void rebuild();
     QRect plot() const;
 

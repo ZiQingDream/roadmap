@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -19,24 +20,30 @@ namespace {
 
 class DateField : public QWidget {
 public:
-    explicit DateField(const QDate &date, QWidget *parent = nullptr) : QWidget(parent) {
+    DateField(const QString &label, const QDate &date, QWidget *parent = nullptr) : QWidget(parent) {
         auto *layout = new QHBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         edit_ = new QDateEdit(date.isValid() ? date : QDate::currentDate(), this);
         edit_->setCalendarPopup(true);
         edit_->setDisplayFormat(QLocale().dateFormat(QLocale::ShortFormat));
+        edit_->setAccessibleName(label);
         clear_ = makeButton(QStringLiteral("清除"), QStringLiteral("quiet"), this);
         clear_->setMinimumHeight(32);
         layout->addWidget(edit_, 1);
         layout->addWidget(clear_);
         enabled_ = date.isValid();
-        edit_->setEnabled(enabled_);
-        connect(clear_, &QPushButton::clicked, this, [this] {
-            enabled_ = !enabled_;
+        auto refresh = [this, label] {
+            const QString action = enabled_ ? QStringLiteral("清除") : QStringLiteral("设置");
             edit_->setEnabled(enabled_);
-            clear_->setText(enabled_ ? QStringLiteral("清除") : QStringLiteral("设置"));
+            clear_->setText(action);
+            clear_->setAccessibleName(action + label);
+        };
+        connect(clear_, &QPushButton::clicked, this, [this, refresh] {
+            enabled_ = !enabled_;
+            refresh();
+            if (enabled_) edit_->setFocus();
         });
-        if (!enabled_) clear_->setText(QStringLiteral("设置"));
+        refresh();
     }
     QDate date() const { return enabled_ ? edit_->date() : QDate(); }
 
@@ -63,14 +70,13 @@ DialogParts formDialog(QWidget *parent, const QString &title, QWidget *body, con
     auto *error = new QLabel(dialog);
     error->setObjectName(QStringLiteral("formError"));
     error->setWordWrap(true);
-    error->setProperty("role", "muted");
     error->hide();
     layout->addWidget(error);
     auto *buttons = new QDialogButtonBox(dialog);
-    auto *cancel = buttons->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
-    auto *accept = buttons->addButton(acceptLabel, QDialogButtonBox::AcceptRole);
-    cancel->setProperty("role", "quiet");
-    accept->setProperty("role", "primary");
+    auto *cancel = makeButton(QStringLiteral("取消"), QStringLiteral("quiet"), buttons);
+    auto *accept = makeButton(acceptLabel, QStringLiteral("primary"), buttons);
+    buttons->addButton(cancel, QDialogButtonBox::RejectRole);
+    buttons->addButton(accept, QDialogButtonBox::AcceptRole);
     cancel->setFont(appFont(12, QFont::Medium));
     accept->setFont(appFont(12, QFont::Medium));
     cancel->setMinimumHeight(36);
@@ -88,7 +94,6 @@ void showError(QDialog *dialog, const QString &message) {
     auto *error = dialog->findChild<QLabel *>(QStringLiteral("formError"));
     if (!error) return;
     error->setText(message);
-    error->setStyleSheet(QStringLiteral("background: #FCECEF; color: #8B2936; border-radius: 6px; padding: 8px;"));
     error->show();
     error->setFocus();
 }
@@ -103,22 +108,31 @@ void editNodeDialog(QWidget *parent, Project *project, const QString &id) {
     auto *form = new QVBoxLayout(body);
     auto *title = new QLineEdit(node->title, body);
     auto *owner = new QLineEdit(node->owner, body);
-    auto *original = new DateField(node->originalDue, body);
-    auto *due = new DateField(node->due, body);
-    auto *follow = new DateField(node->followUp, body);
-    auto *notes = new QPlainTextEdit(node->notes, body);
-    notes->setMinimumHeight(72);
     QComboBox *milestone = nullptr;
     const bool milestoneEditable = node->kind == QLatin1String("task") && info.leaf;
-    auto field = [&](const QString &label, QWidget *widget) {
-        form->addWidget(new QLabel(label, body));
-        form->addWidget(widget);
+    auto field = [&](QVBoxLayout *layout, const QString &label, QWidget *widget) {
+        auto *caption = new QLabel(label, body);
+        caption->setBuddy(widget);
+        layout->addWidget(caption);
+        layout->addWidget(widget);
     };
-    field(QStringLiteral("名称"), title);
-    field(QStringLiteral("跟进人"), owner);
-    field(QStringLiteral("原定截止日"), original);
-    field(QStringLiteral("当前截止日"), due);
-    field(QStringLiteral("下次跟进日"), follow);
+    auto dateField = [&](QVBoxLayout *layout, const QString &label, const QDate &date) {
+        auto *input = new DateField(label, date, body);
+        field(layout, label, input);
+        return input;
+    };
+    field(form, QStringLiteral("名称"), title);
+    field(form, QStringLiteral("跟进人"), owner);
+    auto *range = new QHBoxLayout;
+    auto *startColumn = new QVBoxLayout;
+    auto *endColumn = new QVBoxLayout;
+    range->addLayout(startColumn, 1);
+    range->addLayout(endColumn, 1);
+    form->addLayout(range);
+    auto *startDate = dateField(startColumn, QStringLiteral("起始日期"), node->startDate);
+    auto *endDate = dateField(endColumn, QStringLiteral("终止日期"), node->endDate);
+    auto *original = dateField(form, QStringLiteral("原定截止日"), node->originalDue);
+    auto *follow = dateField(form, QStringLiteral("下次跟进日"), node->followUp);
     if (milestoneEditable) {
         milestone = new QComboBox(body);
         milestone->addItem(QStringLiteral("无归属"), QString());
@@ -128,9 +142,12 @@ void editNodeDialog(QWidget *parent, Project *project, const QString &id) {
         }
         const int index = milestone->findData(node->milestoneId);
         milestone->setCurrentIndex(index < 0 ? 0 : index);
-        field(QStringLiteral("所属里程碑"), milestone);
+        field(form, QStringLiteral("所属里程碑"), milestone);
     }
-    field(QStringLiteral("备注"), notes);
+    auto *notes = new QPlainTextEdit(node->notes, body);
+    notes->setMinimumHeight(72);
+    field(form, QStringLiteral("备注"), notes);
+    const QString milestoneId = node->milestoneId;
     const DialogParts parts = formDialog(parent, QStringLiteral("编辑节点"), body, QStringLiteral("保存修改"), true);
     title->setFocus();
     QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [=] {
@@ -139,10 +156,11 @@ void editNodeDialog(QWidget *parent, Project *project, const QString &id) {
         edit.owner = owner->text();
         edit.notes = notes->toPlainText();
         edit.originalDue = original->date();
-        edit.due = due->date();
+        edit.startDate = startDate->date();
+        edit.endDate = endDate->date();
         edit.followUp = follow->date();
         edit.milestoneEditable = milestoneEditable;
-        edit.milestoneId = milestone ? milestone->currentData().toString() : node->milestoneId;
+        edit.milestoneId = milestone ? milestone->currentData().toString() : milestoneId;
         QString error;
         if (project->editNode(id, edit, &error)) parts.dialog->accept();
         else showError(parts.dialog, error);
@@ -185,6 +203,50 @@ void dependencyDialog(QWidget *parent, Project *project) {
     QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [=] {
         QString error;
         if (project->addEdge(from->currentData().toString(), to->currentData().toString(), &error)) parts.dialog->accept();
+        else showError(parts.dialog, error);
+    });
+    parts.dialog->exec();
+    delete parts.dialog;
+}
+
+void removeDependencyDialog(QWidget *parent, Project *project, const QString &from, const QString &to) {
+    const auto label = [project](const QString &source, const QString &target) {
+        return QStringLiteral("%1 → %2").arg(project->node(source)->title, project->node(target)->title);
+    };
+    QVector<QPair<QString, QString>> edges;
+    if (from.isEmpty()) {
+        for (const auto &source : project->listIds(QStringLiteral("all"))) {
+            for (const auto &target : project->successors(source)) edges.append(qMakePair(source, target));
+        }
+    } else if (project->successors(from).contains(to)) {
+        edges.append(qMakePair(from, to));
+    }
+    if (edges.isEmpty()) {
+        QMessageBox::information(parent, QStringLiteral("删除依赖"), QStringLiteral("没有可删除的依赖。"));
+        return;
+    }
+
+    auto *body = new QWidget;
+    auto *form = new QVBoxLayout(body);
+    auto *prompt = new QLabel(body);
+    prompt->setTextFormat(Qt::PlainText);
+    prompt->setWordWrap(true);
+    form->addWidget(prompt);
+    QComboBox *selection = nullptr;
+    if (from.isEmpty()) {
+        selection = new QComboBox(body);
+        for (const auto &edge : edges) selection->addItem(label(edge.first, edge.second));
+        prompt->setText(QStringLiteral("选择要删除的依赖。"));
+        prompt->setBuddy(selection);
+        form->addWidget(selection);
+    } else {
+        prompt->setText(QStringLiteral("确认删除依赖「%1」？").arg(label(from, to)));
+    }
+    const DialogParts parts = formDialog(parent, QStringLiteral("删除依赖"), body, QStringLiteral("确认删除"), false);
+    QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [=] {
+        const auto &edge = edges.at(selection ? selection->currentIndex() : 0);
+        QString error;
+        if (project->removeEdge(edge.first, edge.second, &error)) parts.dialog->accept();
         else showError(parts.dialog, error);
     });
     parts.dialog->exec();

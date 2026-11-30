@@ -142,11 +142,14 @@ void DetailPanel::sync(bool resetScroll) {
     layout->addWidget(textLabel(node->title, 13.5, QFont::Medium));
     layout->addWidget(textLabel(project_->statusBadges(node->id).join(QStringLiteral("  ·  ")), 10.5, QFont::Medium));
 
-    auto *actions = new QHBoxLayout;
+    auto *actions = new QGridLayout;
     actions->setSpacing(6);
+    actions->setColumnStretch(2, 1);
+    int actionIndex = 0;
     auto add = [&](const QString &label, const QString &role, auto handler) {
         auto *button = makeButton(label, role, page);
-        actions->addWidget(button);
+        actions->addWidget(button, actionIndex / 2, actionIndex % 2, Qt::AlignLeft);
+        ++actionIndex;
         connect(button, &QPushButton::clicked, this, handler);
     };
     add(QStringLiteral("在图中定位"), QStringLiteral("secondary"), [this, id = node->id] { emit locateRequested(id); });
@@ -157,7 +160,6 @@ void DetailPanel::sync(bool resetScroll) {
         add(QStringLiteral("编辑"), QStringLiteral("quiet"), [this, id = node->id] { emit editRequested(id); });
         add(QStringLiteral("记录跟进"), QStringLiteral("quiet"), [this, id = node->id] { emit followRequested(id); });
     }
-    actions->addStretch();
     layout->addLayout(actions);
 
     if (node->kind == QLatin1String("milestone")) {
@@ -236,13 +238,14 @@ void DetailPanel::sync(bool resetScroll) {
     auto *facts = new QWidget;
     auto *factGrid = new QGridLayout(facts);
     factGrid->setContentsMargins(0, 0, 0, 0);
+    factGrid->addWidget(textLabel(QStringLiteral("当前日期区间"), 10.5, QFont::Normal, QStringLiteral("muted")), 0, 0, 1, 2);
+    factGrid->addWidget(textLabel(dateRangeText(node->startDate, node->endDate), 12, QFont::Normal), 1, 0, 1, 2);
     const QList<QPair<QString, QString>> entries = {
         {QStringLiteral("跟进人"), node->owner.isEmpty() ? QStringLiteral("—") : node->owner},
         {QStringLiteral("下次跟进日"), dateText(node->followUp)},
         {QStringLiteral("原定截止日"), dateText(node->originalDue)},
-        {QStringLiteral("当前截止日"), dateText(node->due)},
     };
-    int index = 0;
+    int index = 2;
     for (const auto &entry : entries) {
         factGrid->addWidget(textLabel(entry.first, 10.5, QFont::Normal, QStringLiteral("muted")), index / 2 * 2, index % 2);
         factGrid->addWidget(textLabel(entry.second, 12, QFont::Normal), index / 2 * 2 + 1, index % 2);
@@ -250,8 +253,8 @@ void DetailPanel::sync(bool resetScroll) {
     }
     if (!node->milestoneId.isEmpty()) {
         const Project::Node *milestone = project_->node(node->milestoneId);
-        factGrid->addWidget(textLabel(QStringLiteral("所属里程碑"), 10.5, QFont::Normal, QStringLiteral("muted")), 4, 0);
-        factGrid->addWidget(textLabel(milestone ? milestone->title : node->milestoneId, 12, QFont::Normal), 5, 0);
+        factGrid->addWidget(textLabel(QStringLiteral("所属里程碑"), 10.5, QFont::Normal, QStringLiteral("muted")), 4, 1);
+        factGrid->addWidget(textLabel(milestone ? milestone->title : node->milestoneId, 12, QFont::Normal), 5, 1);
     }
     section(QStringLiteral("任务信息"), facts);
     if (!node->notes.isEmpty()) section(QStringLiteral("备注"), textLabel(node->notes, 12, QFont::Normal));
@@ -349,7 +352,7 @@ void MetricsPanel::sync() {
          QStringLiteral("已完成 %1 项 · 样本 %2 项").arg(metrics.completeDone).arg(metrics.completeTotal));
     if (!milestone) {
         card(QStringLiteral("延期率"), ratioText(metrics.lateDone, metrics.lateTotal),
-             QStringLiteral("%1 至 %2 · 当前截止日").arg(dateText(metrics.periodStart), dateText(metrics.periodEnd)));
+             QStringLiteral("%1 至 %2 · 终止日期").arg(dateText(metrics.periodStart), dateText(metrics.periodEnd)));
         card(QStringLiteral("本周投入"), QStringLiteral("%1 天").arg(QString::number(metrics.effort, 'f', metrics.effort == 0 ? 0 : 1)),
              QStringLiteral("%1 起 · 按实际发生日 · 周一起").arg(dateText(metrics.weekStart)));
     }
@@ -359,7 +362,7 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     table_ = new QTableWidget(this);
     table_->setColumnCount(6);
     table_->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("状态"), QStringLiteral("跟进人"),
-                                       QStringLiteral("原定截止日"), QStringLiteral("当前截止日"), QStringLiteral("操作")});
+                                       QStringLiteral("原定截止日"), QStringLiteral("当前日期区间"), QStringLiteral("操作")});
     table_->verticalHeader()->setVisible(false);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -368,6 +371,7 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     table_->setFont(appFont(12));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -397,7 +401,7 @@ void TaskListPanel::sync() {
         table_->setItem(row, 1, new QTableWidgetItem(project_->statusBadges(id).join(QStringLiteral(" · "))));
         table_->setItem(row, 2, new QTableWidgetItem(node->owner.isEmpty() ? QStringLiteral("—") : node->owner));
         table_->setItem(row, 3, new QTableWidgetItem(dateText(node->originalDue)));
-        table_->setItem(row, 4, new QTableWidgetItem(dateText(node->due)));
+        table_->setItem(row, 4, new QTableWidgetItem(dateRangeText(node->startDate, node->endDate)));
         for (int column = 0; column < 5; ++column) table_->item(row, column)->setData(Qt::UserRole, id);
         auto *edit = makeButton(QStringLiteral("编辑"), QStringLiteral("quiet"), table_);
         edit->setMinimumHeight(32);
@@ -429,8 +433,8 @@ TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
     setMouseTracking(true);
     auto *bar = new QHBoxLayout;
     bar->setContentsMargins(12, 8, 12, 8);
-    currentButton_ = makeButton(QStringLiteral("当前日期"), QStringLiteral("segment"), this);
-    originalButton_ = makeButton(QStringLiteral("原定日期"), QStringLiteral("segment"), this);
+    currentButton_ = makeButton(QStringLiteral("当前日期区间"), QStringLiteral("segment"), this);
+    originalButton_ = makeButton(QStringLiteral("原定截止日"), QStringLiteral("segment"), this);
     currentButton_->setCheckable(true);
     originalButton_->setCheckable(true);
     currentButton_->setChecked(true);
@@ -481,17 +485,29 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     const QVector<QString> ids = project_->timelineIds(scope);
     QDate minDate = project_->today();
     QDate maxDate = project_->today();
-    struct Mark { QString id; QDate date; QString title; QString meta; bool milestone; bool overdue; bool conflict; bool pending; };
+    struct Mark {
+        QString id;
+        QDate start;
+        QDate date;
+        QString title;
+        QString meta;
+        bool milestone;
+        bool overdue;
+        bool conflict;
+        bool pending;
+    };
     QVector<Mark> marks;
     for (const QString &id : ids) {
         const Project::Node *node = project_->node(id);
         if (!node) continue;
-        const QDate date = original_ ? (node->originalDue.isValid() ? node->originalDue : node->due) : (node->due.isValid() ? node->due : node->originalDue);
+        const QDate start = original_ ? QDate() : node->startDate;
+        const QDate end = original_ ? node->originalDue : node->endDate;
+        const QDate date = end.isValid() ? end : start;
         if (!date.isValid()) continue;
-        minDate = std::min(minDate, date);
+        minDate = std::min(minDate, start.isValid() ? start : date);
         maxDate = std::max(maxDate, date);
         const Project::Analysis info = project_->analysisOf(id);
-        marks.push_back({id, date, node->title,
+        marks.push_back({id, start, date, node->title,
                          project_->scope() == QLatin1String("all") ? project_->planName(node->planId) : node->owner,
                          node->kind == QLatin1String("milestone"), info.overdue, info.conflict, info.status == QLatin1String("pending")});
     }
@@ -504,11 +520,14 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     painter.drawLine(rail, area.top(), rail, height());
     painter.setFont(appFont(10.5));
     painter.setPen(theme_.muted);
-    painter.drawText(QRect(12, area.top(), rail - 16, axis), Qt::AlignVCenter, original_ ? QStringLiteral("原定日期") : QStringLiteral("当前日期"));
+    painter.drawText(QRect(12, area.top(), rail - 16, axis), Qt::AlignVCenter,
+                     original_ ? QStringLiteral("原定截止日") : QStringLiteral("当前日期区间"));
     rows_.clear();
     auto xFor = [&](const QDate &date) { return rail + 24 + int(minDate.daysTo(date) * dayWidth) - origin_.x(); };
     int lastLabelRight = rail;
-    for (int day = 0; day <= minDate.daysTo(maxDate); ++day) {
+    const auto firstVisibleDay = qMax<qint64>(0, (origin_.x() - 44) / dayWidth);
+    const auto lastVisibleDay = qMin<qint64>(minDate.daysTo(maxDate), (width() - rail + origin_.x() + 16) / dayWidth);
+    for (qint64 day = firstVisibleDay; day <= lastVisibleDay; ++day) {
         const QDate date = minDate.addDays(day);
         const int x = xFor(date);
         if (x < rail - 20 || x > width() + 40) continue;
@@ -541,9 +560,17 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         const int x = xFor(mark.date);
         QColor color = mark.conflict ? theme_.conflict : mark.overdue ? theme_.danger : mark.pending ? theme_.warning : theme_.focus;
         painter.setPen(QPen(color, 2));
-        painter.setBrush(mark.pending ? Qt::NoBrush : color);
+        painter.setBrush(mark.pending ? QBrush(Qt::NoBrush) : QBrush(color));
         QRect marker(x - 7, y - rowHeight / 2 - 7, 14, 14);
-        rows_.push_back({mark.id, mark.date, marker.adjusted(-8, -8, 8, 8)});
+        QRect hitArea = marker.adjusted(-8, -8, 8, 8);
+        painter.save();
+        painter.setClipRect(QRect(rail, area.top() + axis, width() - rail, height() - area.top() - axis));
+        if (mark.start.isValid() && mark.start < mark.date) {
+            const int startX = xFor(mark.start);
+            const int centerY = marker.center().y();
+            painter.drawRoundedRect(QRect(startX, centerY - 4, x - startX, 8), 3, 3);
+            hitArea.setLeft(startX - 8);
+        }
         if (mark.milestone) {
             QPolygonF diamond;
             const QPoint c = marker.center();
@@ -557,27 +584,32 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         } else {
             painter.drawEllipse(marker);
         }
+        painter.restore();
+        rows_.push_back({mark.id, marker.center(), hitArea});
     }
+    painter.setClipRect(QRect(rail, area.top() + axis, width() - rail, height() - area.top() - axis));
     painter.setPen(theme_.link);
     for (const auto &row : rows_) {
         for (const QString &next : project_->successors(row.id)) {
             const auto target = std::find_if(rows_.begin(), rows_.end(), [&](const Row &item) { return item.id == next; });
             if (target == rows_.end()) continue;
-            painter.drawLine(row.marker.center(), target->marker.center());
+            painter.drawLine(row.anchor, target->anchor);
         }
     }
 }
 
 void TimelinePanel::mousePressEvent(QMouseEvent *event) {
-    for (const auto &row : rows_) {
-        if (row.marker.contains(event->pos())) {
-            emit openRequested(row.id);
-            return;
-        }
-    }
     const int rail = 200;
-    if (event->pos().x() < rail) {
-        const QRect area = plot();
+    const QRect area = plot();
+    if (event->pos().y() < area.top() + 36) return;
+    if (event->pos().x() >= rail) {
+        for (const auto &row : rows_) {
+            if (row.hitArea.contains(event->pos())) {
+                emit openRequested(row.id);
+                return;
+            }
+        }
+    } else {
         int y = area.top() + 36 - origin_.y();
         for (const auto &row : rows_) {
             y += 56;

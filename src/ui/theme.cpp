@@ -94,6 +94,7 @@ QDockWidget::title { background: @sidebar; color: @text; padding: 8px 12px; bord
 QMainWindow::separator { background: @hairline; width: 1px; height: 1px; }
 QLabel { color: @text; }
 QLabel[role="muted"] { color: @muted; }
+QLabel#formError { background: @dangerSoft; color: @danger; border-radius: 6px; padding: 8px; }
 QLineEdit, QDateEdit, QComboBox, QPlainTextEdit, QDoubleSpinBox, QSpinBox {
   background: @surface; color: @text; border: 1px solid @outline; border-radius: 7px; padding: 4px 8px; min-height: 28px;
 }
@@ -132,7 +133,7 @@ QComboBox QAbstractItemView { background: @surface; color: @text; selection-back
         {"@canvas", canvas}, {"@surface", surface}, {"@sidebar", sidebar}, {"@text", text},
         {"@muted", muted}, {"@hairline", hairline}, {"@outline", outline}, {"@interactive", interactive},
         {"@hover", interactiveHover}, {"@soft", soft}, {"@on", onInteractive}, {"@disabledText", disabledText},
-        {"@disabled", disabledBg},
+        {"@disabled", disabledBg}, {"@dangerSoft", dangerSoft}, {"@danger", danger},
     };
     for (const auto &item : map) sheet.replace(QLatin1String(item.token), hex(item.color));
     return sheet;
@@ -180,4 +181,11 @@ QPushButton *makeButton(const QString &text, const QString &role, QWidget *paren
 QString dateText(const QDate &date) {
     if (!date.isValid()) return QStringLiteral("—");
     return QLocale().toString(date, QLocale::ShortFormat);
+}
+
+QString dateRangeText(const QDate &start, const QDate &end) {
+    if (start.isValid() && end.isValid()) return QStringLiteral("%1 – %2").arg(dateText(start), dateText(end));
+    if (start.isValid()) return QStringLiteral("%1 起").arg(dateText(start));
+    if (end.isValid()) return QStringLiteral("截至 %1").arg(dateText(end));
+    return QStringLiteral("—");
 }

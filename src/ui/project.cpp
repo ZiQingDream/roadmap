@@ -38,26 +38,26 @@ void Project::loadSample() {
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
 
     add({QStringLiteral("T-PACK"), QStringLiteral("发布准备"), QStringLiteral("release"), QStringLiteral("陈晨"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), {}, {}, {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), {}, {}, {}, {}, {}, false, false, {}});
     add({QStringLiteral("T-CHECK"), QStringLiteral("核对交付清单"), QStringLiteral("release"), QStringLiteral("陈晨"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
-         day(-3), day(-3), {}, day(-4), false, false, {}});
+         day(-3), {}, day(-3), {}, day(-4), false, false, {}});
     add({QStringLiteral("T-ROLL"), QStringLiteral("验证回滚步骤"), QStringLiteral("release"), QStringLiteral("李明"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
-         day(-2), day(-2), {}, day(-2), false, false, {}});
+         day(-2), {}, day(-2), {}, day(-2), false, false, {}});
     add({QStringLiteral("T-NOTE"), QStringLiteral("整理发布说明"), QStringLiteral("release"), QStringLiteral("周岚"),
          {}, QStringLiteral("T-PACK"), QStringLiteral("M-RELEASE"), QStringLiteral("task"), QStringLiteral("done"),
-         day(-1), day(-1), {}, day(-1), false, false, {}});
+         day(-1), {}, day(-1), {}, day(-1), false, false, {}});
     add({QStringLiteral("M-RELEASE"), QStringLiteral("发布验收"), QStringLiteral("release"), QStringLiteral("周岚"),
-         {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(1), day(1), {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(1), {}, day(1), {}, {}, false, false, {}});
     add({QStringLiteral("T-LAUNCH"), QStringLiteral("上线准备"), QStringLiteral("release"), QStringLiteral("李明"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), day(2), day(2), {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), day(2), {}, day(2), {}, {}, false, false, {}});
     add({QStringLiteral("M-SIGN"), QStringLiteral("客户签收"), QStringLiteral("release"), QStringLiteral("周岚"),
-         {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(4), day(4), {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("milestone"), QStringLiteral("pending"), day(4), {}, day(4), {}, {}, false, false, {}});
     add({QStringLiteral("T-MATERIAL"), QStringLiteral("提交评审材料"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("done"), day(-3), day(-3), {}, day(-3), false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("done"), day(-3), {}, day(-3), {}, day(-3), false, false, {}});
     add({QStringLiteral("T-SEC"), QStringLiteral("安全评审"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("doing"), day(-2), day(-1), day(-1), {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("task"), QStringLiteral("doing"), day(-2), {}, day(-1), day(-1), {}, false, false, {}});
 
     edges_ = {{QStringLiteral("T-MATERIAL"), QStringLiteral("T-SEC")},
               {QStringLiteral("T-SEC"), QStringLiteral("M-RELEASE")},
@@ -285,11 +285,11 @@ QVector<Project::FollowRow> Project::followUps(const QString &scope) const {
         if (!inScope(item, scope) || doneStatus(analysisOf(item.id).status)) continue;
         QStringList reasons;
         QDate date;
-        if (item.due.isValid() && item.due <= end) {
-            reasons << (item.due < today_ ? QStringLiteral("截止逾期")
-                        : item.due == today_ ? QStringLiteral("今日截止")
+        if (item.endDate.isValid() && item.endDate <= end) {
+            reasons << (item.endDate < today_ ? QStringLiteral("截止逾期")
+                        : item.endDate == today_ ? QStringLiteral("今日截止")
                                              : QStringLiteral("即将截止"));
-            date = item.due;
+            date = item.endDate;
         }
         if (item.followUp.isValid() && item.followUp <= end &&
             (item.followUp >= today_ || !recorded.contains(item.id + QLatin1Char(':') + item.followUp.toString(Qt::ISODate)))) {
@@ -306,8 +306,8 @@ QVector<Project::FollowRow> Project::followUps(const QString &scope) const {
     }
     std::sort(rows.begin(), rows.end(), [this](const FollowRow &left, const FollowRow &right) {
         if (left.date != right.date) return left.date < right.date;
-        const QDate leftDue = node(left.id) ? node(left.id)->due : QDate();
-        const QDate rightDue = node(right.id) ? node(right.id)->due : QDate();
+        const QDate leftDue = node(left.id) ? node(left.id)->endDate : QDate();
+        const QDate rightDue = node(right.id) ? node(right.id)->endDate : QDate();
         if (leftDue != rightDue) return leftDue < rightDue;
         return left.id < right.id;
     });
@@ -330,10 +330,10 @@ Project::Metrics Project::metrics(const QString &scope) const {
         if (!inScope(item, scope) || item.kind != QLatin1String("task") || !info.leaf) continue;
         ++result.completeTotal;
         if (info.status == QLatin1String("done")) ++result.completeDone;
-        if (item.due.isValid() && item.due >= result.periodStart && item.due <= today_) {
+        if (item.endDate.isValid() && item.endDate >= result.periodStart && item.endDate <= today_) {
             ++result.lateTotal;
-            const bool late = info.status == QLatin1String("done") ? item.completedOn.isValid() && item.completedOn > item.due
-                                                                    : today_ > item.due;
+            const bool late = info.status == QLatin1String("done") ? item.completedOn.isValid() && item.completedOn > item.endDate
+                                                                    : today_ > item.endDate;
             if (late) ++result.lateDone;
         }
     }
@@ -365,13 +365,17 @@ QVector<QString> Project::timelineIds(const QString &scope) const {
     QVector<QString> ordered;
     for (const QString &id : ids) {
         const Node *item = node(id);
-        if (item && (item->due.isValid() || item->originalDue.isValid())) ordered.push_back(id);
+        if (item && (item->startDate.isValid() || item->endDate.isValid() || item->originalDue.isValid())) ordered.push_back(id);
     }
-    std::sort(ordered.begin(), ordered.end(), [this](const QString &left, const QString &right) {
-        const Node *a = node(left);
-        const Node *b = node(right);
-        const QDate ad = a && a->due.isValid() ? a->due : a->originalDue;
-        const QDate bd = b && b->due.isValid() ? b->due : b->originalDue;
+    const auto firstDate = [this](const QString &id) {
+        const Node &item = *node(id);
+        if (item.startDate.isValid()) return item.startDate;
+        if (item.endDate.isValid()) return item.endDate;
+        return item.originalDue;
+    };
+    std::sort(ordered.begin(), ordered.end(), [&](const QString &left, const QString &right) {
+        const QDate ad = firstDate(left);
+        const QDate bd = firstDate(right);
         if (ad != bd) return ad < bd;
         return left < right;
     });
@@ -382,15 +386,15 @@ QString Project::focusMilestone(const QString &planId) const {
     const Node *best = nullptr;
     for (const auto &item : nodes_) {
         if (item.planId != planId || item.kind != QLatin1String("milestone") || item.archived) continue;
-        if (doneStatus(analysisOf(item.id).status) || !item.due.isValid()) continue;
+        if (doneStatus(analysisOf(item.id).status) || !item.endDate.isValid()) continue;
         if (!best) {
             best = &item;
             continue;
         }
-        const bool overdue = item.due < today_;
-        const bool bestOverdue = best->due < today_;
-        const int distance = std::abs(int(today_.daysTo(item.due)));
-        const int bestDistance = std::abs(int(today_.daysTo(best->due)));
+        const bool overdue = item.endDate < today_;
+        const bool bestOverdue = best->endDate < today_;
+        const int distance = std::abs(int(today_.daysTo(item.endDate)));
+        const int bestDistance = std::abs(int(today_.daysTo(best->endDate)));
         if (overdue != bestOverdue) {
             if (overdue) best = &item;
         } else if (distance < bestDistance) {
@@ -486,6 +490,10 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
         if (error) *error = QStringLiteral("名称不能为空。");
         return false;
     }
+    if (edit.startDate.isValid() && edit.endDate.isValid() && edit.startDate > edit.endDate) {
+        if (error) *error = QStringLiteral("起始日期不能晚于终止日期。");
+        return false;
+    }
     if (edit.milestoneEditable && edit.milestoneId != item->milestoneId) {
         QStringList cycle;
         if (introducesCycle(constraintEdges(id, edit.milestoneId), &cycle)) {
@@ -509,10 +517,12 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
         item->owner = edit.owner.trimmed();
     }
     dateChange(QStringLiteral("原定截止日"), item->originalDue, edit.originalDue);
-    dateChange(QStringLiteral("当前截止日"), item->due, edit.due);
+    dateChange(QStringLiteral("起始日期"), item->startDate, edit.startDate);
+    dateChange(QStringLiteral("终止日期"), item->endDate, edit.endDate);
     dateChange(QStringLiteral("下次跟进日"), item->followUp, edit.followUp);
     item->originalDue = edit.originalDue;
-    item->due = edit.due;
+    item->startDate = edit.startDate;
+    item->endDate = edit.endDate;
     item->followUp = edit.followUp;
     item->notes = edit.notes;
     if (edit.milestoneEditable && edit.milestoneId != item->milestoneId) {
@@ -529,6 +539,12 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
 bool Project::addEdge(const QString &from, const QString &to, QString *error) {
     if (from.isEmpty() || to.isEmpty()) {
         if (error) *error = QStringLiteral("请选择前置节点和后续节点。");
+        return false;
+    }
+    const Node *source = node(from);
+    const Node *target = node(to);
+    if (!source || !target || source->archived || target->archived) {
+        if (error) *error = QStringLiteral("请选择有效的前置节点和后续节点。");
         return false;
     }
     if (from == to) {
@@ -551,9 +567,22 @@ bool Project::addEdge(const QString &from, const QString &to, QString *error) {
         return false;
     }
     edges_.push_back({from, to});
+    remember(to, QStringLiteral("新增依赖：%1 → %2").arg(source->title, target->title));
+    normalize();
+    emit changed();
+    return true;
+}
+
+bool Project::removeEdge(const QString &from, const QString &to, QString *error) {
+    const auto edge = std::find(edges_.begin(), edges_.end(), qMakePair(from, to));
+    if (edge == edges_.end()) {
+        if (error) *error = QStringLiteral("这条依赖已不存在。");
+        return false;
+    }
     const Node *source = node(from);
     const Node *target = node(to);
-    remember(to, QStringLiteral("新增依赖：%1 → %2").arg(source ? source->title : from, target ? target->title : to));
+    edges_.erase(edge);
+    remember(to, QStringLiteral("删除依赖：%1 → %2").arg(source ? source->title : from, target ? target->title : to));
     normalize();
     emit changed();
     return true;
@@ -687,8 +716,8 @@ void Project::rebuild() {
     for (const auto &edge : edges_) {
         const Node *from = node(edge.first);
         const Node *to = node(edge.second);
-        if (!from || !to || !from->due.isValid() || !to->due.isValid()) continue;
-        if (from->due > to->due) conflictEdges_.insert(pairKey(edge.first, edge.second));
+        if (!from || !to || !from->endDate.isValid() || !to->endDate.isValid()) continue;
+        if (from->endDate > to->endDate) conflictEdges_.insert(pairKey(edge.first, edge.second));
     }
 
     QHash<QString, int> state;
@@ -733,7 +762,7 @@ void Project::rebuild() {
         } else {
             info.status = item->status;
         }
-        info.overdue = !item->archived && item->due.isValid() && item->due < today_ && !doneStatus(info.status);
+        info.overdue = !item->archived && item->endDate.isValid() && item->endDate < today_ && !doneStatus(info.status);
         info.conflict = false;
         for (const QString &edge : conflictEdges_) {
             const QStringList parts = edge.split(QLatin1Char('>'));

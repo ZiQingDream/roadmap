@@ -32,7 +32,8 @@ public:
         QString kind;
         QString status;
         QDate originalDue;
-        QDate due;
+        QDate startDate;
+        QDate endDate;
         QDate followUp;
         QDate completedOn;
         bool riskAccepted = false;
@@ -76,7 +77,8 @@ public:
         QString owner;
         QString notes;
         QDate originalDue;
-        QDate due;
+        QDate startDate;
+        QDate endDate;
         QDate followUp;
         QString milestoneId;
         bool milestoneEditable = false;
@@ -126,6 +128,7 @@ public:
 
     bool editNode(const QString &id, const Edit &edit, QString *error);
     bool addEdge(const QString &from, const QString &to, QString *error);
+    bool removeEdge(const QString &from, const QString &to, QString *error);
     StatusResult setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error);
     bool confirmMilestone(const QString &id, QString *error);
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,

@@ -126,6 +126,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     pageTitle_ = new QLabel(QStringLiteral("发布计划"), header);
     pageTitle_->setFont(appFont(13.5, QFont::Medium));
     auto *addEdge = makeButton(QStringLiteral("新增依赖"), QStringLiteral("secondary"), header);
+    addEdge->setToolTip(QStringLiteral("可在图中拖动右侧连接点到后续节点的左侧连接点，或在表单中选择节点"));
     headerLayout->addWidget(pageTitle_);
     headerLayout->addStretch();
     headerLayout->addWidget(addEdge);
@@ -186,6 +187,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         graph_->clearHighlight();
         project_.setSelectedId(id);
     });
+    const auto editNode = [this](const QString &id) {
+        project_.setSelectedId(id);
+        editNodeDialog(this, &project_, id);
+    };
+    connect(graph_, &GraphView::nodeEditRequested, this, editNode);
+    connect(graph_, &GraphView::dependencyAddRequested, this, [this](const QString &from, const QString &to) {
+        QString error;
+        if (!project_.addEdge(from, to, &error))
+            QMessageBox::warning(this, QStringLiteral("无法新增依赖"), error);
+    });
+    connect(graph_, &GraphView::dependencyRemoveRequested, this, [this](const QString &from, const QString &to) {
+        removeDependencyDialog(this, &project_, from, to);
+    });
     connect(graph_, &GraphView::zoomChanged, this, [this](qreal scale) {
         zoomLabel_->setText(QStringLiteral("%1%").arg(qRound(scale * 100)));
         refreshStatus();
@@ -199,7 +213,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(follow_, &FollowPanel::recordRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
     connect(detail_, &DetailPanel::locateRequested, this, [this](const QString &id) { locate(id, false); });
     connect(detail_, &DetailPanel::openPlanRequested, this, [this](const QString &id) { locate(id, true); });
-    connect(detail_, &DetailPanel::editRequested, this, [this](const QString &id) { editNodeDialog(this, &project_, id); });
+    connect(detail_, &DetailPanel::editRequested, this, editNode);
     connect(detail_, &DetailPanel::followRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
     connect(detail_, &DetailPanel::confirmRequested, this, [this](const QString &id) {
         QString error;
@@ -221,7 +235,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(detail_, &DetailPanel::selectRequested, &project_, &Project::setSelectedId);
     connect(detail_, &DetailPanel::closed, this, [this] { project_.setSelectedId(QString()); });
     connect(list_, &TaskListPanel::openRequested, &project_, &Project::setSelectedId);
-    connect(list_, &TaskListPanel::editRequested, this, [this](const QString &id) { editNodeDialog(this, &project_, id); });
+    connect(list_, &TaskListPanel::editRequested, this, editNode);
     connect(timeline_, &TimelinePanel::openRequested, &project_, &Project::setSelectedId);
 
     auto *locateShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this);
@@ -276,6 +290,8 @@ void MainWindow::buildToolbar() {
     auto *redo = edit->addAction(QStringLiteral("重做"));
     redo->setShortcut(QKeySequence::Redo);
     redo->setEnabled(false);
+    edit->addSeparator();
+    edit->addAction(QStringLiteral("删除依赖…"), this, [this] { removeDependencyDialog(this, &project_); });
 
     auto *view = menuBar()->addMenu(QStringLiteral("视图"));
     auto *appearance = new QActionGroup(this);

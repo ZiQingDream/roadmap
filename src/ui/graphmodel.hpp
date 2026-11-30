@@ -22,8 +22,9 @@ public:
         QString kind;
         QString originPlan;
         QStringList badges;
-        QString footLeft;
-        QString footRight;
+        QString dates;
+        QString owner;
+        QString progress;
         bool milestone = false;
         bool external = false;
         bool foldable = false;

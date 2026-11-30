@@ -49,3 +49,4 @@ struct Theme {
 QFont appFont(qreal pointSize, int weight = -1);
 QPushButton *makeButton(const QString &text, const QString &role, QWidget *parent = nullptr);
 QString dateText(const QDate &date);
+QString dateRangeText(const QDate &start, const QDate &end);
