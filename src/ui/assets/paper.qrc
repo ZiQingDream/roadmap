@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/roadmap">
+    <file>paper-grain.png</file>
+  </qresource>
+</RCC>

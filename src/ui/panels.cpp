@@ -8,15 +8,19 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLocale>
 #include <QScrollBar>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QProgressBar>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QShortcut>
 #include <QTableWidget>
+#include <QTabBar>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
@@ -27,6 +31,7 @@ namespace {
 QLabel *textLabel(const QString &text, qreal size, int weight, const QString &role = {}) {
     auto *label = new QLabel(text);
     label->setFont(appFont(size, weight));
+    label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
     if (!role.isEmpty()) label->setProperty("role", role);
     return label;
@@ -40,256 +45,330 @@ QString ratioText(int done, int total) {
 }  // namespace
 
 FollowPanel::FollowPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
-    auto *scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
+    scroll_ = new QScrollArea(this);
+    scroll_->setObjectName(QStringLiteral("inspectorScroll"));
+    scroll_->setWidgetResizable(true);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *host = new QWidget;
     layout_ = new QVBoxLayout(host);
-    layout_->setContentsMargins(12, 8, 12, 12);
-    layout_->setSpacing(8);
-    scroll->setWidget(host);
+    layout_->setContentsMargins(4, 5, 4, 8);
+    layout_->setSpacing(3);
+    scroll_->setWidget(host);
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->addWidget(scroll);
+    outer->setContentsMargins(19, 1, 19, 0);
+    outer->addWidget(scroll_);
 }
 
 void FollowPanel::setTheme(const Theme &theme) { theme_ = theme; sync(); }
 
+void FollowPanel::setReadOnly(bool readOnly) {
+    if (readOnly_ == readOnly) return;
+    readOnly_ = readOnly;
+    sync();
+}
+
+void FollowPanel::updateSelection() {
+    for (auto *button : findChildren<QPushButton *>()) {
+        if (button->property("followId").isValid())
+            button->setChecked(button->property("followId").toString() == project_->selectedId());
+    }
+}
+
 void FollowPanel::sync() {
-    auto *scroll = findChild<QScrollArea *>();
-    scroll_ = scroll && scroll->widget() ? scroll->verticalScrollBar()->value() : 0;
+    const int previous = scroll_->verticalScrollBar()->value();
     while (QLayoutItem *item = layout_->takeAt(0)) {
         delete item->widget();
         delete item;
     }
     const auto rows = project_->followUps(project_->scope());
-    if (rows.isEmpty()) {
-        layout_->addWidget(textLabel(QStringLiteral("当前范围没有近期跟进事项"), 12, QFont::Normal, QStringLiteral("muted")));
-        layout_->addStretch();
-        return;
-    }
+    if (rows.isEmpty())
+        layout_->addWidget(textLabel(QStringLiteral("当前范围没有近期跟进事项"), 10, QFont::Normal, QStringLiteral("muted")));
     const QStringList groups = {QStringLiteral("已逾期"), QStringLiteral("今日"), QStringLiteral("即将到期")};
     for (const QString &group : groups) {
-        QVector<Project::FollowRow> matching;
-        for (const auto &row : rows)
-            if (row.group == group) matching.push_back(row);
-        if (matching.isEmpty()) continue;
-        auto *heading = textLabel(QStringLiteral("%1  %2").arg(group).arg(matching.size()), 12, QFont::Medium);
+        const auto count = std::count_if(rows.cbegin(), rows.cend(), [&](const Project::FollowRow &row) { return row.group == group; });
+        if (!count) continue;
+        const bool overdue = group == QStringLiteral("已逾期");
+        auto *heading = textLabel(QStringLiteral("%1 · %2").arg(group).arg(count), 9.5, QFont::Medium,
+                                  overdue ? QStringLiteral("danger") : QStringLiteral("muted"));
+        heading->setContentsMargins(0, 4, 0, 0);
         layout_->addWidget(heading);
-        for (const auto &row : matching) {
-            const Project::Node *node = project_->node(row.id);
-            if (!node) continue;
+        for (const auto &row : rows) {
+            if (row.group != group) continue;
+            const auto *node = project_->node(row.id);
             auto *line = new QWidget;
             auto *rowLayout = new QHBoxLayout(line);
-            rowLayout->setContentsMargins(8, 6, 4, 6);
-            auto *summary = new QPushButton(line);
-            summary->setProperty("role", "quiet");
-            summary->setCursor(Qt::PointingHandCursor);
-            summary->setStyleSheet(node->id == project_->selectedId()
-                                       ? QStringLiteral("QPushButton { background: %1; text-align: left; }").arg(theme_.soft.name())
-                                       : QStringLiteral("text-align: left;"));
-            auto *text = new QVBoxLayout(summary);
-            text->setContentsMargins(4, 2, 4, 2);
-            text->addWidget(textLabel(node->title, 12, QFont::Medium));
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(3);
+            auto *summary = makeButton({}, QStringLiteral("follow"), line);
+            summary->setProperty("followId", row.id);
+            summary->setCheckable(true);
+            auto *contents = new QGridLayout(summary);
+            contents->setContentsMargins(3, 2, 3, 4);
+            contents->setHorizontalSpacing(5);
+            contents->setVerticalSpacing(0);
+            auto *dot = textLabel(overdue ? QStringLiteral("●") : QStringLiteral("○"), 8.5, QFont::Normal,
+                                  overdue ? QStringLiteral("danger") : QStringLiteral("muted"));
+            contents->addWidget(dot, 0, 0, Qt::AlignTop);
+            contents->addWidget(textLabel(node->title, 10.5, QFont::Medium), 0, 1);
+            auto *date = textLabel(shortDateText(row.date), 9, QFont::Normal, QStringLiteral("muted"));
+            date->setWordWrap(false);
+            contents->addWidget(date, 0, 2, Qt::AlignRight | Qt::AlignTop);
             QStringList meta;
-            if (!node->owner.isEmpty()) meta << node->owner;
+            meta << (node->owner.isEmpty() ? QStringLiteral("未分配") : node->owner);
             if (project_->scope() == QLatin1String("all")) meta << project_->planName(node->planId);
-            meta << dateText(row.date);
-            text->addWidget(textLabel(meta.join(QStringLiteral(" · ")), 10.5, QFont::Normal, QStringLiteral("muted")));
-            text->addWidget(textLabel(row.reasons.join(QStringLiteral(" · ")), 10.5, QFont::Medium));
+            meta << row.reasons;
+            contents->addWidget(textLabel(meta.join(QStringLiteral(" · ")), 8.5, QFont::Normal, QStringLiteral("muted")), 1, 1, 1, 2);
+            contents->setColumnStretch(1, 1);
+            summary->setAccessibleName(QStringLiteral("%1，%2，%3").arg(node->title, dateText(row.date), meta.join(QStringLiteral("，"))));
             for (auto *label : summary->findChildren<QLabel *>()) label->setAttribute(Qt::WA_TransparentForMouseEvents);
-            summary->setMinimumHeight(68);
-            auto *record = makeButton(QStringLiteral("记录跟进"), QStringLiteral("quiet"), line);
-            record->setMinimumHeight(28);
             rowLayout->addWidget(summary, 1);
-            rowLayout->addWidget(record, 0, Qt::AlignTop);
-            layout_->addWidget(line);
-            connect(summary, &QPushButton::clicked, this, [this, id = row.id] { emit openRequested(id); });
-            connect(record, &QPushButton::clicked, this, [this, id = row.id] {
+            connect(summary, &QPushButton::clicked, this, [this, id = row.id] {
                 emit openRequested(id);
-                emit recordRequested(id);
+                updateSelection();
             });
+            if (!readOnly_) {
+                auto *record = makeButton({}, QStringLiteral("quiet"), line);
+                record->setFixedSize(27, 30);
+                record->setIcon(sketchIcon(SketchIcon::Edit, theme_.interactive));
+                record->setIconSize(QSize(15, 15));
+                record->setAccessibleName(QStringLiteral("记录跟进：%1").arg(node->title));
+                record->setToolTip(record->accessibleName());
+                rowLayout->addWidget(record, 0, Qt::AlignTop);
+                connect(record, &QPushButton::clicked, this, [this, id = row.id] {
+                    emit openRequested(id);
+                    emit recordRequested(id);
+                });
+            }
+            layout_->addWidget(line);
         }
     }
     layout_->addStretch();
-    if (scroll && scroll->widget()) scroll->verticalScrollBar()->setValue(scroll_);
+    updateSelection();
+    scroll_->verticalScrollBar()->setValue(previous);
 }
 
 DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
-    scroll_ = new QScrollArea(this);
-    scroll_->setWidgetResizable(true);
-    scroll_->setFrameShape(QFrame::NoFrame);
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->addWidget(scroll_);
+    outer->setContentsMargins(21, 8, 21, 2);
+    outer->setSpacing(4);
+    kind_ = textLabel({}, 9.5, QFont::Medium, QStringLiteral("accent"));
+    title_ = textLabel({}, 19, QFont::Bold);
+    title_->setFont(displayFont(19));
+    badges_ = new QLabel(this);
+    badges_->setTextFormat(Qt::RichText);
+    badges_->setWordWrap(true);
+    badges_->setFont(appFont(9.5));
+    badges_->setContentsMargins(0, 2, 0, 3);
+    outer->addWidget(kind_);
+    outer->addWidget(title_);
+    outer->addWidget(badges_);
+    tabs_ = new QTabBar(this);
+    tabs_->setObjectName(QStringLiteral("detailTabs"));
+    tabs_->setAccessibleName(QStringLiteral("详情视图"));
+    tabs_->setExpanding(false);
+    tabs_->addTab(QStringLiteral("概览"));
+    tabs_->addTab(QStringLiteral("依赖与归属"));
+    tabs_->addTab(QStringLiteral("历史"));
+    outer->addWidget(tabs_);
+    scroll_ = new QScrollArea(this);
+    scroll_->setObjectName(QStringLiteral("inspectorScroll"));
+    scroll_->setWidgetResizable(true);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    outer->addWidget(scroll_, 1);
+    connect(tabs_, &QTabBar::currentChanged, this, [this] { sync(true); });
 }
 
 void DetailPanel::setTheme(const Theme &theme) { theme_ = theme; sync(false); }
-void DetailPanel::setReadOnly(bool readOnly) { readOnly_ = readOnly; sync(false); }
+
+void DetailPanel::setReadOnly(bool readOnly) {
+    if (readOnly_ == readOnly) return;
+    readOnly_ = readOnly;
+    sync(false);
+}
 
 void DetailPanel::sync(bool resetScroll) {
-    const int scroll = resetScroll ? 0 : scroll_->verticalScrollBar()->value();
+    const int previous = resetScroll ? 0 : scroll_->verticalScrollBar()->value();
+    const bool restoreFocus = scroll_->widget() && scroll_->widget()->isAncestorOf(QApplication::focusWidget());
+    if (lastNode_ != project_->selectedId()) {
+        lastNode_ = project_->selectedId();
+        QSignalBlocker blocker(tabs_);
+        tabs_->setCurrentIndex(0);
+    }
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(16, 12, 16, 20);
+    layout->setContentsMargins(0, 6, 2, 7);
     layout->setSpacing(8);
-    const Project::Node *node = project_->node(project_->selectedId());
+    const auto *node = project_->node(project_->selectedId());
+    for (auto *widget : {static_cast<QWidget *>(kind_), static_cast<QWidget *>(title_),
+                         static_cast<QWidget *>(badges_), static_cast<QWidget *>(tabs_)}) widget->setVisible(node);
     if (!node) {
-        layout->addWidget(textLabel(QStringLiteral("选择一个节点，查看状态、阻塞者和跟进人。"), 12, QFont::Normal, QStringLiteral("muted")));
+        layout->addWidget(textLabel(QStringLiteral("选择节点查看状态与依赖。"), 10.5, QFont::Normal, QStringLiteral("muted")));
         layout->addStretch();
         scroll_->setWidget(page);
         return;
     }
-    const Project::Analysis info = project_->analysisOf(node->id);
-    const QString type = node->kind == QLatin1String("milestone") ? QStringLiteral("里程碑") : info.leaf ? QStringLiteral("任务") : QStringLiteral("父任务");
-    layout->addWidget(textLabel(project_->planName(node->planId) + QStringLiteral(" · ") + type, 10.5, QFont::Normal, QStringLiteral("muted")));
-    layout->addWidget(textLabel(node->title, 13.5, QFont::Medium));
-    layout->addWidget(textLabel(project_->statusBadges(node->id).join(QStringLiteral("  ·  ")), 10.5, QFont::Medium));
+    const QString id = node->id;
+    const Project::Analysis info = project_->analysisOf(id);
+    const bool milestone = node->kind == QLatin1String("milestone");
+    const bool external = project_->isExternal(project_->scope(), id);
+    const QString type = milestone ? QStringLiteral("里程碑") : info.leaf ? QStringLiteral("任务") : QStringLiteral("父任务");
+    kind_->setText(project_->planName(node->planId) + QStringLiteral(" · ") + type);
+    title_->setText(node->title);
+    const auto statuses = project_->statusBadges(id);
+    QStringList rich;
+    QStringList statusLabels;
+    for (const auto &badge : statuses) {
+        const QString display = badge.startsWith(QStringLiteral("等待")) ? QStringLiteral("等待") : badge;
+        statusLabels << display;
+        const QColor ink = statusInk(badge, theme_);
+        const QColor fill = ink == theme_.danger ? theme_.dangerSoft : ink == theme_.warning ? theme_.warningSoft
+                            : ink == theme_.success ? theme_.successSoft : ink == theme_.interactive ? theme_.soft : theme_.surface;
+        rich << QStringLiteral("<span style='color:%1; background-color:%2'>&nbsp;◦ %3&nbsp;</span>")
+                    .arg(ink.name(), fill.name(), display.toHtmlEscaped());
+    }
+    badges_->setText(rich.join(QStringLiteral(" ")));
+    badges_->setAccessibleName(statusLabels.join(QStringLiteral("，")));
+    badges_->setToolTip(statuses.join(QStringLiteral(" · ")));
+
+    auto linkRows = [&](QVBoxLayout *container, const QStringList &ids) {
+        if (ids.isEmpty()) container->addWidget(textLabel(QStringLiteral("无"), 9.5, QFont::Normal, QStringLiteral("muted")));
+        for (const QString &otherId : ids) {
+            const auto *other = project_->node(otherId);
+            if (!other) continue;
+            auto *row = new QHBoxLayout;
+            row->setSpacing(4);
+            auto *link = makeButton(other->title, QStringLiteral("link"), page);
+            link->setMinimumHeight(27);
+            link->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            link->setToolTip(other->title);
+            connect(link, &QPushButton::clicked, this, [this, otherId] { emit selectRequested(otherId); });
+            row->addWidget(link, 1);
+            auto *owner = textLabel(other->owner.isEmpty() ? QStringLiteral("未分配") : other->owner, 9, QFont::Normal, QStringLiteral("muted"));
+            owner->setMaximumWidth(90);
+            owner->setWordWrap(false);
+            row->addWidget(owner);
+            container->addLayout(row);
+        }
+    };
+    auto section = [&](const QString &heading, const QStringList &ids) {
+        layout->addWidget(textLabel(heading, 10.5, QFont::Medium));
+        linkRows(layout, ids);
+    };
+
+    if (tabs_->currentIndex() == 0) {
+        if (milestone || !info.leaf) {
+            const QString progressTitle = milestone ? QStringLiteral("里程碑归属进度") : QStringLiteral("子任务完成进度");
+            auto *caption = new QHBoxLayout;
+            caption->addWidget(textLabel(progressTitle, 10, QFont::Medium), 1);
+            const QString progress = info.total ? QStringLiteral("%1 / %2").arg(info.done).arg(info.total) : QStringLiteral("暂无归属任务");
+            auto *value = textLabel(progress, 9.5, QFont::Normal, QStringLiteral("accent"));
+            if (info.total) value->setFont(numberFont(13));
+            caption->addWidget(value);
+            layout->addLayout(caption);
+            if (info.total) {
+                auto *bar = makeProgressBar(page);
+                bar->setAccessibleName(progressTitle);
+                bar->setRange(0, info.total);
+                bar->setValue(info.done);
+                layout->addWidget(bar);
+            }
+        }
+        if (!info.blockers.isEmpty()) {
+            auto *note = new QFrame(page);
+            note->setObjectName(QStringLiteral("blockerNote"));
+            auto *box = new QVBoxLayout(note);
+            box->setContentsMargins(7, 5, 7, 4);
+            box->setSpacing(1);
+            auto *noteTitle = new QHBoxLayout;
+            noteTitle->setSpacing(5);
+            auto *icon = new QLabel(note);
+            icon->setPixmap(sketchIcon(SketchIcon::Alert, theme_.danger).pixmap(14, 14));
+            noteTitle->addWidget(icon);
+            noteTitle->addWidget(textLabel(QStringLiteral("阻塞者"), 9.5, QFont::Medium, QStringLiteral("danger")), 1);
+            box->addLayout(noteTitle);
+            linkRows(box, info.blockers);
+            layout->addWidget(note);
+        } else if (milestone && info.done != info.total) {
+            layout->addWidget(textLabel(QStringLiteral("还有归属任务待完成。"), 9.5, QFont::Normal, QStringLiteral("muted")));
+        }
+        if (!info.riskSources.isEmpty()) section(QStringLiteral("风险来源"), info.riskSources);
+
+        auto *facts = new QGridLayout;
+        facts->setSpacing(7);
+        facts->setColumnStretch(0, 1);
+        facts->setColumnStretch(1, 1);
+        const auto fact = [&](int row, int column, const QString &name, const QString &value, int span = 1) {
+            auto *field = new QVBoxLayout;
+            field->setSpacing(1);
+            field->addWidget(textLabel(name, 9, QFont::Normal, QStringLiteral("muted")));
+            field->addWidget(textLabel(value, 10, QFont::Normal));
+            facts->addLayout(field, row, column, 1, span);
+        };
+        fact(0, 0, QStringLiteral("跟进人"), node->owner.isEmpty() ? QStringLiteral("未分配") : node->owner);
+        fact(0, 1, QStringLiteral("当前日期区间"), shortDateRangeText(node->startDate, node->endDate));
+        fact(1, 0, QStringLiteral("原定截止日"), shortDateText(node->originalDue));
+        fact(1, 1, QStringLiteral("下次跟进日"), shortDateText(node->followUp));
+        if (const auto *memberOf = project_->node(node->milestoneId))
+            fact(2, 0, QStringLiteral("所属里程碑"), memberOf->title, 2);
+        if (!node->notes.isEmpty()) fact(3, 0, QStringLiteral("备注"), node->notes, 2);
+        layout->addLayout(facts);
+    } else if (tabs_->currentIndex() == 1) {
+        section(QStringLiteral("前置节点"), project_->predecessors(id));
+        section(QStringLiteral("后续节点"), project_->successors(id));
+        if (milestone) section(QStringLiteral("归属任务"), info.members);
+        if (!info.children.isEmpty()) section(QStringLiteral("子任务"), info.children);
+    } else {
+        QVector<Project::History> records = node->history;
+        std::stable_sort(records.begin(), records.end(), [](const auto &a, const auto &b) { return a.at > b.at; });
+        if (records.isEmpty()) layout->addWidget(textLabel(QStringLiteral("暂无历史记录。"), 10, QFont::Normal, QStringLiteral("muted")));
+        for (const auto &record : records) {
+            auto *entry = new QVBoxLayout;
+            entry->setSpacing(2);
+            entry->addWidget(textLabel(record.message, 10.5, QFont::Normal));
+            entry->addWidget(textLabel(QLocale().toString(record.at, QLocale::ShortFormat), 9, QFont::Normal, QStringLiteral("muted")));
+            layout->addLayout(entry);
+        }
+    }
 
     auto *actions = new QGridLayout;
-    actions->setSpacing(6);
-    actions->setColumnStretch(2, 1);
+    actions->setSpacing(4);
     int actionIndex = 0;
     auto add = [&](const QString &label, const QString &role, auto handler) {
         auto *button = makeButton(label, role, page);
+        button->setMinimumHeight(32);
         actions->addWidget(button, actionIndex / 2, actionIndex % 2, Qt::AlignLeft);
         ++actionIndex;
         connect(button, &QPushButton::clicked, this, handler);
+        return button;
     };
-    add(QStringLiteral("在图中定位"), QStringLiteral("secondary"), [this, id = node->id] { emit locateRequested(id); });
-    add(QStringLiteral("关闭详情"), QStringLiteral("quiet"), [this] { emit closed(); });
-    if (project_->scope() != QLatin1String("all") && node->planId != project_->scope())
-        add(QStringLiteral("前往所属计划"), QStringLiteral("secondary"), [this, id = node->id] { emit openPlanRequested(id); });
+    if (!readOnly_ && milestone && info.status != QLatin1String("confirmed")) {
+        add(QStringLiteral("确认里程碑"), QStringLiteral("primary"), [this, id] { emit confirmRequested(id); })->setEnabled(info.canConfirm);
+    } else if (!readOnly_ && !milestone && info.leaf && info.status != QLatin1String("done")) {
+        add(QStringLiteral("完成任务"), QStringLiteral("primary"), [this, id] { emit statusRequested(id, QStringLiteral("done")); });
+    }
+    add(QStringLiteral("在图中定位"), QStringLiteral("secondary"), [this, id] { emit locateRequested(id); });
+    if (external) add(QStringLiteral("前往所属计划"), QStringLiteral("secondary"), [this, id] { emit openPlanRequested(id); });
+    if (!readOnly_ && !milestone && info.leaf) {
+        if (info.status != QLatin1String("todo")) {
+            add(info.status == QLatin1String("done") ? QStringLiteral("重开任务") : QStringLiteral("标为未开始"),
+                QStringLiteral("quiet"), [this, id] { emit statusRequested(id, QStringLiteral("todo")); });
+        }
+        if (info.status != QLatin1String("doing")) {
+            add(info.status == QLatin1String("todo") ? QStringLiteral("开始任务") : QStringLiteral("标为进行中"),
+                QStringLiteral("quiet"), [this, id] { emit statusRequested(id, QStringLiteral("doing")); });
+        }
+    }
+    if (milestone) add(QStringLiteral("查看完成比例"), QStringLiteral("quiet"), [this, id] { emit metricsRequested(id); });
     if (!readOnly_) {
-        add(QStringLiteral("编辑"), QStringLiteral("quiet"), [this, id = node->id] { emit editRequested(id); });
-        add(QStringLiteral("记录跟进"), QStringLiteral("quiet"), [this, id = node->id] { emit followRequested(id); });
+        add(QStringLiteral("记录跟进"), QStringLiteral("quiet"), [this, id] { emit followRequested(id); });
+        if (!milestone && !external)
+            add(QStringLiteral("新建子任务"), QStringLiteral("quiet"), [this, id] { emit subtaskRequested(id); });
     }
     layout->addLayout(actions);
-
-    if (node->kind == QLatin1String("milestone")) {
-        auto *box = new QFrame;
-        box->setStyleSheet(QStringLiteral("QFrame { background: %1; border: 1px solid %2; border-radius: 7px; }")
-                               .arg(theme_.sidebar.name(), theme_.hairline.name()));
-        auto *grid = new QGridLayout(box);
-        grid->addWidget(textLabel(QStringLiteral("里程碑归属进度"), 10.5, QFont::Normal, QStringLiteral("muted")), 0, 0);
-        const QString progress = info.total ? QStringLiteral("%1/%2").arg(info.done).arg(info.total) : QStringLiteral("暂无归属任务");
-        auto *value = textLabel(progress, 13.5, QFont::Medium);
-        value->setAlignment(Qt::AlignRight);
-        grid->addWidget(value, 0, 1);
-        auto *ratio = makeButton(QStringLiteral("查看完成比例"), QStringLiteral("quiet"), box);
-        grid->addWidget(ratio, 1, 0);
-        connect(ratio, &QPushButton::clicked, this, [this, id = node->id] { emit metricsRequested(id); });
-        if (!readOnly_ && info.status != QLatin1String("confirmed")) {
-            auto *confirm = makeButton(QStringLiteral("确认里程碑"), QStringLiteral("primary"), box);
-            confirm->setEnabled(info.canConfirm);
-            grid->addWidget(confirm, 1, 1);
-            connect(confirm, &QPushButton::clicked, this, [this, id = node->id] { emit confirmRequested(id); });
-            if (!info.canConfirm && !info.blockers.isEmpty()) {
-                const Project::Node *blocker = project_->node(info.blockers.first());
-                const QString reason = blocker ? QStringLiteral("等待%1 · %2").arg(blocker->title, blocker->owner.isEmpty() ? QStringLiteral("未分配跟进人") : blocker->owner)
-                                               : QStringLiteral("还有未完成的归属任务");
-                grid->addWidget(textLabel(reason, 10.5, QFont::Normal, QStringLiteral("muted")), 2, 0, 1, 2);
-            }
-        }
-        layout->addWidget(box);
-    } else if (!info.leaf) {
-        layout->addWidget(textLabel(QStringLiteral("子任务已完成 %1/%2").arg(info.done).arg(info.total), 12, QFont::Normal, QStringLiteral("muted")));
-    } else if (!readOnly_) {
-        auto *states = new QHBoxLayout;
-        const QHash<QString, QString> labels = {
-            {QStringLiteral("todo"), info.status == QLatin1String("done") ? QStringLiteral("重开任务") : QStringLiteral("标为未开始")},
-            {QStringLiteral("doing"), info.status == QLatin1String("todo") ? QStringLiteral("开始任务") : QStringLiteral("标为进行中")},
-            {QStringLiteral("done"), QStringLiteral("完成任务")},
-        };
-        for (const QString &status : {QStringLiteral("todo"), QStringLiteral("doing"), QStringLiteral("done")}) {
-            if (status == info.status) continue;
-            auto *button = makeButton(labels.value(status), status == QLatin1String("done") ? QStringLiteral("primary") : QStringLiteral("secondary"), page);
-            states->addWidget(button);
-            connect(button, &QPushButton::clicked, this, [this, id = node->id, status] { emit statusRequested(id, status); });
-        }
-        states->addStretch();
-        layout->addLayout(states);
-    }
-
-    auto section = [&](const QString &title, QWidget *body) {
-        layout->addSpacing(8);
-        layout->addWidget(textLabel(title, 12, QFont::Medium));
-        layout->addWidget(body);
-    };
-    auto links = [&](const QStringList &ids, const QString &empty) {
-        auto *host = new QWidget;
-        auto *list = new QVBoxLayout(host);
-        list->setContentsMargins(0, 0, 0, 0);
-        list->setSpacing(2);
-        if (ids.isEmpty()) list->addWidget(textLabel(empty, 10.5, QFont::Normal, QStringLiteral("muted")));
-        for (const QString &id : ids) {
-            const Project::Node *other = project_->node(id);
-            if (!other) continue;
-            auto *row = new QHBoxLayout;
-            auto *link = makeButton(other->title, QStringLiteral("quiet"), host);
-            link->setStyleSheet(QStringLiteral("text-align: left; color: %1;").arg(theme_.interactive.name()));
-            connect(link, &QPushButton::clicked, this, [this, id] { emit selectRequested(id); });
-            row->addWidget(link, 1);
-            row->addWidget(textLabel(other->owner.isEmpty() ? QStringLiteral("未分配跟进人") : other->owner, 10.5, QFont::Normal, QStringLiteral("muted")));
-            list->addLayout(row);
-        }
-        return host;
-    };
-    if (!info.blockers.isEmpty() || node->kind == QLatin1String("milestone"))
-        section(QStringLiteral("阻塞者"), links(info.blockers, QStringLiteral("没有未完成的阻塞者")));
-    if (!info.riskSources.isEmpty()) section(QStringLiteral("风险来源"), links(info.riskSources, QString()));
-
-    auto *facts = new QWidget;
-    auto *factGrid = new QGridLayout(facts);
-    factGrid->setContentsMargins(0, 0, 0, 0);
-    factGrid->addWidget(textLabel(QStringLiteral("当前日期区间"), 10.5, QFont::Normal, QStringLiteral("muted")), 0, 0, 1, 2);
-    factGrid->addWidget(textLabel(dateRangeText(node->startDate, node->endDate), 12, QFont::Normal), 1, 0, 1, 2);
-    const QList<QPair<QString, QString>> entries = {
-        {QStringLiteral("跟进人"), node->owner.isEmpty() ? QStringLiteral("—") : node->owner},
-        {QStringLiteral("下次跟进日"), dateText(node->followUp)},
-        {QStringLiteral("原定截止日"), dateText(node->originalDue)},
-    };
-    int index = 2;
-    for (const auto &entry : entries) {
-        factGrid->addWidget(textLabel(entry.first, 10.5, QFont::Normal, QStringLiteral("muted")), index / 2 * 2, index % 2);
-        factGrid->addWidget(textLabel(entry.second, 12, QFont::Normal), index / 2 * 2 + 1, index % 2);
-        ++index;
-    }
-    if (!node->milestoneId.isEmpty()) {
-        const Project::Node *milestone = project_->node(node->milestoneId);
-        factGrid->addWidget(textLabel(QStringLiteral("所属里程碑"), 10.5, QFont::Normal, QStringLiteral("muted")), 4, 1);
-        factGrid->addWidget(textLabel(milestone ? milestone->title : node->milestoneId, 12, QFont::Normal), 5, 1);
-    }
-    section(QStringLiteral("任务信息"), facts);
-    if (!node->notes.isEmpty()) section(QStringLiteral("备注"), textLabel(node->notes, 12, QFont::Normal));
-    if (!project_->predecessors(node->id).isEmpty() || !project_->successors(node->id).isEmpty()) {
-        auto *deps = new QWidget;
-        auto *depLayout = new QVBoxLayout(deps);
-        depLayout->setContentsMargins(0, 0, 0, 0);
-        if (!project_->predecessors(node->id).isEmpty()) {
-            depLayout->addWidget(textLabel(QStringLiteral("前置"), 10.5, QFont::Normal, QStringLiteral("muted")));
-            depLayout->addWidget(links(project_->predecessors(node->id), QString()));
-        }
-        if (!project_->successors(node->id).isEmpty()) {
-            depLayout->addWidget(textLabel(QStringLiteral("后续"), 10.5, QFont::Normal, QStringLiteral("muted")));
-            depLayout->addWidget(links(project_->successors(node->id), QString()));
-        }
-        section(QStringLiteral("显式依赖"), deps);
-    }
-    auto *history = new QWidget;
-    auto *historyLayout = new QVBoxLayout(history);
-    historyLayout->setContentsMargins(0, 0, 0, 0);
-    if (node->history.isEmpty()) historyLayout->addWidget(textLabel(QStringLiteral("暂无历史记录"), 10.5, QFont::Normal, QStringLiteral("muted")));
-    QVector<Project::History> records = node->history;
-    std::sort(records.begin(), records.end(), [](const Project::History &a, const Project::History &b) { return a.at > b.at; });
-    for (const auto &record : records) {
-        historyLayout->addWidget(textLabel(record.message, 12, QFont::Normal));
-        historyLayout->addWidget(textLabel(QLocale().toString(record.at, QLocale::ShortFormat), 10.5, QFont::Normal, QStringLiteral("muted")));
-    }
-    section(QStringLiteral("历史"), history);
     layout->addStretch();
     scroll_->setWidget(page);
-    scroll_->verticalScrollBar()->setValue(scroll);
+    scroll_->verticalScrollBar()->setValue(previous);
+    if (restoreFocus) tabs_->setFocus(Qt::OtherFocusReason);
 }
 
 MetricsPanel::MetricsPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
@@ -366,28 +445,47 @@ void MetricsPanel::sync() {
 
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
+    table_->setAccessibleName(QStringLiteral("任务清单"));
+    setFocusProxy(table_);
     table_->setColumnCount(6);
-    table_->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("状态"), QStringLiteral("跟进人"),
-                                       QStringLiteral("原定截止日"), QStringLiteral("当前日期区间"), QStringLiteral("操作")});
+    table_->setHorizontalHeaderLabels({QStringLiteral("节点名称"), QStringLiteral("计划"), QStringLiteral("状态"),
+                                       QStringLiteral("跟进人"), QStringLiteral("当前日期区间"), QStringLiteral("原定截止日")});
     table_->verticalHeader()->setVisible(false);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setShowGrid(false);
-    table_->horizontalHeader()->setStretchLastSection(true);
-    table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    table_->setFont(appFont(12));
+    table_->setTextElideMode(Qt::ElideRight);
+    auto *header = table_->horizontalHeader();
+    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    header->setMinimumSectionSize(65);
+    header->setSectionResizeMode(0, QHeaderView::Stretch);
+    table_->setColumnWidth(1, 87);
+    table_->setColumnWidth(2, 121);
+    table_->setColumnWidth(3, 69);
+    table_->setColumnWidth(4, 125);
+    table_->setColumnWidth(5, 105);
+    table_->setFont(appFont(10));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(table_);
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
         if (guard_) return;
         const auto selected = table_->selectedItems();
-        if (selected.isEmpty()) return;
-        emit openRequested(selected.first()->data(Qt::UserRole).toString());
+        if (!selected.isEmpty()) emit openRequested(selected.first()->data(Qt::UserRole).toString());
     });
+    const auto edit = [this](int row, int) {
+        if (const auto *item = table_->item(row, 0)) emit editRequested(item->data(Qt::UserRole).toString());
+    };
+    connect(table_, &QTableWidget::cellDoubleClicked, this, edit);
+    auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
+    editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+void TaskListPanel::setTheme(const Theme &theme) {
+    theme_ = theme;
+    sync();
 }
 
 void TaskListPanel::sync() {
@@ -395,27 +493,35 @@ void TaskListPanel::sync() {
     table_->setRowCount(0);
     int row = 0;
     for (const QString &id : project_->listIds(project_->scope())) {
-        const Project::Node *node = project_->node(id);
-        if (!node) continue;
+        const auto *node = project_->node(id);
+        const auto info = project_->analysisOf(id);
+        const auto icon = node->kind == QLatin1String("milestone") ? SketchIcon::Diamond
+                        : info.leaf ? SketchIcon::Task : SketchIcon::Folder;
         table_->insertRow(row);
-        table_->setRowHeight(row, 44);
-        auto name = new QTableWidgetItem(node->title);
-        name->setData(Qt::UserRole, id);
-        name->setFont(appFont(12, QFont::Medium));
-        if (project_->scope() == QLatin1String("all")) name->setToolTip(project_->planName(node->planId));
+        table_->setRowHeight(row, 45);
+        auto *name = new QTableWidgetItem(sketchIcon(icon, theme_.interactive), node->title);
+        name->setFont(appFont(10, QFont::Medium));
         table_->setItem(row, 0, name);
-        table_->setItem(row, 1, new QTableWidgetItem(project_->statusBadges(id).join(QStringLiteral(" · "))));
-        table_->setItem(row, 2, new QTableWidgetItem(node->owner.isEmpty() ? QStringLiteral("—") : node->owner));
-        table_->setItem(row, 3, new QTableWidgetItem(dateText(node->originalDue)));
-        table_->setItem(row, 4, new QTableWidgetItem(dateRangeText(node->startDate, node->endDate)));
-        for (int column = 0; column < 5; ++column) table_->item(row, column)->setData(Qt::UserRole, id);
-        auto *edit = makeButton(QStringLiteral("编辑"), QStringLiteral("quiet"), table_);
-        edit->setMinimumHeight(32);
-        table_->setCellWidget(row, 5, edit);
-        connect(edit, &QPushButton::clicked, this, [this, id] {
-            emit openRequested(id);
-            emit editRequested(id);
-        });
+        table_->setItem(row, 1, new QTableWidgetItem(project_->planName(node->planId)));
+        auto badges = project_->statusBadges(id);
+        const QString fullBadges = badges.join(QStringLiteral(" · "));
+        for (auto &badge : badges) {
+            if (badge.startsWith(QStringLiteral("等待"))) badge = QStringLiteral("等待");
+        }
+        auto *status = new QTableWidgetItem(badges.join(QStringLiteral(" · ")));
+        if (!badges.isEmpty()) status->setForeground(statusInk(badges.first(), theme_));
+        table_->setItem(row, 2, status);
+        table_->setItem(row, 3, new QTableWidgetItem(node->owner.isEmpty() ? QStringLiteral("—") : node->owner));
+        table_->setItem(row, 4, new QTableWidgetItem(shortDateRangeText(node->startDate, node->endDate)));
+        table_->setItem(row, 5, new QTableWidgetItem(shortDateText(node->originalDue)));
+        for (int column = 0; column < table_->columnCount(); ++column) {
+            auto *item = table_->item(row, column);
+            item->setData(Qt::UserRole, id);
+            item->setToolTip(item->text());
+        }
+        status->setToolTip(fullBadges);
+        table_->item(row, 4)->setToolTip(dateRangeText(node->startDate, node->endDate));
+        table_->item(row, 5)->setToolTip(dateText(node->originalDue));
         ++row;
     }
     guard_ = false;
@@ -504,6 +610,8 @@ void drawGanttLegend(QPainter &painter, const QRect &bounds, const Theme &theme)
 TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
     : QWidget(parent), project_(project), theme_(Theme::light()) {
     setAccessibleName(QStringLiteral("甘特图"));
+    setAccessibleDescription(QStringLiteral("方向键选择节点，滚轮滚动，Ctrl+滚轮缩放日期轴。"));
+    setFocusPolicy(Qt::StrongFocus);
     auto *bar = new QHBoxLayout;
     bar->setContentsMargins(12, 8, 12, 8);
     currentButton_ = makeButton(QStringLiteral("当前日期区间"), QStringLiteral("segment"), this);
@@ -557,6 +665,9 @@ void TimelinePanel::sync() {
     const int index = filterBox_->findData(filter_);
     if (index < 0) filter_.clear();
     filterBox_->setCurrentIndex(qMax(0, index));
+    const QString scope = filter_.isEmpty() ? project_->scope() : filter_;
+    if (displayedScope_ != scope) fitPending_ = true;
+    displayedScope_ = scope;
     update();
 }
 
@@ -567,7 +678,7 @@ QRect TimelinePanel::plot() const {
 void TimelinePanel::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillRect(rect(), theme_.canvas);
+    painter.fillRect(rect(), theme_.surface);
     painter.fillRect(QRect(0, 0, width(), 52), theme_.surface);
     const QRect area = plot();
     const int rail = qMin(216, width() / 2);
@@ -662,7 +773,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         if (!label.intersects(body)) continue;
 
         if (mark.node->id == project_->selectedId()) {
-            painter.fillRect(label, theme_.soft);
+            painter.fillRect(QRectF(0, top, width(), ganttRowHeight), theme_.soft);
             painter.fillRect(QRectF(0, top, 3, ganttRowHeight), theme_.interactive);
         }
         painter.setPen(theme_.hairline);
@@ -714,7 +825,9 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         if (labelWidth + 8 >= chart.width()) continue;
         const int left = qBound(chart.left() + 4, qRound(x - labelWidth / 2.0), chart.right() - labelWidth - 4);
         if (left < lastLabelRight) continue;
-        painter.setPen(theme_.muted);
+        const bool today = date == project_->today();
+        if (today) painter.fillRect(QRectF(left - 3, area.top() + 22, labelWidth + 6, 18), theme_.soft);
+        painter.setPen(today ? theme_.interactive : theme_.muted);
         painter.drawText(QRectF(left, area.top() + 22, labelWidth, 18), Qt::AlignVCenter, label);
         lastLabelRight = left + labelWidth + 8;
     }
@@ -723,7 +836,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     painter.setClipRect(chart);
     const qreal todayX = xFor(project_->today());
     if (todayX >= chart.left() && todayX <= chart.right()) {
-        painter.setPen(QPen(theme_.interactive, 1.4));
+        painter.setPen(QPen(theme_.danger, 1.4, Qt::DashLine));
         painter.drawLine(QPointF(todayX, body.top()), QPointF(todayX, height()));
     }
     for (const Mark &mark : marks) {
@@ -741,7 +854,8 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     for (const Mark &mark : marks) {
         if (!mark.shape.adjusted(-24, -24, 24, 8).intersects(chart)) continue;
         const QColor color = mark.info.conflict ? theme_.conflict : mark.info.overdue ? theme_.danger
-                            : mark.pending() ? theme_.warning : theme_.focus;
+                            : mark.pending() ? theme_.warning : mark.info.status == QLatin1String("done")
+                            ? theme_.success : theme_.focus;
         painter.setPen(QPen(color, 2));
         painter.setBrush(color);
         const bool singleDate = !mark.start.isValid() || !mark.end.isValid();
@@ -750,19 +864,24 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
                 painter.drawLine(mark.startPoint, mark.endPoint);
                 painter.drawLine(mark.startPoint - QPointF(0, 5), mark.startPoint + QPointF(0, 5));
             }
-            if (mark.pending()) painter.setBrush(theme_.canvas);
+            if (mark.pending()) painter.setBrush(theme_.warningSoft);
             const QPointF center = mark.endPoint;
             QPolygonF diamond;
             diamond << center + QPointF(0, -7) << center + QPointF(7, 0)
                     << center + QPointF(0, 7) << center + QPointF(-7, 0);
             painter.drawPolygon(diamond);
         } else if (singleDate) {
-            if (mark.start.isValid()) painter.setBrush(theme_.canvas);
+            if (mark.start.isValid()) painter.setBrush(theme_.surface);
             painter.drawEllipse(mark.endPoint, 6, 6);
         } else {
-            painter.setPen(Qt::NoPen);
             const QRectF visible = mark.shape.intersected(QRectF(chart).adjusted(-8, 0, 8, 0));
+            painter.setPen(QPen(color, 1));
+            painter.setBrush(mark.info.overdue ? theme_.dangerSoft : mark.info.status == QLatin1String("done")
+                              ? theme_.successSoft : theme_.soft);
             painter.drawRoundedRect(visible, 3, 3);
+            painter.setPen(QPen(color, .7, Qt::DashLine));
+            painter.drawLine(QPointF(visible.left() + 3, visible.center().y()),
+                             QPointF(visible.right() - 3, visible.center().y()));
         }
         if (!original_ && singleDate && (!mark.milestone() || mark.start.isValid())) {
             painter.setFont(appFont(10.5));
@@ -781,6 +900,28 @@ void TimelinePanel::mousePressEvent(QMouseEvent *event) {
             return;
         }
     }
+}
+
+void TimelinePanel::keyPressEvent(QKeyEvent *event) {
+    if (rows_.isEmpty() || (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down &&
+        event->key() != Qt::Key_Home && event->key() != Qt::Key_End)) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
+    const auto selected = std::find_if(rows_.cbegin(), rows_.cend(), [this](const Row &row) {
+        return row.id == project_->selectedId();
+    });
+    const int last = int(rows_.size()) - 1;
+    int index = 0;
+    if (event->key() == Qt::Key_End) index = last;
+    else if (event->key() != Qt::Key_Home && selected != rows_.cend())
+        index = qBound(0, int(selected - rows_.cbegin()) + (event->key() == Qt::Key_Down ? 1 : -1), last);
+    const int bodyHeight = qMax(ganttRowHeight, plot().height() - ganttHeaderHeight);
+    origin_.setY(qBound(qMax(0, (index + 1) * ganttRowHeight - bodyHeight),
+                      origin_.y(), index * ganttRowHeight));
+    emit openRequested(rows_.at(index).id);
+    update();
+    event->accept();
 }
 
 void TimelinePanel::wheelEvent(QWheelEvent *event) {

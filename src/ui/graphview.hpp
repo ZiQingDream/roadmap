@@ -54,9 +54,13 @@ public:
     void showDependencies(const QString &id, bool upstream);
     void arrangeSelection(Qt::Orientation axis, bool distribute);
     void relayout();
+    bool hasSampleLayout() const;
+    void restoreSampleLayout();
 
     int selectionCount() const { return selectedIds_.size(); }
     int movableSelectionCount() const;
+    int nodeCount() const;
+    int edgeCount() const;
 
 signals:
     void nodeSelected(const QString &id);
@@ -96,10 +100,12 @@ private:
     void updateConnectionDrag(const QPoint &pos);
     void cancelGesture();
     void drawPlanZones();
+    void drawReferenceNote();
     void applyDefaultView();
     void applyScopeCamera();
     void centerCamera(const QPointF &position);
     void zoomAt(qreal scale, const QPoint &anchor);
+    QRectF contentBounds() const;
     void fitBounds(const QRectF &bounds);
 
     Project *project_ = nullptr;
@@ -114,12 +120,13 @@ private:
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
     QString connectionCandidate_;
     QString connectionIssue_;
+    QString pendingDependency_;
     QGraphicsPathItem *connectionPreview_ = nullptr;
     QRubberBand *rubberBand_ = nullptr;
     Gesture gesture_ = Gesture::Idle;
     QTimer panDelay_;
     QPoint pressPos_;
-    QPoint lastPos_;
+    QPointF panOrigin_;
     QString pressedNode_;
     QHash<QString, QPointF> dragPositions_;
     bool dragStarted_ = false;

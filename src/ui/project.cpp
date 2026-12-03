@@ -241,41 +241,34 @@ QPointF Project::position(const QString &scope, const QString &id) const {
 }
 
 QPointF Project::defaultPosition(const QString &scope, const QString &id) const {
-    const qreal col = 280;
-    const qreal row = 156;
-    if (scope == QLatin1String("all")) {
-        const QHash<QString, QPointF> placed = {
-            {QStringLiteral("T-PACK"), {48, 72}},
-            {QStringLiteral("T-CHECK"), {328, 72}},
-            {QStringLiteral("T-ROLL"), {328, 72 + row}},
-            {QStringLiteral("T-NOTE"), {328, 72 + row * 2}},
-            {QStringLiteral("M-RELEASE"), {48, 72 + row * 3 + 24}},
-            {QStringLiteral("T-LAUNCH"), {48 + col, 72 + row * 3 + 24}},
-            {QStringLiteral("M-SIGN"), {48 + col * 2, 72 + row * 3 + 24}},
-            {QStringLiteral("T-MATERIAL"), {980, 72}},
-            {QStringLiteral("T-SEC"), {980 + col, 72}},
-        };
-        return placed.value(id, QPointF(48, 72));
-    }
-    if (scope == QLatin1String("release")) {
-        const QHash<QString, QPointF> placed = {
-            {QStringLiteral("T-PACK"), {36, 28}},
-            {QStringLiteral("T-CHECK"), {316, 28}},
-            {QStringLiteral("T-ROLL"), {316, 28 + row}},
-            {QStringLiteral("T-NOTE"), {316, 28 + row * 2}},
-            {QStringLiteral("T-SEC"), {36, 220}},
-            {QStringLiteral("M-RELEASE"), {36 + col, 220}},
-            {QStringLiteral("T-LAUNCH"), {36 + col * 2, 220}},
-            {QStringLiteral("M-SIGN"), {36 + col * 3, 220}},
-        };
-        return placed.value(id, QPointF(36, 220));
-    }
-    const QHash<QString, QPointF> placed = {
-        {QStringLiteral("T-MATERIAL"), {48, 160}},
-        {QStringLiteral("T-SEC"), {48 + col, 160}},
-        {QStringLiteral("M-RELEASE"), {48 + col * 2, 160}},
+    const QPointF fallback = scope == QLatin1String("all") ? QPointF(48, 72)
+                             : scope == QLatin1String("release") ? QPointF(36, 220) : QPointF(48, 160);
+    return samplePosition(scope, id).value_or(fallback);
+}
+
+std::optional<QPointF> Project::samplePosition(const QString &scope, const QString &id) const {
+    static const QHash<QString, QPointF> overview = {
+        {QStringLiteral("T-PACK"), {40, 90}}, {QStringLiteral("T-CHECK"), {249, 90}},
+        {QStringLiteral("T-ROLL"), {457, 90}}, {QStringLiteral("T-NOTE"), {666, 90}},
+        {QStringLiteral("M-RELEASE"), {242, 238}}, {QStringLiteral("T-LAUNCH"), {457, 238}},
+        {QStringLiteral("M-SIGN"), {660, 238}}, {QStringLiteral("T-MATERIAL"), {40, 449}},
+        {QStringLiteral("T-SEC"), {249, 449}},
     };
-    return placed.value(id, QPointF(48, 160));
+    static const QHash<QString, QPointF> release = {
+        {QStringLiteral("T-SEC"), {51, 132}}, {QStringLiteral("M-RELEASE"), {325, 122}},
+        {QStringLiteral("T-LAUNCH"), {573, 269}}, {QStringLiteral("M-SIGN"), {561, 431}},
+        {QStringLiteral("T-PACK"), {57, 360}}, {QStringLiteral("T-CHECK"), {260, 319}},
+        {QStringLiteral("T-ROLL"), {260, 444}}, {QStringLiteral("T-NOTE"), {260, 567}},
+    };
+    static const QHash<QString, QPointF> platform = {
+        {QStringLiteral("T-MATERIAL"), {56, 192}}, {QStringLiteral("T-SEC"), {309, 181}},
+        {QStringLiteral("M-RELEASE"), {568, 260}},
+    };
+    const auto *positions = scope == QLatin1String("all") ? &overview : scope == QLatin1String("release") ? &release
+                            : scope == QLatin1String("platform") ? &platform : nullptr;
+    if (!positions) return std::nullopt;
+    const auto position = positions->constFind(id);
+    return position == positions->cend() ? std::optional<QPointF>() : std::optional<QPointF>(position.value());
 }
 
 void Project::setPosition(const QString &scope, const QString &id, const QPointF &pos) {
@@ -969,6 +962,7 @@ void Project::rebuild() {
         } else {
             progressIds = info.children;
         }
+        if (item->kind == QLatin1String("milestone")) info.members = progressIds;
         int finished = 0;
         bool anyStarted = false;
         for (const QString &child : progressIds) {

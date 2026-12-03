@@ -13,7 +13,8 @@ class Project;
 
 class GraphModel final : public QtNodes::AbstractGraphModel {
 public:
-    static constexpr QSize cardSize{208, 124};
+    static constexpr QSize taskSize{174, 105};
+    static constexpr QSize milestoneSize{188, 112};
 
     struct Card {
         QString id;
@@ -23,18 +24,24 @@ public:
         QString originPlan;
         QStringList badges;
         QString dates;
+        QString due;
         QString owner;
         QString progress;
         bool milestone = false;
         bool external = false;
+        bool parent = false;
         bool foldable = false;
         bool folded = false;
+
+        QSize size() const { return milestone ? milestoneSize : taskSize; }
     };
 
     explicit GraphModel(Project &project);
     void sync(const QString &scope);
     QtNodes::NodeId nodeId(const QString &id) const;
     const Card &card(QtNodes::NodeId id) const;
+    int nodeCount() const { return int(nodes_.size()); }
+    int edgeCount() const { return edgeCount_; }
     void previewPosition(QtNodes::NodeId id, const QPointF &position);
 
     std::unordered_set<QtNodes::NodeId> allNodeIds() const override;
@@ -73,4 +80,5 @@ private:
     QString scope_;
     QHash<QString, QtNodes::NodeId> ids_;
     std::unordered_map<QtNodes::NodeId, Node> nodes_;
+    int edgeCount_ = 0;
 };

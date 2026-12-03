@@ -4,6 +4,7 @@ project(roadmap-workbench VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 # Product target is Qt 6.8 Widgets. This machine may only have Qt 5.15 or 6.2;
 # the source stays on the shared Widgets API and prefers Qt 6 when it exists.
@@ -35,6 +36,7 @@ set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 
 add_executable(roadmap-workbench
     src/main.cpp
+    ${UI_DIR}/assets/paper.qrc
     ${UI_DIR}/theme.hpp
     ${UI_DIR}/theme.cpp
     ${UI_DIR}/project.hpp

@@ -16,6 +16,7 @@ GraphModel::GraphModel(Project &project) : project_(project) {}
 void GraphModel::sync(const QString &scope) {
     scope_ = scope;
     nodes_.clear();
+    edgeCount_ = 0;
     const auto ids = project_.canvasIds(scope_);
     for (const QString &id : ids) {
         const Project::Node *item = project_.node(id);
@@ -31,19 +32,16 @@ void GraphModel::sync(const QString &scope) {
         card.badges = project_.statusBadges(id);
         card.milestone = item->kind == QLatin1String("milestone");
         card.external = project_.isExternal(scope_, id);
-        card.foldable = !card.external && !info.leaf && scope_ != QLatin1String("all");
+        card.parent = !info.leaf;
+        card.foldable = !card.external && card.parent && scope_ != QLatin1String("all");
         card.folded = project_.folded(id);
         card.kind = card.milestone ? QStringLiteral("里程碑")
                                    : info.leaf ? QStringLiteral("任务") : QStringLiteral("父任务");
         card.dates = dateRangeText(item->startDate, item->endDate);
-        if (card.milestone) {
-            card.progress = info.total == 0 ? QStringLiteral("暂无归属任务")
-                                           : QStringLiteral("%1/%2").arg(info.done).arg(info.total);
-        } else {
-            card.owner = item->owner;
-            if (!info.leaf && !card.external)
-                card.progress = QStringLiteral("子任务 %1/%2").arg(info.done).arg(info.total);
-        }
+        card.due = item->endDate.isValid() ? shortDateText(item->endDate) : QString();
+        card.owner = item->owner.isEmpty() ? QStringLiteral("未分配") : item->owner;
+        if (card.milestone || card.parent)
+            card.progress = info.total ? QStringLiteral("%1/%2").arg(info.done).arg(info.total) : QStringLiteral("—");
         node.position = project_.position(scope_, id);
     }
 
@@ -60,6 +58,7 @@ void GraphModel::sync(const QString &scope) {
             const ConnectionId edge{from, 0, to, 0};
             source.edges.insert(edge);
             target.edges.insert(edge);
+            ++edgeCount_;
         }
     }
 
@@ -74,7 +73,7 @@ void GraphModel::placeExternalNodes(const QVector<QString> &ids) {
         const NodeId key = nodeId(id);
         const QPointF pos = project_.defaultPosition(scope_, id);
         defaults.insert(key, pos);
-        if (!card(key).external) occupied.append(QRectF(nodes_.at(key).position, cardSize));
+        if (!card(key).external) occupied.append(QRectF(nodes_.at(key).position, card(key).size()));
     }
 
     for (const QString &id : ids) {
@@ -104,14 +103,21 @@ void GraphModel::placeExternalNodes(const QVector<QString> &ids) {
         if (node.anchor == InvalidNodeId) continue;
 
         const QPointF anchor = nodes_.at(node.anchor).position;
-        const qreal column = cardSize.width() + 72;
-        QPointF pos = anchor + QPointF(reference ? -column : column, 0);
-        while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &rect) {
-            return rect.intersects(QRectF(pos, cardSize).adjusted(-10, -10, 10, 10));
-        })) {
-            pos.ry() += cardSize.height() + 32;
+        const qreal column = milestoneSize.width() + 66;
+        QPointF offset(reference ? -column : column, reference ? 10 : 50);
+        const auto referencePosition = project_.samplePosition(scope_, node.card.id);
+        const auto anchorPosition = project_.samplePosition(scope_, card(node.anchor).id);
+        if (referencePosition && anchorPosition) {
+            const QPointF sampleOffset = *referencePosition - *anchorPosition;
+            if (reference ? sampleOffset.x() < 0 : sampleOffset.x() > 0) offset = sampleOffset;
         }
-        occupied.append(QRectF(pos, cardSize));
+        QPointF pos = anchor + offset;
+        while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &rect) {
+            return rect.intersects(QRectF(pos, node.card.size()).adjusted(-10, -10, 10, 10));
+        })) {
+            pos.ry() += node.card.size().height() + 25;
+        }
+        occupied.append(QRectF(pos, node.card.size()));
         node.anchorOffset = pos - anchor;
         node.position = nodes_.at(node.anchor).position + node.anchorOffset;
     }
@@ -161,7 +167,7 @@ QVariant GraphModel::nodeData(NodeId id, NodeRole role) const {
     if (it == nodes_.end()) return {};
     switch (role) {
     case NodeRole::Position: return it->second.position;
-    case NodeRole::Size: return cardSize;
+    case NodeRole::Size: return it->second.card.size();
     case NodeRole::Caption: return it->second.card.title;
     case NodeRole::InPortCount:
     case NodeRole::OutPortCount: return 1u;

@@ -11,7 +11,9 @@ class FollowPanel : public QWidget {
 public:
     explicit FollowPanel(Project *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
+    void setReadOnly(bool readOnly);
     void sync();
+    void updateSelection();
 
 signals:
     void openRequested(const QString &id);
@@ -20,8 +22,9 @@ signals:
 private:
     Project *project_;
     Theme theme_;
+    bool readOnly_ = false;
     class QVBoxLayout *layout_ = nullptr;
-    int scroll_ = 0;
+    class QScrollArea *scroll_ = nullptr;
 };
 
 class DetailPanel : public QWidget {
@@ -35,19 +38,23 @@ public:
 signals:
     void locateRequested(const QString &id);
     void openPlanRequested(const QString &id);
-    void editRequested(const QString &id);
     void followRequested(const QString &id);
+    void subtaskRequested(const QString &id);
     void confirmRequested(const QString &id);
     void statusRequested(const QString &id, const QString &status);
     void metricsRequested(const QString &id);
     void selectRequested(const QString &id);
-    void closed();
 
 private:
     Project *project_;
     Theme theme_;
     bool readOnly_ = false;
     class QScrollArea *scroll_ = nullptr;
+    class QLabel *kind_ = nullptr;
+    class QLabel *title_ = nullptr;
+    class QLabel *badges_ = nullptr;
+    class QTabBar *tabs_ = nullptr;
+    QString lastNode_;
 };
 
 class MetricsPanel : public QWidget {
@@ -72,6 +79,7 @@ class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
 
@@ -81,6 +89,7 @@ signals:
 
 private:
     Project *project_;
+    Theme theme_ = Theme::light();
     class QTableWidget *table_ = nullptr;
     bool guard_ = false;
 };
@@ -98,6 +107,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
 private:
@@ -111,6 +121,7 @@ private:
     qreal zoom_ = 1;
     QPoint origin_;
     QString filter_;
+    QString displayedScope_;
     QVector<Row> rows_;
     class QComboBox *filterBox_ = nullptr;
     class QPushButton *currentButton_ = nullptr;

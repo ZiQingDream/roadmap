@@ -65,8 +65,10 @@ DialogParts formDialog(QWidget *parent, const QString &title, QWidget *body, con
     dialog->setWindowTitle(title);
     dialog->setMinimumWidth(480);
     auto *layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(16, 13, 16, 14);
+    layout->setSpacing(10);
     auto *heading = new QLabel(title, dialog);
-    heading->setFont(appFont(13.5, QFont::Medium));
+    heading->setFont(displayFont(17));
     layout->addWidget(heading);
     layout->addWidget(body);
     auto *error = new QLabel(dialog);

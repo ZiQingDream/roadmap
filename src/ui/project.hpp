@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QJsonObject;
 
@@ -52,6 +53,7 @@ public:
         QStringList blockers;
         QStringList riskSources;
         QStringList children;
+        QStringList members;
         int done = 0;
         int total = 0;
         bool canConfirm = false;
@@ -116,6 +118,7 @@ public:
     bool visibleOnCanvas(const QString &scope, const QString &id) const;
     QPointF position(const QString &scope, const QString &id) const;
     QPointF defaultPosition(const QString &scope, const QString &id) const;
+    std::optional<QPointF> samplePosition(const QString &scope, const QString &id) const;
     void setPosition(const QString &scope, const QString &id, const QPointF &pos);
     QStringList explicitNeighbors(const QString &id) const;
     QStringList predecessors(const QString &id) const;

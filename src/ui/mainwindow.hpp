@@ -18,6 +18,8 @@ class QStackedWidget;
 class QButtonGroup;
 class QDockWidget;
 class QPushButton;
+class QProgressBar;
+class QStatusBar;
 class QVBoxLayout;
 
 class ThemeHook : public QWidget {
@@ -39,14 +41,19 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     void buildToolbar();
     void buildDocks();
     void rebuildPlanButtons();
+    void showMetrics();
+    void revealMetrics();
     void applyTheme(const Theme &theme);
     void refreshChrome();
     void refreshStatus();
+    void refreshDetailActions();
+    void fitDockWidths();
     void locate(const QString &id, bool switchPlan);
     void openSearch();
     void returnToCanvas();
@@ -57,6 +64,7 @@ private:
 
     struct CanvasLocation {
         QString scope;
+        int page;
         QString id;
         QTransform transform;
         QPointF center;
@@ -80,8 +88,20 @@ private:
     QDockWidget *detailDock_ = nullptr;
     QDockWidget *metricsDock_ = nullptr;
     QLabel *projectTitle_ = nullptr;
-    QLabel *scopeLabel_ = nullptr;
     QLabel *pageTitle_ = nullptr;
+    QLabel *pageLabel_ = nullptr;
+    QLabel *progressTitle_ = nullptr;
+    QLabel *progressValue_ = nullptr;
+    QLabel *observationDate_ = nullptr;
+    QProgressBar *progressBar_ = nullptr;
+    QStatusBar *status_ = nullptr;
+    QAction *lightAction_ = nullptr;
+    QAction *darkAction_ = nullptr;
+    QAction *resetAction_ = nullptr;
+    QPushButton *createButton_ = nullptr;
+    QPushButton *themeButton_ = nullptr;
+    QPushButton *followDockButton_ = nullptr;
+    QWidget *graphActions_ = nullptr;
     QPushButton *zoomButton_ = nullptr;
     QPushButton *backButton_ = nullptr;
     ThemeHook *brand_ = nullptr;
@@ -91,5 +111,6 @@ private:
     QVBoxLayout *planLayout_ = nullptr;
     QByteArray defaultDocks_;
     bool laidOut_ = false;
+    bool compact_ = false;
     int page_ = 0;
 };
