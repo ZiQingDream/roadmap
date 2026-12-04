@@ -8,9 +8,12 @@ set(CMAKE_AUTOMOC ON)
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Test)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Test)
 
-set(UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ui")
-add_executable(project-logging-test project_logging.cpp "${UI_DIR}/project.cpp" "${UI_DIR}/theme.cpp")
-target_include_directories(project-logging-test PRIVATE "${UI_DIR}")
+set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+set(UI_DIR "${SOURCE_DIR}/ui")
+add_executable(project-logging-test project_logging.cpp "${UI_DIR}/project.cpp" "${UI_DIR}/theme.cpp"
+               "${UI_DIR}/canvasfile.cpp" "${SOURCE_DIR}/logging.cpp")
+target_include_directories(project-logging-test PRIVATE "${UI_DIR}" "${SOURCE_DIR}" "${SOURCE_DIR}/deps/qtnodes/include")
+target_compile_definitions(project-logging-test PRIVATE NODE_EDITOR_STATIC)
 target_link_libraries(project-logging-test PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Test)
 
 enable_testing()

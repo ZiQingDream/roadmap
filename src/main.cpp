@@ -22,8 +22,6 @@ int main(int argc, char *argv[]) {
         qCCritical(appLog).noquote().nospace() << "operation=config.load result=failed" << location << ' ' << error.detail;
         return 1;
     }
-    logging.configure(config->logging);
-    qCDebug(appLog, "operation=config.load result=success source=%s", config->source);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
@@ -33,7 +31,6 @@ int main(int argc, char *argv[]) {
     app.setFont(font);
     app.setApplicationName(QStringLiteral("项目路线图工作台"));
     app.setStyle(QStringLiteral("Fusion"));
-    qCInfo(appLog, "operation=app.start result=success");
 
     QString grabPath;
     QString scope;
@@ -46,6 +43,9 @@ int main(int argc, char *argv[]) {
         else if (arg == QLatin1String("--page") && index + 1 < argc) page = QString::fromLocal8Bit(argv[++index]).toInt();
         else if (arg == QLatin1String("--check")) check = true;
     }
+    logging.configure(config->logging, {config->path, check ? QString() : grabPath});
+    qCDebug(appLog, "operation=config.load result=success source=%s", config->source);
+    qCInfo(appLog, "operation=app.start result=success");
     if (check) {
         Project project;
         const auto release = project.metrics(QStringLiteral("release"));
@@ -77,7 +77,8 @@ int main(int argc, char *argv[]) {
             std::fprintf(stdout, "grab %s %s\n", saved ? "ok" : "fail", grabPath.toUtf8().constData());
             if (saved) qCInfo(appLog, "operation=app.grab result=success");
             else if (screenshot.isNull()) qCCritical(appLog, "operation=app.grab result=failed stage=render reason=null_image");
-            else qCCritical(appLog, "operation=app.grab result=failed stage=write reason=image_writer_error_%d", int(writer.error()));
+            else qCCritical(appLog, "operation=app.grab result=failed stage=%s reason=image_writer_error_%d",
+                            writer.error() == QImageWriter::DeviceError ? "write" : "encode", int(writer.error()));
             QApplication::quit();
         });
     }

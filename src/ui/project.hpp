@@ -124,7 +124,13 @@ public:
     QStringList predecessors(const QString &id) const;
     QStringList successors(const QString &id) const;
     bool edgeConflict(const QString &from, const QString &to) const;
-    QString dependencyError(const QString &from, const QString &to, const char **reason = nullptr) const;
+    struct DependencyRejection {
+        const char *reason = nullptr;
+        QString message;
+        explicit operator bool() const { return reason != nullptr; }
+    };
+    DependencyRejection checkDependency(const QString &from, const QString &to) const;
+    QString dependencyError(const QString &from, const QString &to) const { return checkDependency(from, to).message; }
     QVector<QString> search(const QString &query) const;
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
@@ -177,6 +183,7 @@ private:
     QString layoutKey(const QString &scope, const QString &id) const;
     using CommandReplay = std::function<const char *(bool, QString *)>;
     void recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay);
+    bool replayCommand(bool undoing, QString *error);
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
     QPointF freePosition(const QString &scope, const QString &plan, const QPointF &start) const;
 

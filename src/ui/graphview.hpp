@@ -1,5 +1,6 @@
 #pragma once
 
+#include "project.hpp"
 #include "theme.hpp"
 
 #include <QtNodes/Definitions>
@@ -12,7 +13,6 @@
 #include <memory>
 
 class GraphModel;
-class Project;
 class QGraphicsPathItem;
 class QImage;
 class QRubberBand;
@@ -119,8 +119,7 @@ private:
     std::unique_ptr<GraphModel> model_;
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
     QString connectionCandidate_;
-    QString connectionIssue_;
-    const char *connectionIssueReason_ = nullptr;
+    Project::DependencyRejection connectionIssue_;
     QString pendingDependency_;
     QGraphicsPathItem *connectionPreview_ = nullptr;
     QRubberBand *rubberBand_ = nullptr;

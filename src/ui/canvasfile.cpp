@@ -1,4 +1,5 @@
 #include "canvasfile.hpp"
+#include "../logging.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -251,6 +252,7 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
 }
 
 CanvasFile CanvasFile::open(const QString &path, QString *error) {
+    LoggingSession::protectFile(path);
     const auto invalid = [error](const char *phase, const char *reason, const QString &message) -> CanvasFile {
         qCCritical(canvasLog, "operation=canvas.open result=failed phase=%s reason=%s", phase, reason);
         fail(error, message);
@@ -311,6 +313,7 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
 
 bool CanvasFile::save(const QString &path, const Project &project,
                       const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode) {
+    LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it)

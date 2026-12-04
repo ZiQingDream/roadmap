@@ -17,6 +17,11 @@ QString workbenchPath(QStandardPaths::StandardLocation location, const QString &
     return QDir(QStandardPaths::writableLocation(location)).filePath(QStringLiteral("roadmap-workbench/") + name);
 }
 
+bool legacyOptionTakesValue(const QString &argument) {
+    return argument == QLatin1String("--grab") || argument == QLatin1String("--scope") ||
+           argument == QLatin1String("--page");
+}
+
 QString readConfigOption(int &argc, char *argv[], QString &error) {
     QString path;
     int writeIndex = 1;
@@ -24,17 +29,21 @@ QString readConfigOption(int &argc, char *argv[], QString &error) {
         const auto argument = QString::fromLocal8Bit(argv[index]);
         if (argument != QLatin1String("--config")) {
             argv[writeIndex++] = argv[index];
+            if (legacyOptionTakesValue(argument) && index + 1 < argc) argv[writeIndex++] = argv[++index];
             continue;
         }
         if (!path.isEmpty()) {
             error = QStringLiteral("option=--config reason=duplicate_option");
             return {};
         }
-        if (index + 1 == argc || !argv[index + 1][0] || QByteArray(argv[index + 1]).startsWith("--")) {
+        const auto value = index + 1 < argc ? QString::fromLocal8Bit(argv[index + 1]) : QString();
+        if (value.isEmpty() || legacyOptionTakesValue(value) || value == QLatin1String("--config") ||
+            value == QLatin1String("--check")) {
             error = QStringLiteral("option=--config reason=missing_path");
             return {};
         }
-        path = QString::fromLocal8Bit(argv[++index]);
+        path = value;
+        ++index;
     }
     argc = writeIndex;
     argv[argc] = nullptr;
@@ -199,6 +208,7 @@ std::optional<AppConfig> loadConfig(int &argc, char *argv[], ConfigError &error)
         error = {path, detail};
         return std::nullopt;
     }
+    result.path = path;
     result.source = explicitPath ? "explicit" : "discovered";
     return result;
 }

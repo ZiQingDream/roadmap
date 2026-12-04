@@ -1,8 +1,9 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
-enum class LogLevel { Debug, Info, Warning, Error, Fatal };
+enum class LogLevel { Debug, Info, Warning, Error };
 
 struct LogSettings {
     static constexpr qint64 bytesPerMiB = 1024 * 1024;
@@ -22,5 +23,6 @@ public:
     LoggingSession(const LoggingSession &) = delete;
     LoggingSession &operator=(const LoggingSession &) = delete;
 
-    void configure(LogSettings settings);
+    void configure(LogSettings settings, const QStringList &protectedFiles = {});
+    static void protectFile(const QString &path);
 };

@@ -765,12 +765,11 @@ void GraphView::updateConnectionDrag(const QPoint &pos) {
     const QString candidate = target ? model_->card(target->nodeId()).id : QString();
     if (candidate != connectionCandidate_) {
         connectionCandidate_ = candidate;
-        connectionIssueReason_ = nullptr;
-        connectionIssue_ = target ? project_->dependencyError(pressedNode_, candidate, &connectionIssueReason_) : QString();
+        connectionIssue_ = target ? project_->checkDependency(pressedNode_, candidate) : Project::DependencyRejection{};
         if (target) {
             const QString direction = QStringLiteral("%1 → %2").arg(model_->card(source->nodeId()).title,
                                                                    model_->card(target->nodeId()).title);
-            emit interactionMessage(connectionIssue_.isEmpty() ? direction : connectionIssue_);
+            emit interactionMessage(connectionIssue_ ? connectionIssue_.message : direction);
         } else {
             emit interactionMessage(QStringLiteral("拖到后续节点的左侧连接点"));
         }
@@ -780,12 +779,12 @@ void GraphView::updateConnectionDrag(const QPoint &pos) {
     const qreal offset = qBound<qreal>(28, std::abs(end.x() - start.x()) / 2, 140);
     QPainterPath path(start);
     path.cubicTo(start + QPointF(offset, 0), end - QPointF(offset, 0), end);
-    const bool valid = target && connectionIssue_.isEmpty();
+    const bool valid = target && !connectionIssue_;
     if (target) {
         const qreal radius = 8 / transform().m11();
         path.addEllipse(end, radius, radius);
     }
-    QPen pen(connectionIssue_.isEmpty() ? theme_.interactive : theme_.danger, 2, valid ? Qt::SolidLine : Qt::DashLine);
+    QPen pen(connectionIssue_ ? theme_.danger : theme_.interactive, 2, valid ? Qt::SolidLine : Qt::DashLine);
     pen.setCosmetic(true);
     connectionPreview_->setPen(pen);
     connectionPreview_->setPath(path);
@@ -800,8 +799,7 @@ void GraphView::cancelGesture() {
     delete connectionPreview_;
     connectionPreview_ = nullptr;
     connectionCandidate_.clear();
-    connectionIssue_.clear();
-    connectionIssueReason_ = nullptr;
+    connectionIssue_ = {};
     pressedNode_.clear();
     dragPositions_.clear();
     dragStarted_ = false;
@@ -1138,8 +1136,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
             updateConnectionDrag(pos);
             const QString from = pressedNode_;
             const QString to = connectionCandidate_;
-            const QString issue = connectionIssue_;
-            const char *reason = connectionIssueReason_;
+            auto issue = connectionIssue_;
             const bool dragged = dragStarted_;
             cancelGesture();
             if (!dragged) {
@@ -1148,15 +1145,16 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
                     : QStringLiteral("请选择后续节点左侧的接收点，Esc 取消"));
             } else {
                 pendingDependency_.clear();
-                if (!issue.isEmpty()) {
+                if (to.isEmpty()) {
+                    issue = {"missing_target", QStringLiteral("未连接：请将连线放到后续节点的左侧连接点")};
+                }
+                if (issue) {
                     qCWarning(graphLog).noquote()
                         << QStringLiteral("operation=dependency.add result=rejected from_id=%1 to_id=%2 reason=%3")
-                               .arg(from, to, QLatin1String(reason));
-                    emit interactionMessage(issue);
-                } else if (!to.isEmpty()) {
-                    emit dependencyAddRequested(from, to);
+                               .arg(from, to, QLatin1String(issue.reason));
+                    emit interactionMessage(issue.message);
                 } else {
-                    emit interactionMessage(QStringLiteral("未连接：请将连线放到后续节点的左侧连接点"));
+                    emit dependencyAddRequested(from, to);
                 }
             }
             viewport()->update();

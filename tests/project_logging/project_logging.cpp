@@ -1,6 +1,12 @@
+#include "canvasfile.hpp"
+#include "logging.hpp"
 #include "project.hpp"
 
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLoggingCategory>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <algorithm>
@@ -86,6 +92,27 @@ private slots:
         QVERIFY(entries.isEmpty());
     }
 
+    void duplicateStatusRequestsKeepExistingResultsAndHistoryWithoutLogs() {
+        Project project;
+        const QString launch = QStringLiteral("T-LAUNCH");
+        const QString milestone = QStringLiteral("M-RELEASE");
+        const QString done = QStringLiteral("done");
+        QCOMPARE(project.setStatus(launch, done, true, nullptr, nullptr), Project::StatusResult::Ok);
+        const auto riskHistory = project.node(launch)->history.size();
+        entries.clear();
+        QCOMPARE(project.setStatus(launch, done, false, nullptr, nullptr), Project::StatusResult::Blocked);
+        QCOMPARE(project.node(launch)->history.size(), riskHistory);
+        QVERIFY(entries.isEmpty());
+
+        QCOMPARE(project.setStatus(QStringLiteral("T-SEC"), done, false, nullptr, nullptr), Project::StatusResult::Ok);
+        QVERIFY(project.confirmMilestone(milestone, nullptr));
+        const auto milestoneHistory = project.node(milestone)->history.size();
+        entries.clear();
+        QVERIFY(project.confirmMilestone(milestone, nullptr));
+        QCOMPARE(project.node(milestone)->history.size(), milestoneHistory + 1);
+        QVERIFY(entries.isEmpty());
+    }
+
     void dependencyRejectionAndCommandReplay() {
         Project project;
         const QString from = QStringLiteral("T-ROLL");
@@ -158,6 +185,34 @@ private slots:
         QVERIFY(!project.node(milestone));
         QVERIFY(hasEntry(QtInfoMsg, "operation=project.reset", "result=success"));
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-milestone")));
+    }
+
+    void canvasSaveAndOpenProtectTheDestinationFromTheLog() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto active = directory.filePath(QStringLiteral("canvas.json"));
+        const auto alias = directory.filePath(QStringLiteral("./canvas.json"));
+        Project project;
+        LogSettings settings;
+        settings.filePath = active;
+        LoggingSession logging;
+        logging.configure(settings);
+
+        QString error;
+        QVERIFY2(CanvasFile::save(alias, project, {}, &error), qPrintable(error));
+        QFile file(active);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto original = file.readAll();
+        file.close();
+        const auto document = QJsonDocument::fromJson(original);
+        QCOMPARE(document.object().value(QStringLiteral("version")).toInt(), 1);
+
+        logging.configure(settings);
+        auto reopened = CanvasFile::open(alias, &error);
+        QVERIFY2(reopened.project, qPrintable(error));
+        QCOMPARE(reopened.project->toJson(), project.toJson());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
     }
 
 private:

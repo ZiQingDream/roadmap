@@ -301,38 +301,29 @@ QString Project::redoText() const {
 }
 
 bool Project::undo(QString *error) {
-    if (commandIndex_ == 0) return false;
-    auto &command = commands_[commandIndex_ - 1];
-    const auto operation = QLatin1String(command.operation);
-    const QString context = command.context;
-    if (const char *reason = command.replay(true, error)) {
-        qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=project.undo result=rejected command=%1 %2 reason=%3")
-                   .arg(operation, context, QLatin1String(reason));
-        return false;
-    }
-    --commandIndex_;
-    qCInfo(projectLog).noquote()
-        << QStringLiteral("operation=project.undo result=success command=%1 %2").arg(operation, context);
-    emit changed();
-    emit undoStateChanged();
-    return true;
+    return replayCommand(true, error);
 }
 
 bool Project::redo(QString *error) {
-    if (commandIndex_ >= commands_.size()) return false;
-    auto &command = commands_[commandIndex_];
+    return replayCommand(false, error);
+}
+
+bool Project::replayCommand(bool undoing, QString *error) {
+    const int index = undoing ? commandIndex_ - 1 : commandIndex_;
+    if (index < 0 || index >= commands_.size()) return false;
+    auto &command = commands_[index];
+    const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command.operation);
     const QString context = command.context;
-    if (const char *reason = command.replay(false, error)) {
+    if (const char *reason = command.replay(undoing, error)) {
         qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=project.redo result=rejected command=%1 %2 reason=%3")
-                   .arg(operation, context, QLatin1String(reason));
+            << QStringLiteral("operation=%1 result=rejected command=%2 %3 reason=%4")
+                   .arg(action, operation, context, QLatin1String(reason));
         return false;
     }
-    ++commandIndex_;
+    commandIndex_ += undoing ? -1 : 1;
     qCInfo(projectLog).noquote()
-        << QStringLiteral("operation=project.redo result=success command=%1 %2").arg(operation, context);
+        << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
     emit undoStateChanged();
     return true;
@@ -775,20 +766,15 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     return id;
 }
 
-QString Project::dependencyError(const QString &from, const QString &to, const char **reason) const {
-    const auto reject = [reason](const char *code, const QString &message) {
-        if (reason) *reason = code;
-        return message;
-    };
-    if (reason) *reason = nullptr;
+Project::DependencyRejection Project::checkDependency(const QString &from, const QString &to) const {
     if (from.isEmpty() || to.isEmpty())
-        return reject("missing_endpoint", QStringLiteral("请选择前置节点和后续节点。"));
+        return {"missing_endpoint", QStringLiteral("请选择前置节点和后续节点。")};
     const Node *source = node(from);
     const Node *target = node(to);
     if (!source || !target || source->archived || target->archived)
-        return reject("invalid_endpoint", QStringLiteral("请选择有效的前置节点和后续节点。"));
-    if (from == to) return reject("self_dependency", QStringLiteral("节点不能依赖自己。"));
-    if (edges_.contains(qMakePair(from, to))) return reject("duplicate", QStringLiteral("这条依赖已经存在。"));
+        return {"invalid_endpoint", QStringLiteral("请选择有效的前置节点和后续节点。")};
+    if (from == to) return {"self_dependency", QStringLiteral("节点不能依赖自己。")};
+    if (edges_.contains(qMakePair(from, to))) return {"duplicate", QStringLiteral("这条依赖已经存在。")};
 
     auto edges = constraintEdges({}, {});
     edges.push_back({from, to});
@@ -797,7 +783,7 @@ QString Project::dependencyError(const QString &from, const QString &to, const c
 
     QStringList names;
     for (const QString &step : cycle) names << (node(step) ? node(step)->title : step);
-    return reject("cycle", QStringLiteral("这条依赖会形成循环：%1。").arg(names.join(QStringLiteral(" → "))));
+    return {"cycle", QStringLiteral("这条依赖会形成循环：%1。").arg(names.join(QStringLiteral(" → ")))};
 }
 
 bool Project::addEdge(const QString &from, const QString &to, QString *error) {
@@ -814,17 +800,15 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
                  (bool add, const QString &prefix, QString *failure) mutable -> const char * {
         const auto &from = edge.first;
         const auto &to = edge.second;
-        const char *reason = nullptr;
-        QString issue;
+        DependencyRejection rejection;
         if (add) {
-            issue = dependencyError(from, to, &reason);
+            rejection = checkDependency(from, to);
         } else if (!edges_.contains(edge)) {
-            reason = "dependency_not_found";
-            issue = QStringLiteral("这条依赖已不存在。");
+            rejection = {"dependency_not_found", QStringLiteral("这条依赖已不存在。")};
         }
-        if (reason) {
-            if (failure) *failure = issue;
-            return reason;
+        if (rejection) {
+            if (failure) *failure = rejection.message;
+            return rejection.reason;
         }
 
         if (add) edges_.append(edge);
@@ -869,9 +853,11 @@ Project::StatusResult Project::setStatus(const QString &id, const QString &statu
     }
     if (status == QLatin1String("done") && !info.blockers.isEmpty() && !force) {
         if (blockers) *blockers = info.blockers;
-        qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=blocked blocker_count=%2")
-                   .arg(id, QString::number(info.blockers.size()));
+        if (item->status != status) {
+            qCWarning(projectLog).noquote()
+                << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=blocked blocker_count=%2")
+                       .arg(id, QString::number(info.blockers.size()));
+        }
         return StatusResult::Blocked;
     }
     const QString previous = item->status;
@@ -929,11 +915,14 @@ bool Project::confirmMilestone(const QString &id, QString *error) {
                         QString::number(info.blockers.size()));
         return false;
     }
+    const bool statusChanged = item->status != QLatin1String("confirmed");
     item->status = QStringLiteral("confirmed");
     remember(id, QStringLiteral("确认里程碑"));
     normalize();
-    qCInfo(projectLog).noquote()
-        << QStringLiteral("operation=milestone.confirm result=success node_id=%1").arg(id);
+    if (statusChanged) {
+        qCInfo(projectLog).noquote()
+            << QStringLiteral("operation=milestone.confirm result=success node_id=%1").arg(id);
+    }
     emit changed();
     return true;
 }
