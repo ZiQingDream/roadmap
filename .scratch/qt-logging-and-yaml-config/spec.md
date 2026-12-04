@@ -1,6 +1,6 @@
 # Qt 运行日志与 YAML 配置
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

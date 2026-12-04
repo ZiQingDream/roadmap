@@ -1,6 +1,10 @@
 # 项目写操作的运行日志
 
 Type: task
-Status: claimed
+Status: resolved
 
 实现[规格](../spec.md)中的项目写操作、业务规则拒绝和拖拽连线拒绝日志。使用 `roadmap.*` Qt 类别，记录稳定 ID 和简短原因，保留现有界面反馈。通过 `Project` 公共操作验证日志和状态，覆盖状态变更、跟进、撤销重做、脱敏以及无操作场景。
+
+## Comments
+
+在 `codex/qt-logging-and-yaml-config` 合并实现 `01e41ef` 和审查修复 `1ae972d`。Qt 5.15.3 与 Qt 6.2.4 均通过项目日志测试及离屏交互验收，覆盖跨计划依赖、松开连线时的拒绝、里程碑回退、跟进与投入、撤销与重做，以及日志脱敏。
