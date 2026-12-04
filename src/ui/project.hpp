@@ -124,7 +124,7 @@ public:
     QStringList predecessors(const QString &id) const;
     QStringList successors(const QString &id) const;
     bool edgeConflict(const QString &from, const QString &to) const;
-    QString dependencyError(const QString &from, const QString &to) const;
+    QString dependencyError(const QString &from, const QString &to, const char **reason = nullptr) const;
     QVector<QString> search(const QString &query) const;
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
@@ -166,16 +166,17 @@ private:
     explicit Project(Empty);
     void loadSample();
     void rebuild();
-    void normalize();
     using NodeState = QPair<QString, bool>;
     using StateChanges = QHash<QString, QPair<NodeState, NodeState>>;
+    void normalize(const QHash<QString, NodeState> *beforeCommand = nullptr);
     void normalizeCommand(StateChanges &changes, const QString &historyPrefix = {});
     void remember(const QString &id, const QString &message);
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     QVector<QPair<QString, QString>> constraintEdges(const QString &overrideId, const QString &overrideMilestone) const;
     bool inScope(const Node &node, const QString &scope) const;
     QString layoutKey(const QString &scope, const QString &id) const;
-    void recordCommand(const QString &label, std::function<bool(bool, QString *)> replay);
+    using CommandReplay = std::function<const char *(bool, QString *)>;
+    void recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay);
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
     QPointF freePosition(const QString &scope, const QString &plan, const QPointF &start) const;
 
@@ -193,7 +194,9 @@ private:
     QHash<QString, QPointF> positions_;
     struct Command {
         QString label;
-        std::function<bool(bool, QString *)> replay;
+        const char *operation;
+        QString context;
+        CommandReplay replay;
     };
     QVector<Command> commands_;
     int commandIndex_ = 0;
