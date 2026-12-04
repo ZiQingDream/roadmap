@@ -120,6 +120,7 @@ private:
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
     QString connectionCandidate_;
     QString connectionIssue_;
+    const char *connectionIssueReason_ = nullptr;
     QString pendingDependency_;
     QGraphicsPathItem *connectionPreview_ = nullptr;
     QRubberBand *rubberBand_ = nullptr;
