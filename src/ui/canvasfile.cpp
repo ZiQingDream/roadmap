@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QSaveFile>
 
 #include <cmath>
@@ -11,6 +12,8 @@
 #include <utility>
 
 namespace {
+
+Q_LOGGING_CATEGORY(canvasLog, "roadmap.canvas")
 
 constexpr auto format = "roadmap-canvas";
 constexpr int version = 1;
@@ -36,6 +39,12 @@ constexpr struct {
 bool fail(QString *error, const QString &message) {
     if (error) *error = message;
     return false;
+}
+
+bool fileFailure(const char *operation, const char *phase, const QFileDevice &file, QString *error) {
+    qCCritical(canvasLog, "operation=%s result=failed phase=%s reason=device_error qt_file_error=%d",
+               operation, phase, file.error());
+    return fail(error, file.errorString());
 }
 
 QJsonValue writeDate(const QDate &date) {
@@ -242,37 +251,45 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
 }
 
 CanvasFile CanvasFile::open(const QString &path, QString *error) {
-    const auto invalid = [error](const QString &message) -> CanvasFile {
+    const auto invalid = [error](const char *phase, const char *reason, const QString &message) -> CanvasFile {
+        qCCritical(canvasLog, "operation=canvas.open result=failed phase=%s reason=%s", phase, reason);
         fail(error, message);
         return {};
     };
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return invalid(file.errorString());
+    const auto ioFailure = [&](const char *phase) -> CanvasFile {
+        fileFailure("canvas.open", phase, file, error);
+        return {};
+    };
+    if (!file.open(QIODevice::ReadOnly)) return ioFailure("open");
     const auto data = file.readAll();
-    if (file.error() != QFileDevice::NoError) return invalid(file.errorString());
+    if (file.error() != QFileDevice::NoError) return ioFailure("read");
 
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError)
-        return invalid(QStringLiteral("JSON 在字节 %1 处无法解析。%2").arg(parseError.offset).arg(parseError.errorString()));
+        return invalid("parse", "invalid_json",
+                       QStringLiteral("JSON 在字节 %1 处无法解析。%2").arg(parseError.offset).arg(parseError.errorString()));
     const auto root = document.object();
     if (root.value("format").toString() != QLatin1String(format))
-        return invalid(QStringLiteral("无法识别画布文件格式。"));
+        return invalid("validate", "unsupported_format", QStringLiteral("无法识别画布文件格式。"));
     if (root.value("version").toDouble() != version)
-        return invalid(QStringLiteral("此画布文件的格式版本不受支持。"));
+        return invalid("validate", "unsupported_version", QStringLiteral("此画布文件的格式版本不受支持。"));
 
     CanvasFile result;
-    result.project = Project::fromJson(root.value("project").toObject(), error);
-    if (!result.project) return {};
+    QString projectError;
+    result.project = Project::fromJson(root.value("project").toObject(), &projectError);
+    if (!result.project) return invalid("validate", "invalid_project_data", projectError);
     const auto view = root.value("view").toObject();
     const QString activeScope = view.value("activeScope").toString();
     const auto selectedId = view.value("selectedId");
     const auto cameras = view.value("cameras");
     if (!result.project->hasScope(activeScope) || !selectedId.isString() || !cameras.isObject())
-        return invalid(QStringLiteral("当前画布或视角数据无效。"));
+        return invalid("validate", "invalid_view", QStringLiteral("当前画布或视角数据无效。"));
     if (!selectedId.toString().isEmpty()) {
         const auto *node = result.project->node(selectedId.toString());
-        if (!node || node->archived) return invalid(QStringLiteral("当前选中的节点无效。"));
+        if (!node || node->archived)
+            return invalid("validate", "invalid_selection", QStringLiteral("当前选中的节点无效。"));
     }
     result.project->setScope(activeScope);
     result.project->setSelectedId(selectedId.toString());
@@ -284,14 +301,17 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
         constexpr qreal minimumScale = 1.0 / std::numeric_limits<int>::max();
         if (!result.project->hasScope(it.key()) || !(state.scale >= minimumScale && state.scale <= 2.4)
             || !readPoint(camera.value("center"), state.center))
-            return invalid(QStringLiteral("画布 %1 的缩放或平移数据无效。").arg(it.key()));
+            return invalid("validate", "invalid_camera",
+                           QStringLiteral("画布 %1 的缩放或平移数据无效。").arg(it.key()));
         result.cameras.insert(it.key(), state);
     }
+    qCInfo(canvasLog, "operation=canvas.open result=success");
     return result;
 }
 
 bool CanvasFile::save(const QString &path, const Project &project,
-                      const QHash<QString, GraphView::Camera> &cameras, QString *error) {
+                      const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode) {
+    const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it)
         byScope.insert(it.key(), QJsonObject{{"scale", it->scale}, {"center", writePoint(it->center)}});
@@ -300,7 +320,9 @@ bool CanvasFile::save(const QString &path, const Project &project,
                            {"project", project.toJson()}, {"view", view}};
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit())
-        return fail(error, file.errorString());
+    if (!file.open(QIODevice::WriteOnly)) return fileFailure(operation, "open", file, error);
+    if (file.write(json) != json.size()) return fileFailure(operation, "write", file, error);
+    if (!file.commit()) return fileFailure(operation, "commit", file, error);
+    qCInfo(canvasLog, "operation=%s result=success", operation);
     return true;
 }

@@ -19,6 +19,7 @@
 #include <QHBoxLayout>
 #include <QImageWriter>
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -35,7 +36,11 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <optional>
+
 namespace {
+
+Q_LOGGING_CATEGORY(canvasExportLog, "roadmap.canvas.export")
 
 class BrandMark : public ThemeHook {
 public:
@@ -977,7 +982,8 @@ bool MainWindow::saveCanvas(bool choosePath) {
     }
     if (path.isEmpty()) return false;
     QString error;
-    if (!CanvasFile::save(path, project_, graph_->cameras(), &error)) {
+    const auto mode = choosePath ? CanvasFile::SaveMode::SaveAs : CanvasFile::SaveMode::Save;
+    if (!CanvasFile::save(path, project_, graph_->cameras(), &error, mode)) {
         QMessageBox::warning(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
         return false;
     }
@@ -994,23 +1000,37 @@ void MainWindow::exportCanvas() {
                                        QStringLiteral("PNG 图片 (*.png)"), QStringLiteral("png"));
     if (path.isEmpty()) return;
     const QImage image = graph_->renderCanvas();
-    QString error;
+    std::optional<QString> error;
     if (image.isNull()) {
+        qCCritical(canvasExportLog, "operation=canvas.export_png result=failed phase=render reason=image_allocation_failed");
         error = QStringLiteral("无法分配画布图片所需的内存。");
     } else {
         QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly)) {
+        const auto ioFailure = [&](const char *phase) {
+            qCCritical(canvasExportLog, "operation=canvas.export_png result=failed phase=%s reason=device_error qt_file_error=%d",
+                       phase, file.error());
             error = file.errorString();
+        };
+        if (!file.open(QIODevice::WriteOnly)) {
+            ioFailure("open");
         } else {
             QImageWriter writer(&file, "png");
-            if (!writer.write(image)) error = writer.errorString();
-            else if (!file.commit()) error = file.errorString();
+            if (!writer.write(image)) {
+                const bool deviceError = writer.error() == QImageWriter::DeviceError || file.error() != QFileDevice::NoError;
+                qCCritical(canvasExportLog,
+                           "operation=canvas.export_png result=failed phase=%s reason=image_writer_error qt_image_error=%d qt_file_error=%d",
+                           deviceError ? "write" : "encode", writer.error(), file.error());
+                error = writer.errorString();
+            } else if (!file.commit()) {
+                ioFailure("commit");
+            }
         }
     }
-    if (!error.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("无法导出图片"), QStringLiteral("%1\n%2").arg(path, error));
+    if (error) {
+        QMessageBox::warning(this, QStringLiteral("无法导出图片"), QStringLiteral("%1\n%2").arg(path, *error));
         return;
     }
+    qCInfo(canvasExportLog, "operation=canvas.export_png result=success");
     status_->showMessage(QStringLiteral("已导出图片 %1").arg(QFileInfo(path).fileName()), 5000);
 }
 
