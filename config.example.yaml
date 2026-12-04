@@ -1,0 +1,7 @@
+logging:
+  level: info
+  # 相对路径以本配置文件所在目录为基准。删除此字段可使用平台默认目录。
+  # 使用 null 时只向标准错误流输出。
+  file: logs/roadmap-workbench.log
+  max_size_mib: 5
+  backups: 3

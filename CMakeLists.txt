@@ -16,6 +16,13 @@ else()
     set(QT_PACKAGE Qt5)
 endif()
 
+find_package(yaml-cpp CONFIG REQUIRED)
+if (TARGET yaml-cpp::yaml-cpp)
+    set(YAML_CPP_TARGET yaml-cpp::yaml-cpp)
+else()
+    set(YAML_CPP_TARGET yaml-cpp)
+endif()
+
 function(add_roadmap_qtnodes)
     if (QT_PACKAGE STREQUAL "Qt6")
         set(USE_QT6 ON)
@@ -36,6 +43,10 @@ set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 
 add_executable(roadmap-workbench
     src/main.cpp
+    src/appconfig.hpp
+    src/appconfig.cpp
+    src/logging.hpp
+    src/logging.cpp
     ${UI_DIR}/assets/paper.qrc
     ${UI_DIR}/theme.hpp
     ${UI_DIR}/theme.cpp
@@ -55,5 +66,5 @@ add_executable(roadmap-workbench
     ${UI_DIR}/mainwindow.cpp
 )
 
-target_link_libraries(roadmap-workbench PRIVATE ${QT_PACKAGE}::Widgets QtNodes::QtNodes)
+target_link_libraries(roadmap-workbench PRIVATE ${QT_PACKAGE}::Widgets QtNodes::QtNodes ${YAML_CPP_TARGET})
 target_include_directories(roadmap-workbench PRIVATE ${UI_DIR})

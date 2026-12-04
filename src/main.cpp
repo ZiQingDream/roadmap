@@ -1,11 +1,29 @@
+#include "appconfig.hpp"
+#include "logging.hpp"
 #include "mainwindow.hpp"
 #include "project.hpp"
 
 #include <QApplication>
+#include <QDebug>
+#include <QImageWriter>
+#include <QLoggingCategory>
+#include <QPixmap>
 #include <QTimer>
 #include <cstdio>
 
+Q_LOGGING_CATEGORY(appLog, "roadmap.app")
+
 int main(int argc, char *argv[]) {
+    LoggingSession logging;
+    ConfigError error;
+    const auto config = loadConfig(argc, argv, error);
+    if (!config) {
+        const auto location = error.path.isEmpty() ? QString() : QStringLiteral(" path=%1").arg(error.path);
+        qCCritical(appLog).noquote().nospace() << "operation=config.load result=failed" << location << ' ' << error.detail;
+        return 1;
+    }
+    logging.configure(config->logging);
+    qCDebug(appLog, "operation=config.load result=success source=%s", config->source);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
@@ -15,6 +33,7 @@ int main(int argc, char *argv[]) {
     app.setFont(font);
     app.setApplicationName(QStringLiteral("项目路线图工作台"));
     app.setStyle(QStringLiteral("Fusion"));
+    qCInfo(appLog, "operation=app.start result=success");
 
     QString grabPath;
     QString scope;
@@ -41,6 +60,8 @@ int main(int argc, char *argv[]) {
                      follows.isEmpty() ? "" : follows.first().reasons.join(QStringLiteral(",")).toUtf8().constData());
         const auto canvas = project.canvasIds(QStringLiteral("release"));
         std::fprintf(stdout, "release-canvas %d\n", int(canvas.size()));
+        qCInfo(appLog, "operation=app.check result=success");
+        qCInfo(appLog, "operation=app.exit result=success code=0");
         return 0;
     }
 
@@ -50,10 +71,18 @@ int main(int argc, char *argv[]) {
     window.show();
     if (!grabPath.isEmpty()) {
         QTimer::singleShot(700, &window, [&window, grabPath] {
-            const bool saved = window.grab().save(grabPath);
+            const auto screenshot = window.grab();
+            QImageWriter writer(grabPath);
+            const bool saved = !screenshot.isNull() && writer.write(screenshot.toImage());
             std::fprintf(stdout, "grab %s %s\n", saved ? "ok" : "fail", grabPath.toUtf8().constData());
+            if (saved) qCInfo(appLog, "operation=app.grab result=success");
+            else if (screenshot.isNull()) qCCritical(appLog, "operation=app.grab result=failed stage=render reason=null_image");
+            else qCCritical(appLog, "operation=app.grab result=failed stage=write reason=image_writer_error_%d", int(writer.error()));
             QApplication::quit();
         });
     }
-    return app.exec();
+    const int code = app.exec();
+    if (code == 0) qCInfo(appLog, "operation=app.exit result=success code=0");
+    else qCCritical(appLog, "operation=app.exit result=failed code=%d", code);
+    return code;
 }
