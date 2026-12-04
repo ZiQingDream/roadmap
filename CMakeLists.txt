@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(roadmap-workbench VERSION 0.1 LANGUAGES CXX)
+project(roadmap-workbench VERSION 0.1.0 LANGUAGES CXX)
+
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,8 +43,7 @@ add_roadmap_qtnodes()
 
 set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 
-add_executable(roadmap-workbench
-    src/main.cpp
+add_library(roadmap-workbench-ui OBJECT
     src/appconfig.hpp
     src/appconfig.cpp
     src/logging.hpp
@@ -66,5 +67,13 @@ add_executable(roadmap-workbench
     ${UI_DIR}/mainwindow.cpp
 )
 
-target_link_libraries(roadmap-workbench PRIVATE ${QT_PACKAGE}::Widgets QtNodes::QtNodes ${YAML_CPP_TARGET})
-target_include_directories(roadmap-workbench PRIVATE ${UI_DIR})
+target_link_libraries(roadmap-workbench-ui PUBLIC ${QT_PACKAGE}::Widgets QtNodes::QtNodes PRIVATE ${YAML_CPP_TARGET})
+target_include_directories(roadmap-workbench-ui PUBLIC src ${UI_DIR})
+
+add_executable(roadmap-workbench src/main.cpp)
+target_link_libraries(roadmap-workbench PRIVATE roadmap-workbench-ui)
+target_compile_definitions(roadmap-workbench PRIVATE ROADMAP_VERSION="${PROJECT_VERSION}")
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

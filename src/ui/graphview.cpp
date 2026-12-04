@@ -868,13 +868,17 @@ void GraphView::focusOutEvent(QFocusEvent *event) {
 void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
     auto *menu = new QMenu(this);
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    // A modal dialog can process the deferred deletion while the menu is still handling its action.
+    const auto addDialogAction = [this](QMenu *target, const QString &label, auto openDialog) {
+        connect(target->addAction(label), &QAction::triggered, this, openDialog, Qt::QueuedConnection);
+    };
     const auto *node = keyboard ? graphScene_->nodeGraphicsObject(model_->nodeId(selected_)) : nodeAt(pos);
     if (node) {
         const auto card = model_->card(node->nodeId());
         if (selected_ != card.id)
             selectNodes(selectedIds_.contains(card.id) ? selectedIds_ : QSet<QString>{card.id}, card.id);
-        menu->addAction(QStringLiteral("编辑（F2）"), this, [this, id = card.id] { emit nodeEditRequested(id); });
-        menu->addAction(QStringLiteral("记录跟进…"), this, [this, id = card.id] { emit followRequested(id); });
+        addDialogAction(menu, QStringLiteral("编辑（F2）"), [this, id = card.id] { emit nodeEditRequested(id); });
+        addDialogAction(menu, QStringLiteral("记录跟进…"), [this, id = card.id] { emit followRequested(id); });
         menu->addAction(QStringLiteral("在图中定位"), this, [this, id = card.id] { emit locateRequested(id, false); });
         if (card.external)
             menu->addAction(QStringLiteral("前往所属计划"), this, [this, id = card.id] { emit locateRequested(id, true); });
@@ -885,7 +889,7 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
                             this, [this, id = card.id] { project_->toggleFold(id); });
         }
         if (!card.external && !card.milestone) {
-            menu->addAction(QStringLiteral("新建子任务…"), this, [this, id = card.id] {
+            addDialogAction(menu, QStringLiteral("新建子任务…"), [this, id = card.id] {
                 emit nodeCreateRequested(QStringLiteral("task"), id, newNodePosition(id));
             });
         }
@@ -902,16 +906,16 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
                                [this, id = from.id] { emit locateRequested(id, false); });
             actions->addAction(QStringLiteral("定位后续：%1").arg(to.title), this,
                                [this, id = to.id] { emit locateRequested(id, false); });
-            actions->addAction(QStringLiteral("删除依赖…"), this,
-                               [this, from = from.id, to = to.id] { emit dependencyRemoveRequested(from, to); });
+            addDialogAction(actions, QStringLiteral("删除依赖…"),
+                            [this, from = from.id, to = to.id] { emit dependencyRemoveRequested(from, to); });
         }
     }
 
     if (menu->isEmpty()) {
         const QPointF point = keyboard ? newNodePosition() : mapToScene(pos);
-        menu->addAction(QStringLiteral("新建任务…"), this,
+        addDialogAction(menu, QStringLiteral("新建任务…"),
                         [this, point] { emit nodeCreateRequested(QStringLiteral("task"), {}, point); });
-        menu->addAction(QStringLiteral("新建里程碑…"), this,
+        addDialogAction(menu, QStringLiteral("新建里程碑…"),
                         [this, point] { emit nodeCreateRequested(QStringLiteral("milestone"), {}, point); });
         menu->addSeparator();
         menu->addAction(QStringLiteral("适配全部（Ctrl+0）"), this, &GraphView::fitAll);

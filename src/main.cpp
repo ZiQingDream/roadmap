@@ -14,6 +14,10 @@
 Q_LOGGING_CATEGORY(appLog, "roadmap.app")
 
 int main(int argc, char *argv[]) {
+    if (argc == 2 && qstrcmp(argv[1], "--version") == 0) {
+        std::puts(ROADMAP_VERSION);
+        return 0;
+    }
     LoggingSession logging;
     ConfigError error;
     const auto config = loadConfig(argc, argv, error);
@@ -30,6 +34,7 @@ int main(int argc, char *argv[]) {
     QFont font = appFont(12);
     app.setFont(font);
     app.setApplicationName(QStringLiteral("项目路线图工作台"));
+    app.setApplicationVersion(QStringLiteral(ROADMAP_VERSION));
     app.setStyle(QStringLiteral("Fusion"));
 
     QString grabPath;

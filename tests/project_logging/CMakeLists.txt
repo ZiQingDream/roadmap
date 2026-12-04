@@ -1,4 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
+
+if(TARGET roadmap-workbench-ui)
+    add_executable(project-logging-test project_logging.cpp)
+    target_link_libraries(project-logging-test PRIVATE roadmap-workbench-ui ${QT_PACKAGE}::Test)
+    add_test(NAME project-logging COMMAND project-logging-test)
+    set_tests_properties(project-logging PROPERTIES TIMEOUT 30)
+    return()
+endif()
+
 project(roadmap-project-logging-test LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
