@@ -18,6 +18,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QLineF>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QPainter>
 #include <QRubberBand>
@@ -31,6 +32,8 @@
 #include <limits>
 
 namespace {
+
+Q_LOGGING_CATEGORY(graphLog, "roadmap.graph")
 using namespace QtNodes;
 
 constexpr qreal kCardWidth = GraphModel::milestoneSize.width();
@@ -762,7 +765,8 @@ void GraphView::updateConnectionDrag(const QPoint &pos) {
     const QString candidate = target ? model_->card(target->nodeId()).id : QString();
     if (candidate != connectionCandidate_) {
         connectionCandidate_ = candidate;
-        connectionIssue_ = target ? project_->dependencyError(pressedNode_, candidate) : QString();
+        connectionIssueReason_ = nullptr;
+        connectionIssue_ = target ? project_->dependencyError(pressedNode_, candidate, &connectionIssueReason_) : QString();
         if (target) {
             const QString direction = QStringLiteral("%1 → %2").arg(model_->card(source->nodeId()).title,
                                                                    model_->card(target->nodeId()).title);
@@ -797,6 +801,7 @@ void GraphView::cancelGesture() {
     connectionPreview_ = nullptr;
     connectionCandidate_.clear();
     connectionIssue_.clear();
+    connectionIssueReason_ = nullptr;
     pressedNode_.clear();
     dragPositions_.clear();
     dragStarted_ = false;
@@ -1134,6 +1139,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
             const QString from = pressedNode_;
             const QString to = connectionCandidate_;
             const QString issue = connectionIssue_;
+            const char *reason = connectionIssueReason_;
             const bool dragged = dragStarted_;
             cancelGesture();
             if (!dragged) {
@@ -1142,9 +1148,16 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
                     : QStringLiteral("请选择后续节点左侧的接收点，Esc 取消"));
             } else {
                 pendingDependency_.clear();
-                if (!issue.isEmpty()) emit interactionMessage(issue);
-                else if (!to.isEmpty()) emit dependencyAddRequested(from, to);
-                else emit interactionMessage(QStringLiteral("未连接：请将连线放到后续节点的左侧连接点"));
+                if (!issue.isEmpty()) {
+                    qCWarning(graphLog).noquote()
+                        << QStringLiteral("operation=dependency.add result=rejected from_id=%1 to_id=%2 reason=%3")
+                               .arg(from, to, QLatin1String(reason));
+                    emit interactionMessage(issue);
+                } else if (!to.isEmpty()) {
+                    emit dependencyAddRequested(from, to);
+                } else {
+                    emit interactionMessage(QStringLiteral("未连接：请将连线放到后续节点的左侧连接点"));
+                }
             }
             viewport()->update();
         } else if (gesture_ == Gesture::Pan) {

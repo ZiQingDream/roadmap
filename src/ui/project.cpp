@@ -2,6 +2,7 @@
 
 #include "theme.hpp"
 
+#include <QLoggingCategory>
 #include <QUuid>
 
 #include <algorithm>
@@ -9,12 +10,20 @@
 
 namespace {
 
+Q_LOGGING_CATEGORY(projectLog, "roadmap.project")
+
 bool doneStatus(const QString &status) {
     return status == QLatin1String("done") || status == QLatin1String("confirmed");
 }
 
 QString pairKey(const QString &from, const QString &to) {
     return from + QLatin1Char('>') + to;
+}
+
+QString logStatus(const QString &status) {
+    if (status == QLatin1String("todo") || status == QLatin1String("doing") || status == QLatin1String("done"))
+        return status;
+    return QStringLiteral("other");
 }
 
 }  // namespace
@@ -75,6 +84,7 @@ void Project::reset() {
     commandIndex_ = 0;
     emit undoStateChanged();
     loadSample();
+    qCInfo(projectLog) << "operation=project.reset result=success";
     emit changed();
     emit selectionChanged(selectedId_);
 }
@@ -275,9 +285,9 @@ void Project::setPosition(const QString &scope, const QString &id, const QPointF
     positions_.insert(layoutKey(scope, id), pos);
 }
 
-void Project::recordCommand(const QString &label, std::function<bool(bool, QString *)> replay) {
+void Project::recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay) {
     commands_.resize(commandIndex_);
-    commands_.append({label, std::move(replay)});
+    commands_.append({label, operation, context, std::move(replay)});
     ++commandIndex_;
     emit undoStateChanged();
 }
@@ -291,16 +301,38 @@ QString Project::redoText() const {
 }
 
 bool Project::undo(QString *error) {
-    if (commandIndex_ == 0 || !commands_[commandIndex_ - 1].replay(true, error)) return false;
+    if (commandIndex_ == 0) return false;
+    auto &command = commands_[commandIndex_ - 1];
+    const auto operation = QLatin1String(command.operation);
+    const QString context = command.context;
+    if (const char *reason = command.replay(true, error)) {
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=project.undo result=rejected command=%1 %2 reason=%3")
+                   .arg(operation, context, QLatin1String(reason));
+        return false;
+    }
     --commandIndex_;
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=project.undo result=success command=%1 %2").arg(operation, context);
     emit changed();
     emit undoStateChanged();
     return true;
 }
 
 bool Project::redo(QString *error) {
-    if (commandIndex_ >= commands_.size() || !commands_[commandIndex_].replay(false, error)) return false;
+    if (commandIndex_ >= commands_.size()) return false;
+    auto &command = commands_[commandIndex_];
+    const auto operation = QLatin1String(command.operation);
+    const QString context = command.context;
+    if (const char *reason = command.replay(false, error)) {
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=project.redo result=rejected command=%1 %2 reason=%3")
+                   .arg(operation, context, QLatin1String(reason));
+        return false;
+    }
     ++commandIndex_;
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=project.redo result=success command=%1 %2").arg(operation, context);
     emit changed();
     emit undoStateChanged();
     return true;
@@ -317,11 +349,14 @@ void Project::moveNodes(const QString &scope, const QHash<QString, QPointF> &pos
         setPosition(scope, item->id, it.value());
     }
     if (after.isEmpty()) return;
-    recordCommand(label, [this, scope, before, after](bool undoing, QString *) {
+    const QString context = QStringLiteral("scope_id=%1 node_count=%2").arg(scope, QString::number(after.size()));
+    recordCommand(label, "layout.move", context, [this, scope, before, after](bool undoing, QString *) {
         const auto &coordinates = undoing ? before : after;
         for (auto it = coordinates.cbegin(); it != coordinates.cend(); ++it) setPosition(scope, it.key(), it.value());
-        return true;
+        return nullptr;
     });
+    qCDebug(projectLog).noquote()
+        << QStringLiteral("operation=layout.move result=success %1").arg(context);
     emit changed();
 }
 
@@ -504,6 +539,9 @@ QString Project::focusMilestone(const QString &planId) const {
 void Project::toggleFold(const QString &id) {
     if (expanded_.contains(id)) expanded_.remove(id);
     else expanded_.insert(id);
+    qCDebug(projectLog).noquote()
+        << QStringLiteral("operation=layout.fold result=success node_id=%1 folded=%2")
+               .arg(id, folded(id) ? QLatin1String("true") : QLatin1String("false"));
     emit changed();
 }
 
@@ -586,23 +624,25 @@ bool Project::introducesCycle(const QVector<QPair<QString, QString>> &edges, QSt
 }
 
 bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
+    const auto reject = [&](QLatin1String reason, const QString &message = {}) {
+        if (error && !message.isEmpty()) *error = message;
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=node.edit result=rejected node_id=%1 reason=%2").arg(id, reason);
+        return false;
+    };
     Node *item = node(id);
-    if (!item) return false;
-    if (edit.title.trimmed().isEmpty()) {
-        if (error) *error = QStringLiteral("名称不能为空。");
-        return false;
-    }
-    if (edit.startDate.isValid() && edit.endDate.isValid() && edit.startDate > edit.endDate) {
-        if (error) *error = QStringLiteral("起始日期不能晚于终止日期。");
-        return false;
-    }
+    if (!item) return reject(QLatin1String("node_not_found"));
+    if (edit.title.trimmed().isEmpty())
+        return reject(QLatin1String("empty_title"), QStringLiteral("名称不能为空。"));
+    if (edit.startDate.isValid() && edit.endDate.isValid() && edit.startDate > edit.endDate)
+        return reject(QLatin1String("invalid_date_range"), QStringLiteral("起始日期不能晚于终止日期。"));
     if (edit.milestoneEditable && edit.milestoneId != item->milestoneId) {
         QStringList cycle;
         if (introducesCycle(constraintEdges(id, edit.milestoneId), &cycle)) {
             QStringList names;
             for (const QString &step : cycle) names << (node(step) ? node(step)->title : step);
-            if (error) *error = QStringLiteral("所属里程碑会形成循环：%1。改动未保存。").arg(names.join(QStringLiteral(" → ")));
-            return false;
+            return reject(QLatin1String("membership_cycle"),
+                          QStringLiteral("所属里程碑会形成循环：%1。改动未保存。").arg(names.join(QStringLiteral(" → "))));
         }
     }
     auto dateChange = [&](const QString &label, const QDate &before, const QDate &after) {
@@ -634,6 +674,8 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
         remember(id, QStringLiteral("所属里程碑从「%1」改为「%2」").arg(before, after));
     }
     normalize();
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=node.edit result=success node_id=%1").arg(id);
     emit changed();
     return true;
 }
@@ -659,12 +701,18 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     const bool validPlan = std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &entry) {
         return entry.first == plan;
     });
-    if (title.trimmed().isEmpty() || !validPlan ||
-        (canvas != QLatin1String("all") && canvas != plan) ||
-        (kind != QLatin1String("task") && kind != QLatin1String("milestone")) ||
-        (!parent.isEmpty() && (!parentNode || parentNode->archived || parentNode->planId != plan ||
-                               parentNode->kind != QLatin1String("task") || kind != QLatin1String("task")))) {
+    const char *reason = nullptr;
+    if (title.trimmed().isEmpty()) reason = "empty_title";
+    else if (!validPlan) reason = "invalid_plan";
+    else if (canvas != QLatin1String("all") && canvas != plan) reason = "invalid_scope";
+    else if (kind != QLatin1String("task") && kind != QLatin1String("milestone")) reason = "invalid_node_kind";
+    else if (!parent.isEmpty() && (!parentNode || parentNode->archived || parentNode->planId != plan ||
+                                 parentNode->kind != QLatin1String("task") || kind != QLatin1String("task")))
+        reason = "invalid_parent";
+    if (reason) {
         if (error) *error = QStringLiteral("请填写名称并选择有效的所属计划和父任务。");
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=node.create result=rejected reason=%1").arg(QLatin1String(reason));
         return {};
     }
 
@@ -697,42 +745,50 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     remember(id, QStringLiteral("新建节点"));
     StateChanges changes;
     normalizeCommand(changes);
-    recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()),
-                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable {
+    recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()), "node.create", QStringLiteral("node_id=%1").arg(id),
+                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
         Node *item = node(id);
         if (undoing && (!explicitNeighbors(id).isEmpty() || std::any_of(nodes_.cbegin(), nodes_.cend(), [&](const Node &other) {
             return !other.archived && (other.parentId == id || other.milestoneId == id);
         }))) {
             if (error) *error = QStringLiteral("此节点仍有依赖、子任务或归属任务，无法撤销新建。");
-            return false;
+            return "node_has_dependents";
         }
         const bool wasArchived = item->archived;
         item->archived = undoing;
         if (introducesCycle(constraintEdges({}, {}), nullptr)) {
             item->archived = wasArchived;
             if (error) *error = QStringLiteral("当前的依赖或里程碑归属会形成循环，无法应用此操作。");
-            return false;
+            return "cycle";
         }
         const QString prefix = undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · ");
         remember(id, prefix + (undoing ? QStringLiteral("归档新建节点") : QStringLiteral("恢复新建节点")));
         normalizeCommand(changes, prefix);
         if (undoing && selectedId_ == id) setSelectedId({});
         if (!undoing && (scope_ == QLatin1String("all") || scope_ == item->planId)) setSelectedId(id);
-        return true;
+        return nullptr;
     });
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
     setSelectedId(id);
     return id;
 }
 
-QString Project::dependencyError(const QString &from, const QString &to) const {
-    if (from.isEmpty() || to.isEmpty()) return QStringLiteral("请选择前置节点和后续节点。");
+QString Project::dependencyError(const QString &from, const QString &to, const char **reason) const {
+    const auto reject = [reason](const char *code, const QString &message) {
+        if (reason) *reason = code;
+        return message;
+    };
+    if (reason) *reason = nullptr;
+    if (from.isEmpty() || to.isEmpty())
+        return reject("missing_endpoint", QStringLiteral("请选择前置节点和后续节点。"));
     const Node *source = node(from);
     const Node *target = node(to);
     if (!source || !target || source->archived || target->archived)
-        return QStringLiteral("请选择有效的前置节点和后续节点。");
-    if (from == to) return QStringLiteral("节点不能依赖自己。");
-    if (edges_.contains(qMakePair(from, to))) return QStringLiteral("这条依赖已经存在。");
+        return reject("invalid_endpoint", QStringLiteral("请选择有效的前置节点和后续节点。"));
+    if (from == to) return reject("self_dependency", QStringLiteral("节点不能依赖自己。"));
+    if (edges_.contains(qMakePair(from, to))) return reject("duplicate", QStringLiteral("这条依赖已经存在。"));
 
     auto edges = constraintEdges({}, {});
     edges.push_back({from, to});
@@ -741,7 +797,7 @@ QString Project::dependencyError(const QString &from, const QString &to) const {
 
     QStringList names;
     for (const QString &step : cycle) names << (node(step) ? node(step)->title : step);
-    return QStringLiteral("这条依赖会形成循环：%1。").arg(names.join(QStringLiteral(" → ")));
+    return reject("cycle", QStringLiteral("这条依赖会形成循环：%1。").arg(names.join(QStringLiteral(" → "))));
 }
 
 bool Project::addEdge(const QString &from, const QString &to, QString *error) {
@@ -755,14 +811,20 @@ bool Project::removeEdge(const QString &from, const QString &to, QString *error)
 bool Project::changeDependency(const QString &from, const QString &to, bool present, QString *error) {
     const auto edge = qMakePair(from, to);
     auto apply = [this, edge, changes = StateChanges{}]
-                 (bool add, const QString &prefix, QString *failure) mutable {
+                 (bool add, const QString &prefix, QString *failure) mutable -> const char * {
         const auto &from = edge.first;
         const auto &to = edge.second;
-        const QString issue = add ? dependencyError(from, to)
-            : edges_.contains(edge) ? QString() : QStringLiteral("这条依赖已不存在。");
-        if (!issue.isEmpty()) {
+        const char *reason = nullptr;
+        QString issue;
+        if (add) {
+            issue = dependencyError(from, to, &reason);
+        } else if (!edges_.contains(edge)) {
+            reason = "dependency_not_found";
+            issue = QStringLiteral("这条依赖已不存在。");
+        }
+        if (reason) {
             if (failure) *failure = issue;
-            return false;
+            return reason;
         }
 
         if (add) edges_.append(edge);
@@ -770,32 +832,51 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
         const QString action = add ? QStringLiteral("新增依赖：%1 → %2") : QStringLiteral("删除依赖：%1 → %2");
         remember(to, prefix + action.arg(node(from)->title, node(to)->title));
         normalizeCommand(changes, prefix);
-        return true;
+        return nullptr;
     };
 
-    if (!apply(present, {}, error)) return false;
-    recordCommand(present ? QStringLiteral("新增依赖") : QStringLiteral("删除依赖"),
+    const auto operation = present ? "dependency.add" : "dependency.remove";
+    const QString context = QStringLiteral("from_id=%1 to_id=%2").arg(from, to);
+    if (const char *reason = apply(present, {}, error)) {
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=%1 result=rejected %2 reason=%3")
+                   .arg(QLatin1String(operation), context, QLatin1String(reason));
+        return false;
+    }
+    recordCommand(present ? QStringLiteral("新增依赖") : QStringLiteral("删除依赖"), operation, context,
         [apply = std::move(apply), present](bool undoing, QString *failure) mutable {
             return apply(undoing ? !present : present, undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · "), failure);
         });
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=%1 result=success %2").arg(QLatin1String(operation), context);
     emit changed();
     return true;
 }
 
 Project::StatusResult Project::setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error) {
     Node *item = node(id);
-    if (!item) return StatusResult::Rejected;
+    if (!item) {
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=node_not_found").arg(id);
+        return StatusResult::Rejected;
+    }
     const Analysis info = analysisOf(id);
     if (item->kind == QLatin1String("milestone") || !info.leaf) {
         if (error) *error = QStringLiteral("由子任务汇总。");
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=derived_status").arg(id);
         return StatusResult::Rejected;
     }
     if (status == QLatin1String("done") && !info.blockers.isEmpty() && !force) {
         if (blockers) *blockers = info.blockers;
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=blocked blocker_count=%2")
+                   .arg(id, QString::number(info.blockers.size()));
         return StatusResult::Blocked;
     }
     const QString previous = item->status;
     if (previous == status && !(status == QLatin1String("done") && force && !item->riskAccepted)) return StatusResult::Ok;
+    const bool previouslyRiskAccepted = item->riskAccepted;
     item->status = status;
     if (status == QLatin1String("done")) {
         item->completedOn = today_;
@@ -809,6 +890,16 @@ Project::StatusResult Project::setStatus(const QString &id, const QString &statu
                                                           : QStringLiteral("标为未开始"));
     }
     normalize();
+    const auto operation = item->riskAccepted ? QLatin1String("task.risk.complete")
+        : previous == QLatin1String("done") && status != previous ? QLatin1String("task.reopen")
+        : QLatin1String("task.status.change");
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=%1 result=success node_id=%2 previous=%3 status=%4")
+               .arg(operation, id, logStatus(previous), logStatus(status));
+    if (previouslyRiskAccepted && status != QLatin1String("done")) {
+        qCInfo(projectLog).noquote()
+            << QStringLiteral("operation=task.risk.clear result=success node_id=%1 reason=task_reopened").arg(id);
+    }
     emit changed();
     return StatusResult::Ok;
 }
@@ -816,7 +907,11 @@ Project::StatusResult Project::setStatus(const QString &id, const QString &statu
 bool Project::confirmMilestone(const QString &id, QString *error) {
     Node *item = node(id);
     const Analysis info = analysisOf(id);
-    if (!item || item->kind != QLatin1String("milestone")) return false;
+    if (!item || item->kind != QLatin1String("milestone")) {
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=milestone.confirm result=rejected node_id=%1 reason=invalid_milestone").arg(id);
+        return false;
+    }
     if (!info.canConfirm) {
         if (error) {
             if (!info.blockers.isEmpty()) {
@@ -828,35 +923,39 @@ bool Project::confirmMilestone(const QString &id, QString *error) {
                 *error = QStringLiteral("还有未完成的归属任务。");
             }
         }
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=milestone.confirm result=rejected node_id=%1 reason=%2 blocker_count=%3")
+                   .arg(id, info.blockers.isEmpty() ? QLatin1String("incomplete_members") : QLatin1String("blocked"),
+                        QString::number(info.blockers.size()));
         return false;
     }
     item->status = QStringLiteral("confirmed");
     remember(id, QStringLiteral("确认里程碑"));
     normalize();
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=milestone.confirm result=success node_id=%1").arg(id);
     emit changed();
     return true;
 }
 
 bool Project::recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                              const QDate &effortDate, double effortDays, QString *error) {
+    const auto reject = [&](QLatin1String reason, const QString &message = {}) {
+        if (error && !message.isEmpty()) *error = message;
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=follow_up.record result=rejected node_id=%1 reason=%2").arg(id, reason);
+        return false;
+    };
     Node *item = node(id);
-    if (!item) return false;
-    if (result.trimmed().isEmpty()) {
-        if (error) *error = QStringLiteral("请填写本次跟进结果。");
-        return false;
-    }
-    if (!clearNext && !next.isValid()) {
-        if (error) *error = QStringLiteral("请填写下次跟进日，或选择暂不安排。");
-        return false;
-    }
-    if (effortDays > 0 && !effortDate.isValid()) {
-        if (error) *error = QStringLiteral("填写投入天数时需要实际发生日。");
-        return false;
-    }
-    if (effortDays > 0 && std::abs(effortDays * 2 - std::round(effortDays * 2)) > 0.01) {
-        if (error) *error = QStringLiteral("投入以 0.5 天为最小单位。");
-        return false;
-    }
+    if (!item) return reject(QLatin1String("node_not_found"));
+    if (result.trimmed().isEmpty())
+        return reject(QLatin1String("empty_result"), QStringLiteral("请填写本次跟进结果。"));
+    if (!clearNext && !next.isValid())
+        return reject(QLatin1String("missing_next_date"), QStringLiteral("请填写下次跟进日，或选择暂不安排。"));
+    if (effortDays > 0 && !effortDate.isValid())
+        return reject(QLatin1String("missing_effort_date"), QStringLiteral("填写投入天数时需要实际发生日。"));
+    if (effortDays > 0 && std::abs(effortDays * 2 - std::round(effortDays * 2)) > 0.01)
+        return reject(QLatin1String("invalid_effort_increment"), QStringLiteral("投入以 0.5 天为最小单位。"));
     remember(id, QStringLiteral("记录跟进：%1").arg(result.trimmed()));
     if (clearNext) {
         item->followUp = {};
@@ -870,6 +969,13 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
         remember(id, QStringLiteral("投入 %1 天（%2）").arg(QString::number(effortDays, 'f', 1), dateText(effortDate)));
     }
     normalize();
+    qCInfo(projectLog).noquote()
+        << QStringLiteral("operation=follow_up.record result=success node_id=%1").arg(id);
+    if (effortDays > 0) {
+        qCInfo(projectLog).noquote()
+            << QStringLiteral("operation=effort.record result=success node_id=%1 days=%2")
+                   .arg(id, QString::number(effortDays));
+    }
     emit changed();
     return true;
 }
@@ -892,7 +998,7 @@ void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
             item.riskAccepted = change->first.second;
         }
     }
-    normalize();
+    normalize(&previous);
 
     changes.clear();
     for (const auto &item : nodes_) {
@@ -908,10 +1014,11 @@ void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
     }
 }
 
-void Project::normalize() {
+void Project::normalize(const QHash<QString, NodeState> *beforeCommand) {
     rebuild();
     for (auto &item : nodes_) {
         const Analysis info = analysis_.value(item.id);
+        const NodeState before = beforeCommand ? beforeCommand->value(item.id) : NodeState{item.status, item.riskAccepted};
         if (item.kind == QLatin1String("milestone") && item.status == QLatin1String("confirmed") && !info.canConfirm) {
             item.status = QStringLiteral("pending");
             item.history.push_back({QStringLiteral("里程碑退回待确认"), QDateTime::currentDateTime()});
@@ -919,6 +1026,21 @@ void Project::normalize() {
         if (item.riskAccepted && (info.blockers.isEmpty() || info.status != QLatin1String("done"))) {
             item.riskAccepted = false;
             item.history.push_back({QStringLiteral("风险标记解除"), QDateTime::currentDateTime()});
+        }
+        if (item.kind == QLatin1String("milestone") && before.first == QLatin1String("confirmed") &&
+            item.status == QLatin1String("pending")) {
+            const auto reason = !info.blockers.isEmpty() ? QLatin1String("blocked")
+                : !info.canConfirm ? QLatin1String("confirmation_requirements_unmet") : QLatin1String("command_replay");
+            qCInfo(projectLog).noquote()
+                << QStringLiteral("operation=milestone.revert result=success node_id=%1 reason=%2")
+                       .arg(item.id, reason);
+        }
+        if (before.second && !item.riskAccepted) {
+            const auto reason = info.blockers.isEmpty() ? QLatin1String("blockers_cleared")
+                : info.status != QLatin1String("done") ? QLatin1String("task_not_done") : QLatin1String("command_replay");
+            qCInfo(projectLog).noquote()
+                << QStringLiteral("operation=task.risk.clear result=success node_id=%1 reason=%2")
+                       .arg(item.id, reason);
         }
     }
     rebuild();
