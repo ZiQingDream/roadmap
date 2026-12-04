@@ -1,4 +1,5 @@
 #include "mainwindow.hpp"
+#include "../logging.hpp"
 
 #include "canvasfile.hpp"
 #include "dialogs.hpp"
@@ -999,6 +1000,7 @@ void MainWindow::exportCanvas() {
     const QString path = chooseSavePath(this, QStringLiteral("导出画布图片"), suggestion,
                                        QStringLiteral("PNG 图片 (*.png)"), QStringLiteral("png"));
     if (path.isEmpty()) return;
+    LoggingSession::protectFile(path);
     const QImage image = graph_->renderCanvas();
     std::optional<QString> error;
     if (image.isNull()) {

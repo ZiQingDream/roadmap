@@ -11,6 +11,10 @@ import tempfile
 import unittest
 
 
+LOG_PREFIX = b"2026-12-04T12:00:00.000+08:00 INFO [roadmap.app] operation=seed result=success "
+FULL_LOG = LOG_PREFIX + b"x" * (1024 * 1024 - len(LOG_PREFIX) - 1) + b"\n"
+
+
 class RuntimeLoggingTest(unittest.TestCase):
     def setUp(self):
         runtime = tempfile.TemporaryDirectory()
@@ -35,6 +39,7 @@ class RuntimeLoggingTest(unittest.TestCase):
             capture_output=True,
             encoding="utf-8",
             env=self.environment,
+            cwd=self.directory,
             timeout=15,
         )
 
@@ -113,6 +118,53 @@ class RuntimeLoggingTest(unittest.TestCase):
         self.assertIn("ERROR [roadmap.app] operation=config.load result=failed", check.stderr)
         self.assertIn(str(self.default_config), check.stderr)
 
+    def test_config_option_respects_legacy_values_and_dash_prefixed_paths(self):
+        config_path = self.directory / "--test-config.yaml"
+        config_path.write_text("logging: {file: null}\n", encoding="utf-8")
+        check = self.launch("--grab", "--config", "--check", "--config", config_path.name)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn("release 3/4", check.stdout)
+        self.assertNotIn("operation=app.grab", check.stderr)
+        self.assertFalse(self.log_file.exists())
+
+        missing = self.launch("--config", "--check")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("reason=missing_path", missing.stderr)
+
+    def test_logging_cannot_overwrite_its_yaml_or_reserved_slots(self):
+        subdirectory = self.directory / "subdirectory"
+        subdirectory.mkdir()
+        yaml = b"logging: {file: subdirectory/../active.log}\n"
+        for ending in ("", ".1", ".20", ".lock", ".lock.rmlock"):
+            with self.subTest(ending=ending):
+                config_path = self.directory / f"active.log{ending}"
+                config_path.write_bytes(yaml)
+                alias = self.directory / f"custom-config{ending}.yaml"
+                alias.symlink_to(config_path)
+                check = self.launch("--check", "--config", str(alias))
+                self.assertEqual(check.returncode, 0, check.stderr)
+                self.assertEqual(config_path.read_bytes(), yaml)
+                self.assertIn("ERROR [roadmap.log] operation=log.file result=failed", check.stderr)
+                self.assertIn("reason=output_path_conflict", check.stderr)
+                alias.unlink()
+                config_path.unlink()
+
+    def test_dangling_log_alias_and_target_share_the_same_output(self):
+        target = self.directory / "active.log"
+        alias = self.directory / "link.log"
+        alias.symlink_to(target)
+        config_path = self.directory / "alias.yaml"
+        config_path.write_text("logging: {file: link.log}\n", encoding="utf-8")
+        check = self.launch("--check", "--config", str(config_path))
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), check.stderr)
+
+        config_path.write_text("logging: {file: active.log}\n", encoding="utf-8")
+        direct_check = self.launch("--check", "--config", str(config_path))
+        self.assertEqual(direct_check.returncode, 0, direct_check.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), check.stderr + direct_check.stderr)
+
     def test_stderr_only_and_level_are_applied(self):
         self.environment["QT_LOGGING_RULES"] = "roadmap.*=false"
         config_path = self.directory / "console.yaml"
@@ -132,14 +184,17 @@ class RuntimeLoggingTest(unittest.TestCase):
         config_path = self.directory / "rotation.yaml"
         config_path.write_text("logging: {max_size_mib: 1, backups: 2}\n", encoding="utf-8")
         self.log_file.parent.mkdir(parents=True)
-        full = b"x" * (1024 * 1024 - 1) + b"\n"
-        self.log_file.write_bytes(full)
-        self.log_file.with_suffix(".log.1").write_bytes(b"previous\n")
-        self.log_file.with_suffix(".log.2").write_bytes(b"expired\n")
-        self.log_file.with_suffix(".log.10").write_bytes(b"earlier retention\n")
+        alias = self.directory / "alias.log"
+        alias.symlink_to(self.log_file)
+        alias_config = self.directory / "alias.yaml"
+        alias_config.write_text("logging: {file: alias.log, max_size_mib: 1, backups: 2}\n", encoding="utf-8")
+        self.log_file.write_bytes(FULL_LOG)
+        self.log_file.with_suffix(".log.1").write_bytes(LOG_PREFIX + b"previous\n")
+        self.log_file.with_suffix(".log.2").write_bytes(LOG_PREFIX + b"expired\n")
+        self.log_file.with_suffix(".log.10").write_bytes(LOG_PREFIX + b"earlier retention\n")
 
-        def launch_check(_):
-            return self.launch("--check", "--config", str(config_path))
+        def launch_check(index):
+            return self.launch("--check", "--config", str(alias_config if index % 2 == 0 else config_path))
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(launch_check, range(16)))
@@ -149,9 +204,10 @@ class RuntimeLoggingTest(unittest.TestCase):
             self.assertNotIn("ERROR [roadmap.log]", check.stderr)
         records = self.log_file.read_text(encoding="utf-8").splitlines()
         self.assertCountEqual(records, [line for check in results for line in check.stderr.splitlines()])
-        self.assertEqual(self.log_file.with_suffix(".log.1").read_bytes(), full)
-        self.assertEqual(self.log_file.with_suffix(".log.2").read_bytes(), b"previous\n")
+        self.assertEqual(self.log_file.with_suffix(".log.1").read_bytes(), FULL_LOG)
+        self.assertEqual(self.log_file.with_suffix(".log.2").read_bytes(), LOG_PREFIX + b"previous\n")
         self.assertFalse(self.log_file.with_suffix(".log.10").exists())
+        self.assertTrue(alias.is_symlink())
 
     def test_file_sink_failure_is_visible_even_with_error_level(self):
         config_path = self.directory / "fallback.yaml"
@@ -167,16 +223,17 @@ class RuntimeLoggingTest(unittest.TestCase):
         config_path = self.directory / "rotation.yaml"
         config_path.write_text("logging: {max_size_mib: 1, backups: 1}\n", encoding="utf-8")
         self.log_file.parent.mkdir(parents=True)
-        full = b"x" * (1024 * 1024 - 1) + b"\n"
-        self.log_file.write_bytes(full)
-        self.log_file.with_suffix(".log.1").mkdir()
+        self.log_file.write_bytes(FULL_LOG)
+        backup = self.log_file.with_suffix(".log.1")
+        backup.write_bytes(b"keep other application data")
 
         check = self.launch("--check", "--config", str(config_path))
 
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assertEqual(check.stderr.count("ERROR [roadmap.log] operation=log.file result=failed stage=rotate"), 1)
         self.assertIn("INFO [roadmap.app] operation=app.exit result=success", check.stderr)
-        self.assertEqual(self.log_file.read_bytes(), full)
+        self.assertEqual(self.log_file.read_bytes(), FULL_LOG)
+        self.assertEqual(backup.read_bytes(), b"keep other application data")
 
     def test_grab_logs_success_and_failure_without_leaking_target(self):
         config_path = self.directory / "grab.yaml"
@@ -196,6 +253,22 @@ class RuntimeLoggingTest(unittest.TestCase):
         self.assertIn("ERROR [roadmap.app] operation=app.grab result=failed", check.stderr)
         self.assertNotIn("INFO [roadmap.app]", check.stderr)
         self.assertNotIn("private-project-name", check.stderr)
+
+    def test_grab_output_never_receives_log_lines(self):
+        config_path = self.directory / "grab.yaml"
+        config_path.write_text("logging: {file: snapshot.png}\n", encoding="utf-8")
+        screenshot = self.directory / "snapshot.png"
+        check = self.launch("--grab", str(screenshot), "--config", str(config_path))
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(check.stdout, f"grab ok {screenshot}\n")
+        self.assertTrue(screenshot.read_bytes().endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"))
+        self.assertIn("reason=output_path_conflict", check.stderr)
+
+        unsupported = self.directory / "snapshot.unsupported-image"
+        check = self.launch("--grab", str(unsupported), "--config", str(config_path))
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(check.stdout, f"grab fail {unsupported}\n")
+        self.assertIn("operation=app.grab result=failed stage=encode", check.stderr)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@
 
 struct AppConfig {
     LogSettings logging;
+    QString path;
     const char *source = "defaults";
 };
 
