@@ -8,17 +8,37 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-# Product target is Qt 6.8 Widgets. This machine may only have Qt 5.15 or 6.2;
-# the source stays on the shared Widgets API and prefers Qt 6 when it exists.
+# Target Qt 6.8 Widgets and keep the Qt 5.14 desktop kit usable.
 find_package(Qt6 QUIET COMPONENTS Widgets OpenGL)
 if (Qt6_FOUND)
     set(QT_PACKAGE Qt6)
 else()
-    find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets OpenGL)
+    find_package(Qt5 5.14 REQUIRED COMPONENTS Widgets OpenGL)
     set(QT_PACKAGE Qt5)
 endif()
 
-find_package(yaml-cpp CONFIG REQUIRED)
+option(ROADMAP_FETCH_YAML_CPP "Build a pinned yaml-cpp from source" OFF)
+if(ROADMAP_FETCH_YAML_CPP)
+    include(FetchContent)
+    function(add_roadmap_yaml_cpp)
+        # yaml-cpp 0.8 declares CMake 3.4, which CMake 4 no longer accepts.
+        set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
+        set(CMAKE_AUTOMOC OFF)
+        set(CMAKE_AUTORCC OFF)
+        set(YAML_CPP_BUILD_TOOLS OFF)
+        set(YAML_BUILD_SHARED_LIBS OFF)
+        if(POLICY CMP0135)
+            cmake_policy(SET CMP0135 NEW)
+        endif()
+        FetchContent_Declare(yaml-cpp
+            URL https://codeload.github.com/jbeder/yaml-cpp/tar.gz/refs/tags/0.8.0
+            URL_HASH SHA256=fbe74bbdcee21d656715688706da3c8becfd946d92cd44705cc6098bb23b3a16)
+        FetchContent_MakeAvailable(yaml-cpp)
+    endfunction()
+    add_roadmap_yaml_cpp()
+else()
+    find_package(yaml-cpp CONFIG REQUIRED)
+endif()
 if (TARGET yaml-cpp::yaml-cpp)
     set(YAML_CPP_TARGET yaml-cpp::yaml-cpp)
 else()
@@ -40,6 +60,16 @@ function(add_roadmap_qtnodes)
 endfunction()
 
 add_roadmap_qtnodes()
+
+if(MSVC)
+    add_compile_options(/utf-8)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT roadmap-workbench)
+endif()
+
+if(WIN32 AND NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+    # All executables share the deployed Qt DLLs and platform plugins.
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
 
 set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 

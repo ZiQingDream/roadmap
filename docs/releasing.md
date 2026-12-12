@@ -1,5 +1,21 @@
 # 桌面版测试与发版
 
+## Windows 本地调试
+
+安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载、支持该版本 Visual Studio 的 CMake、Qt MSVC 64 位套件和 Python 3。在仓库根目录打开 PowerShell，执行以下命令构建 Debug 版本并运行测试。
+
+```powershell
+.\scripts\build-windows.ps1 -Test
+```
+
+脚本优先使用 `-QtDir` 指定的套件，其次使用 `QTDIR`，最后从 Qt 安装记录中查找 MSVC 64 位套件。也可以显式指定目录，例如 `.\scripts\build-windows.ps1 -QtDir 'C:\Qt\5.14.2\msvc2017_64'`。首次构建需要联网下载并校验 yaml-cpp 0.8.0。省略 `-Test` 仍会构建测试程序。
+
+用 Visual Studio 打开 `build\windows\roadmap-workbench.slnx`（部分版本生成 `.sln`），选择 **Debug | x64**。在 `src/main.cpp` 的 `window.show()` 处设置断点，按 **F5** 启动。也可以直接运行 `build\windows\Debug\roadmap-workbench.exe`。Qt 调试库和平台插件随程序放在该目录下。
+
+没有创建符号链接权限时，日志测试会跳过悬空符号链接用例，文件保护和并发轮转检查仍会执行。
+
+## 通用构建与测试
+
 从仓库根目录运行下列命令可构建并执行测试。测试命令和发版脚本使用 CMake/CTest 3.20 或更新版本。构建测试需要 C++17、Qt Widgets、OpenGL、Qt Test、Qt offscreen 平台插件、yaml-cpp 和 Python 3。日常构建可用 `-DBUILD_TESTING=OFF` 关闭测试构建。
 
 ```sh

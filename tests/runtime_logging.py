@@ -15,23 +15,41 @@ LOG_PREFIX = b"2026-12-04T12:00:00.000+08:00 INFO [roadmap.app] operation=seed r
 FULL_LOG = LOG_PREFIX + b"x" * (1024 * 1024 - len(LOG_PREFIX) - 1) + b"\n"
 
 
+def try_symlink(alias, target):
+    try:
+        alias.symlink_to(target)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:  # Missing symlink privilege
+            raise
+        return False
+    return True
+
+
 class RuntimeLoggingTest(unittest.TestCase):
     def setUp(self):
         runtime = tempfile.TemporaryDirectory()
         self.addCleanup(runtime.cleanup)
         self.directory = Path(runtime.name)
-        self.default_config = self.directory / "config" / "roadmap-workbench" / "config.yaml"
-        self.log_file = self.directory / "data" / "roadmap-workbench" / "roadmap-workbench.log"
         self.environment = os.environ.copy()
-        self.environment.update(
-            QT_QPA_PLATFORM="offscreen",
-            XDG_CONFIG_HOME=str(self.directory / "config"),
-            XDG_DATA_HOME=str(self.directory / "data"),
-            XDG_RUNTIME_DIR=str(self.directory / "runtime"),
-        )
+        self.environment["QT_QPA_PLATFORM"] = "offscreen"
+        if os.name == "nt":
+            # Qt uses LocalAppData for both generic locations on Windows.
+            config = data = self.directory / "AppData" / "Local"
+            data.mkdir(parents=True)
+            self.environment.update(USERPROFILE=str(self.directory), LOCALAPPDATA=str(data))
+        else:
+            config = self.directory / "config"
+            data = self.directory / "data"
+            self.environment.update(
+                XDG_CONFIG_HOME=str(config),
+                XDG_DATA_HOME=str(data),
+                XDG_RUNTIME_DIR=str(self.directory / "runtime"),
+            )
+            (self.directory / "runtime").mkdir(mode=0o700)
+        self.default_config = config / "roadmap-workbench" / "config.yaml"
+        self.log_file = data / "roadmap-workbench" / "roadmap-workbench.log"
         self.environment.pop("QT_LOGGING_CONF", None)
         self.environment.pop("QT_LOGGING_RULES", None)
-        (self.directory / "runtime").mkdir(mode=0o700)
 
     def launch(self, *arguments):
         return subprocess.run(
@@ -99,7 +117,7 @@ class RuntimeLoggingTest(unittest.TestCase):
                 self.assertNotEqual(check.returncode, 0)
                 self.assertEqual(check.stdout, "")
                 self.assertIn("ERROR [roadmap.app] operation=config.load result=failed", check.stderr)
-                self.assertIn(str(config_path), check.stderr)
+                self.assertIn(config_path.as_posix(), check.stderr)
                 self.assertIn(detail, check.stderr)
                 self.assertNotIn("hidden", check.stderr)
 
@@ -116,7 +134,7 @@ class RuntimeLoggingTest(unittest.TestCase):
         check = self.launch("--check")
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("ERROR [roadmap.app] operation=config.load result=failed", check.stderr)
-        self.assertIn(str(self.default_config), check.stderr)
+        self.assertIn(self.default_config.as_posix(), check.stderr)
 
     def test_config_option_respects_legacy_values_and_dash_prefixed_paths(self):
         config_path = self.directory / "--test-config.yaml"
@@ -140,7 +158,8 @@ class RuntimeLoggingTest(unittest.TestCase):
                 config_path = self.directory / f"active.log{ending}"
                 config_path.write_bytes(yaml)
                 alias = self.directory / f"custom-config{ending}.yaml"
-                alias.symlink_to(config_path)
+                if not try_symlink(alias, config_path):
+                    os.link(config_path, alias)
                 check = self.launch("--check", "--config", str(alias))
                 self.assertEqual(check.returncode, 0, check.stderr)
                 self.assertEqual(config_path.read_bytes(), yaml)
@@ -152,7 +171,8 @@ class RuntimeLoggingTest(unittest.TestCase):
     def test_dangling_log_alias_and_target_share_the_same_output(self):
         target = self.directory / "active.log"
         alias = self.directory / "link.log"
-        alias.symlink_to(target)
+        if not try_symlink(alias, target):
+            self.skipTest("Creating a dangling file symlink requires Windows symlink privileges")
         config_path = self.directory / "alias.yaml"
         config_path.write_text("logging: {file: link.log}\n", encoding="utf-8")
         check = self.launch("--check", "--config", str(config_path))
@@ -185,9 +205,10 @@ class RuntimeLoggingTest(unittest.TestCase):
         config_path.write_text("logging: {max_size_mib: 1, backups: 2}\n", encoding="utf-8")
         self.log_file.parent.mkdir(parents=True)
         alias = self.directory / "alias.log"
-        alias.symlink_to(self.log_file)
+        linked = try_symlink(alias, self.log_file)
+        relative_path = (alias if linked else self.log_file).relative_to(self.directory).as_posix()
         alias_config = self.directory / "alias.yaml"
-        alias_config.write_text("logging: {file: alias.log, max_size_mib: 1, backups: 2}\n", encoding="utf-8")
+        alias_config.write_text(f"logging: {{file: {relative_path}, max_size_mib: 1, backups: 2}}\n", encoding="utf-8")
         self.log_file.write_bytes(FULL_LOG)
         self.log_file.with_suffix(".log.1").write_bytes(LOG_PREFIX + b"previous\n")
         self.log_file.with_suffix(".log.2").write_bytes(LOG_PREFIX + b"expired\n")
@@ -207,7 +228,8 @@ class RuntimeLoggingTest(unittest.TestCase):
         self.assertEqual(self.log_file.with_suffix(".log.1").read_bytes(), FULL_LOG)
         self.assertEqual(self.log_file.with_suffix(".log.2").read_bytes(), LOG_PREFIX + b"previous\n")
         self.assertFalse(self.log_file.with_suffix(".log.10").exists())
-        self.assertTrue(alias.is_symlink())
+        if linked:
+            self.assertTrue(alias.is_symlink())
 
     def test_file_sink_failure_is_visible_even_with_error_level(self):
         config_path = self.directory / "fallback.yaml"

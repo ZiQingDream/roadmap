@@ -501,7 +501,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(pro
     });
     auto *fitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
     connect(fitShortcut, &QShortcut::activated, graph_, &GraphView::fitAll);
-    new QShortcut(QKeySequence(Qt::Key_F6), this, [this] {
+    auto *focusShortcut = new QShortcut(QKeySequence(Qt::Key_F6), this);
+    connect(focusShortcut, &QShortcut::activated, this, [this] {
         QWidget *center = page_ == 0 ? static_cast<QWidget *>(graph_) : stack_->currentWidget();
         QWidget *panes[] = {planDock_, center, followDock_, detailDock_};
         QWidget *focus = QApplication::focusWidget();
@@ -658,10 +659,10 @@ void MainWindow::buildToolbar() {
         button->setCheckable(true);
         button->setChecked(index == 0);
         pages_->addButton(button, index);
+        connect(button, &QPushButton::clicked, this, [this, index] { setPage(index); });
         switchLayout->addWidget(button);
         view->addAction(names.at(index), this, [this, index] { setPage(index); })->setShortcut(QKeySequence(Qt::CTRL | (Qt::Key_1 + index)));
     }
-    connect(pages_, &QButtonGroup::idClicked, this, &MainWindow::setPage);
     topLayout->addWidget(switcher, 0, 1);
 
     auto *actions = new QWidget(top);

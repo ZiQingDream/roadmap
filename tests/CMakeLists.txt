@@ -9,5 +9,10 @@ add_test(NAME runtime-logging
 
 set_tests_properties(workbench-e2e PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 set_tests_properties(runtime-logging PROPERTIES TIMEOUT 90)
+if(WIN32)
+    # Qt's offscreen platform uses FreeType instead of the Windows font database.
+    set_property(TEST workbench-e2e runtime-logging APPEND PROPERTY
+        ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+endif()
 
 add_subdirectory(project_logging)
