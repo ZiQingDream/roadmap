@@ -104,6 +104,28 @@ void showError(QDialog *dialog, const QString &message) {
 
 }  // namespace
 
+QString createPlanDialog(QWidget *parent, Project *project) {
+    auto *body = new QWidget;
+    auto *form = new QVBoxLayout(body);
+    auto *name = new QLineEdit(body);
+    auto *label = new QLabel(QStringLiteral("名称"), body);
+    label->setBuddy(name);
+    form->addWidget(label);
+    form->addWidget(name);
+    const DialogParts parts = formDialog(parent, QStringLiteral("新建计划"), body, QStringLiteral("创建"), true);
+    QString id;
+    name->setFocus();
+    QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [&] {
+        QString error;
+        id = project->createPlan(name->text(), &error);
+        if (id.isEmpty()) showError(parts.dialog, error);
+        else parts.dialog->accept();
+    });
+    parts.dialog->exec();
+    delete parts.dialog;
+    return id;
+}
+
 void createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
                       const QPointF &position) {
     const QString canvas = project->scope();

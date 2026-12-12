@@ -1,3 +1,4 @@
+#include "canvasfile.hpp"
 #include "mainwindow.hpp"
 #include "theme.hpp"
 
@@ -14,6 +15,7 @@
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTabBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -30,6 +32,13 @@ QPushButton *button(QWidget &scope, const QString &name) {
             return candidate;
     }
     return nullptr;
+}
+
+QPushButton *visiblePlan(MainWindow &window, const QString &name) {
+    auto *plan = button(window, name);
+    if (!plan || plan->objectName() != QStringLiteral("planButton")) return nullptr;
+    const QPoint center = plan->rect().center();
+    return window.childAt(plan->mapTo(&window, center)) == plan ? plan : nullptr;
 }
 
 void triggerCommand(MainWindow &window, const QKeySequence &shortcut) {
@@ -199,8 +208,43 @@ class WorkbenchE2E : public QObject {
     Q_OBJECT
 
 private slots:
-    void createFromCanvasContextMenu() {
+    void startsWithEmptyCanvas() {
         MainWindow window;
+        show(window);
+        QCOMPARE(window.windowTitle(), QStringLiteral("未命名项目 — 项目路线图工作台"));
+        auto *sidebar = window.findChild<QScrollArea *>(QStringLiteral("planScroll"));
+        QVERIFY(sidebar && sidebar->widget()->findChildren<QPushButton *>().isEmpty());
+        const auto newPlan = QStringLiteral("新建计划");
+        QVERIFY(button(window, newPlan));
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("empty.json"));
+        canvasFileDialog(window, true, path);
+        QString error;
+        const auto saved = CanvasFile::open(path, &error);
+        QVERIFY2(saved.project, qPrintable(error));
+        QVERIFY(saved.project->plans().isEmpty());
+        QVERIFY(saved.project->listIds(QStringLiteral("all")).isEmpty());
+        QVERIFY(saved.project->scope().isEmpty());
+        QVERIFY(saved.project->selectedId().isEmpty());
+        QVERIFY(saved.cameras.isEmpty());
+
+        withDialog(newPlan, [&] { click(window, newPlan); }, [](QDialog &dialog) {
+            typeName(dialog, "First plan");
+            click(dialog, QStringLiteral("创建"));
+        });
+        QTRY_VERIFY(visiblePlan(window, QStringLiteral("First plan")));
+        createFromToolbar(window, QStringLiteral("任务"), "First task");
+        click(window, QStringLiteral("任务清单"));
+        auto *table = window.findChild<QTableWidget *>();
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(cellFor(*table, QStringLiteral("First task"), 1), QStringLiteral("First plan"));
+    }
+
+    void createFromCanvasContextMenu() {
+        MainWindow window(Project::InitialContent::Sample);
         show(window);
         auto *canvas = window.findChild<QGraphicsView *>();
         QVERIFY(canvas && canvas->isVisible());
@@ -220,7 +264,7 @@ private slots:
     }
 
     void createEditUndoAndRedoTask() {
-        MainWindow window;
+        MainWindow window(Project::InitialContent::Sample);
         show(window);
         const auto task = QStringLiteral("Release checklist");
         const auto renamed = QStringLiteral("Updated checklist");
@@ -247,7 +291,7 @@ private slots:
     }
 
     void crossPlanDependencyAndMilestone() {
-        MainWindow window;
+        MainWindow window(Project::InitialContent::Sample);
         show(window);
         const auto review = QStringLiteral("安全评审");
         const auto milestone = QStringLiteral("发布验收");
@@ -297,7 +341,7 @@ private slots:
         const auto milestone = QStringLiteral("Saved milestone");
 
         {
-            MainWindow window;
+            MainWindow window(Project::InitialContent::Sample);
             show(window);
             createFromToolbar(window, QStringLiteral("任务"), "Saved task");
             createFromToolbar(window, QStringLiteral("里程碑"), "Saved milestone");

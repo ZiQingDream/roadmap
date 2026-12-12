@@ -34,7 +34,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(Project::InitialContent content = Project::InitialContent::Empty, QWidget *parent = nullptr);
     void setPage(int index);
     void openScope(const QString &scope);
 
@@ -57,6 +57,7 @@ private:
     void locate(const QString &id, bool switchPlan);
     void openSearch();
     void returnToCanvas();
+    void createPlan();
     void openCanvas();
     bool saveCanvas(bool choosePath);
     void exportCanvas();
@@ -83,6 +84,7 @@ private:
     TaskListPanel *list_ = nullptr;
     TimelinePanel *timeline_ = nullptr;
     QStackedWidget *stack_ = nullptr;
+    QWidget *emptyPage_ = nullptr;
     QDockWidget *planDock_ = nullptr;
     QDockWidget *followDock_ = nullptr;
     QDockWidget *detailDock_ = nullptr;
@@ -98,6 +100,10 @@ private:
     QAction *lightAction_ = nullptr;
     QAction *darkAction_ = nullptr;
     QAction *resetAction_ = nullptr;
+    QAction *createPlanAction_ = nullptr;
+    QAction *createTaskAction_ = nullptr;
+    QAction *createMilestoneAction_ = nullptr;
+    QAction *exportAction_ = nullptr;
     QPushButton *createButton_ = nullptr;
     QPushButton *themeButton_ = nullptr;
     QPushButton *followDockButton_ = nullptr;

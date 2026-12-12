@@ -5,6 +5,7 @@
 
 #include <QWidget>
 
+QString createPlanDialog(QWidget *parent, Project *project);
 void createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
                       const QPointF &position);
 QString searchNodesDialog(QWidget *parent, Project *project);

@@ -162,7 +162,7 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
     }
     if (!json.value("positions").isObject()) return invalid(QStringLiteral("画布坐标格式不正确。"));
 
-    auto project = std::unique_ptr<Project>(new Project(Empty{}));
+    auto project = std::make_unique<Project>();
     project->title_ = title;
     QSet<QString> planIds;
     for (const QJsonValue &value : json.value("plans").toArray()) {
@@ -283,17 +283,20 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     result.project = Project::fromJson(root.value("project").toObject(), &projectError);
     if (!result.project) return invalid("validate", "invalid_project_data", projectError);
     const auto view = root.value("view").toObject();
-    const QString activeScope = view.value("activeScope").toString();
+    const auto activeScope = view.value("activeScope");
     const auto selectedId = view.value("selectedId");
     const auto cameras = view.value("cameras");
-    if (!result.project->hasScope(activeScope) || !selectedId.isString() || !cameras.isObject())
+    const QString scope = activeScope.toString();
+    const bool validScope = activeScope.isString() && (result.project->hasScope(scope)
+        || (scope.isEmpty() && result.project->plans().isEmpty()));
+    if (!validScope || !selectedId.isString() || !cameras.isObject())
         return invalid("validate", "invalid_view", QStringLiteral("当前画布或视角数据无效。"));
     if (!selectedId.toString().isEmpty()) {
         const auto *node = result.project->node(selectedId.toString());
         if (!node || node->archived)
             return invalid("validate", "invalid_selection", QStringLiteral("当前选中的节点无效。"));
     }
-    result.project->setScope(activeScope);
+    result.project->setScope(scope);
     result.project->setSelectedId(selectedId.toString());
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
@@ -316,8 +319,10 @@ bool CanvasFile::save(const QString &path, const Project &project,
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;
-    for (auto it = cameras.cbegin(); it != cameras.cend(); ++it)
-        byScope.insert(it.key(), QJsonObject{{"scale", it->scale}, {"center", writePoint(it->center)}});
+    for (auto it = cameras.cbegin(); it != cameras.cend(); ++it) {
+        if (project.hasScope(it.key()))
+            byScope.insert(it.key(), QJsonObject{{"scale", it->scale}, {"center", writePoint(it->center)}});
+    }
     const QJsonObject view{{"activeScope", project.scope()}, {"selectedId", project.selectedId()}, {"cameras", byScope}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
                            {"project", project.toJson()}, {"view", view}};

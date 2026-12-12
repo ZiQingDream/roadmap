@@ -45,7 +45,7 @@ private slots:
     void cleanup() { qInstallMessageHandler(previousHandler_); }
 
     void taskStatusAndMilestoneReversion() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString task = QStringLiteral("T-SEC");
         const QString milestone = QStringLiteral("M-RELEASE");
         QVERIFY(project.setStatus(task, QStringLiteral("done"), false, nullptr, nullptr) == Project::StatusResult::Ok);
@@ -59,7 +59,7 @@ private slots:
     }
 
     void nodeEditsAndFollowUpsKeepTextInTheProject() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString title = QStringLiteral("private-title-c69e");
         const QString id = project.createNode(title, QStringLiteral("task"), QStringLiteral("release"), {},
                                               QStringLiteral("release"), QPointF(40, 60), nullptr);
@@ -83,7 +83,7 @@ private slots:
     }
 
     void dependencyPreviewAndOtherNoOpsStayQuiet() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         QVERIFY(!project.dependencyError(QStringLiteral("M-RELEASE"), QStringLiteral("T-SEC")).isEmpty());
         QVERIFY(!project.undo(nullptr));
         QVERIFY(!project.redo(nullptr));
@@ -93,7 +93,7 @@ private slots:
     }
 
     void duplicateStatusRequestsKeepExistingResultsAndHistoryWithoutLogs() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString launch = QStringLiteral("T-LAUNCH");
         const QString milestone = QStringLiteral("M-RELEASE");
         const QString done = QStringLiteral("done");
@@ -114,7 +114,7 @@ private slots:
     }
 
     void dependencyRejectionAndCommandReplay() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString from = QStringLiteral("T-ROLL");
         const QString to = QStringLiteral("T-SEC");
         QVERIFY(project.addEdge(from, to, nullptr));
@@ -135,7 +135,7 @@ private slots:
     }
 
     void redoLogsMilestoneReversionAndRiskClear() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString blocker = QStringLiteral("T-SEC");
         const QString milestone = QStringLiteral("M-RELEASE");
         const QString launch = QStringLiteral("T-LAUNCH");
@@ -167,7 +167,7 @@ private slots:
     }
 
     void undoRejectionAndReset() {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const QString milestone = project.createNode(QStringLiteral("private-milestone"), QStringLiteral("milestone"),
                                                      QStringLiteral("release"), {}, QStringLiteral("release"),
                                                      QPointF(40, 60), nullptr);

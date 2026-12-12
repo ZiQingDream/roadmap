@@ -276,8 +276,8 @@ QString chooseSavePath(QWidget *parent, const QString &title, const QString &sug
 
 }  // namespace
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(project_.toJson()) {
-    setWindowTitle(QStringLiteral("产品发布 — 发布计划 — 项目路线图工作台"));
+MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
+    : QMainWindow(parent), project_(content), savedProject_(project_.toJson()) {
     resize(1440, 900);
     setMinimumSize(1024, 680);
     buildToolbar();
@@ -331,12 +331,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(pro
     auto *create = createButton_;
     auto *createMenu = new QMenu(create);
     create->setMenu(createMenu);
-    createMenu->addAction(QStringLiteral("任务…"), this, [this] {
+    createTaskAction_ = createMenu->addAction(QStringLiteral("任务…"), this, [this] {
         createNodeDialog(this, &project_, QStringLiteral("task"), {}, graph_->newNodePosition());
     });
-    createMenu->addAction(QStringLiteral("里程碑…"), this, [this] {
+    createMilestoneAction_ = createMenu->addAction(QStringLiteral("里程碑…"), this, [this] {
         createNodeDialog(this, &project_, QStringLiteral("milestone"), {}, graph_->newNodePosition());
     });
+    createMenu->addSeparator();
+    createMenu->addAction(createPlanAction_);
     auto *addEdge = makeButton(QStringLiteral("新增依赖"), QStringLiteral("secondary"), graphActions_);
     bindIcon(addEdge, SketchIcon::Link);
     addEdge->setToolTip(QStringLiteral("可在图中拖动右侧连接点到后续节点的左侧连接点，或在表单中选择节点"));
@@ -394,6 +396,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(pro
     stack_->addWidget(graphPage);
     stack_->addWidget(list_);
     stack_->addWidget(timeline_);
+    emptyPage_ = new QWidget(stack_);
+    auto *emptyLayout = new QVBoxLayout(emptyPage_);
+    auto *emptyMessage = new QLabel(QStringLiteral("当前项目还没有计划"), emptyPage_);
+    emptyMessage->setFont(appFont(12));
+    auto *firstPlan = makeButton(QStringLiteral("新建计划"), QStringLiteral("primary"), emptyPage_);
+    connect(firstPlan, &QPushButton::clicked, createPlanAction_, &QAction::trigger);
+    emptyLayout->addStretch();
+    emptyLayout->addWidget(emptyMessage, 0, Qt::AlignHCenter);
+    emptyLayout->addWidget(firstPlan, 0, Qt::AlignHCenter);
+    emptyLayout->addStretch();
+    stack_->addWidget(emptyPage_);
     boardLayout->addWidget(stack_);
     workspaceLayout->addWidget(board, 1);
     status_ = new QStatusBar(workspace);
@@ -525,10 +538,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), savedProject_(pro
 void MainWindow::buildToolbar() {
     auto *menu = new QMenu(this);
     auto *file = menu->addMenu(QStringLiteral("文件"));
+    createPlanAction_ = file->addAction(QStringLiteral("新建计划…"), this, &MainWindow::createPlan);
+    file->addSeparator();
     file->addAction(QStringLiteral("打开画布…"), this, &MainWindow::openCanvas)->setShortcut(QKeySequence::Open);
     file->addAction(QStringLiteral("保存画布"), this, [this] { saveCanvas(false); })->setShortcut(QKeySequence::Save);
     file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); })->setShortcut(QKeySequence::SaveAs);
-    file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
+    exportAction_ = file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
     file->addSeparator();
     resetAction_ = file->addAction(QStringLiteral("重置示例"), this, [this] {
         auto box = new QMessageBox(QMessageBox::Warning, QStringLiteral("重置示例"),
@@ -842,15 +857,18 @@ void MainWindow::rebuildPlanButtons() {
         button->setCount(project_.listIds(id).size());
         plans_->addButton(button);
         planLayout_->addWidget(button);
+        button->show();
         button->setChecked(id == project_.scope());
         connect(button, &QPushButton::clicked, this, [this, id] { openScope(id); });
     };
     for (const auto &plan : project_.plans()) add(plan.first, plan.second, SketchIcon::Page);
-    auto *rule = new QFrame;
-    rule->setObjectName(QStringLiteral("planRule"));
-    rule->setFixedHeight(1);
-    planLayout_->addWidget(rule);
-    add(QStringLiteral("all"), QStringLiteral("总图"), SketchIcon::Grid);
+    if (!project_.plans().isEmpty()) {
+        auto *rule = new QFrame;
+        rule->setObjectName(QStringLiteral("planRule"));
+        rule->setFixedHeight(1);
+        planLayout_->addWidget(rule);
+        add(QStringLiteral("all"), QStringLiteral("总图"), SketchIcon::Grid);
+    }
     auto *scroll = planDock_->findChild<QScrollArea *>(QStringLiteral("planScroll"));
     scroll->setFixedHeight(qMin(210, planLayout_->sizeHint().height()));
 }
@@ -904,21 +922,26 @@ void MainWindow::applyTheme(const Theme &theme) {
 
 void MainWindow::refreshChrome() {
     const QString scope = project_.scopeTitle();
+    const bool hasPlan = !project_.scope().isEmpty();
     projectTitle_->setText(project_.title());
     projectTitle_->setToolTip(project_.title());
     const bool all = project_.scope() == QLatin1String("all");
-    pageTitle_->setText(all ? project_.title() : scope);
+    pageTitle_->setText(hasPlan && !all ? scope : project_.title());
     pageLabel_->setText(page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
                          : all ? QStringLiteral("项目总图") : QStringLiteral("计划图"));
-    setWindowTitle(QStringLiteral("%1 — %2 — 项目路线图工作台").arg(project_.title(), scope));
+    setWindowTitle(QStringLiteral("%1 — 项目路线图工作台")
+                       .arg(hasPlan ? project_.title() + QStringLiteral(" — ") + scope : project_.title()));
     for (auto *button : plans_->buttons()) {
         const auto id = button->property("scope").toString();
         button->setChecked(id == project_.scope());
         static_cast<PlanButton *>(button)->setCount(project_.listIds(id).size());
     }
     if (QAbstractButton *page = pages_->button(page_)) page->setChecked(true);
-    createButton_->setEnabled(page_ != 2);
-    graphActions_->setVisible(page_ == 0);
+    stack_->setCurrentWidget(page_ == 0 && !hasPlan ? emptyPage_ : stack_->widget(page_));
+    createTaskAction_->setEnabled(hasPlan && page_ != 2);
+    createMilestoneAction_->setEnabled(hasPlan && page_ != 2);
+    exportAction_->setEnabled(hasPlan);
+    graphActions_->setVisible(page_ == 0 && hasPlan);
     const auto summary = project_.metrics(project_.scope());
     progressTitle_->setText(all ? QStringLiteral("项目进度") : QStringLiteral("计划进度"));
     progressValue_->setText(summary.completeTotal
@@ -940,7 +963,9 @@ void MainWindow::refreshDetailActions() {
 void MainWindow::refreshStatus() {
     const int selected = graph_ ? graph_->selectionCount() : 0;
     QString message;
-    if (page_ == 0) {
+    if (page_ == 0 && project_.scope().isEmpty()) {
+        message.clear();
+    } else if (page_ == 0) {
         message = QStringLiteral("%1 个可见节点 · %2 条依赖").arg(graph_->nodeCount()).arg(graph_->edgeCount());
         if (selected > 1) message += QStringLiteral(" · 已选 %1 个节点").arg(selected);
         message += QStringLiteral("    拖动空白平移 · Ctrl+拖动框选 · 滚轮缩放");
@@ -950,6 +975,16 @@ void MainWindow::refreshStatus() {
         message = QStringLiteral("只读 · 点选节点查看详情");
     }
     status_->showMessage(message);
+}
+
+void MainWindow::createPlan() {
+    const QString id = createPlanDialog(this, &project_);
+    if (id.isEmpty()) return;
+    project_.setSelectedId({});
+    openScope(id);
+    rebuildPlanButtons();
+    setPage(0);
+    graph_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::openCanvas() {
@@ -1095,13 +1130,12 @@ void MainWindow::openScope(const QString &scope) {
 }
 
 void MainWindow::setPage(int index) {
-    if (index < 0 || index >= stack_->count()) return;
+    if (!pages_->button(index)) return;
     page_ = index;
-    stack_->setCurrentIndex(index);
-    if (index == 0) graph_->showReady();
     detail_->setReadOnly(index == 2);
     follow_->setReadOnly(index == 2);
     refreshChrome();
+    if (index == 0 && !project_.scope().isEmpty()) graph_->showReady();
     refreshStatus();
 }
 

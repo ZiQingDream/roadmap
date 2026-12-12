@@ -28,11 +28,10 @@ QString logStatus(const QString &status) {
 
 }  // namespace
 
-Project::Project(QObject *parent) : QObject(parent) {
-    loadSample();
+Project::Project(InitialContent content, QObject *parent) : QObject(parent) {
+    if (content == InitialContent::Sample) loadSample();
+    else today_ = QDate::currentDate();
 }
-
-Project::Project(Empty) : today_(QDate::currentDate()) {}
 
 void Project::loadSample() {
     today_ = QDate::currentDate();
@@ -104,6 +103,29 @@ void Project::setScope(const QString &scope) {
     if (scope_ == scope || !hasScope(scope)) return;
     scope_ = scope;
     emit changed();
+}
+
+QString Project::createPlan(const QString &name, QString *error) {
+    const QString title = name.trimmed();
+    if (title.isEmpty()) {
+        if (error) *error = QStringLiteral("请输入计划名称。");
+        qCWarning(projectLog) << "operation=plan.create result=rejected reason=empty_name";
+        return {};
+    }
+    const bool duplicate = std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &plan) {
+        return plan.second.trimmed() == title;
+    });
+    if (duplicate) {
+        if (error) *error = QStringLiteral("已有同名计划，请使用其他名称。");
+        qCWarning(projectLog) << "operation=plan.create result=rejected reason=duplicate_name";
+        return {};
+    }
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    plans_.append({id, title});
+    if (scope_.isEmpty()) scope_ = id;
+    qCInfo(projectLog).noquote() << QStringLiteral("operation=plan.create result=success plan_id=%1").arg(id);
+    emit changed();
+    return id;
 }
 
 void Project::replaceWith(Project &&project) {
@@ -183,7 +205,7 @@ QStringList Project::statusBadges(const QString &id) const {
 }
 
 bool Project::inScope(const Node &item, const QString &scope) const {
-    if (item.archived) return false;
+    if (item.archived || scope.isEmpty()) return false;
     if (scope == QLatin1String("all")) return true;
     if (scope == item.planId) return true;
     if (item.milestoneId == scope) return true;

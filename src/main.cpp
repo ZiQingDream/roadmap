@@ -52,7 +52,7 @@ int main(int argc, char *argv[]) {
     qCDebug(appLog, "operation=config.load result=success source=%s", config->source);
     qCInfo(appLog, "operation=app.start result=success");
     if (check) {
-        Project project;
+        Project project(Project::InitialContent::Sample);
         const auto release = project.metrics(QStringLiteral("release"));
         const auto platform = project.metrics(QStringLiteral("platform"));
         const auto all = project.metrics(QStringLiteral("all"));
@@ -70,7 +70,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    MainWindow window;
+    MainWindow window(scope.isEmpty() ? Project::InitialContent::Empty : Project::InitialContent::Sample);
     if (!scope.isEmpty()) window.openScope(scope);
     if (page != 0) window.setPage(page);
     window.show();

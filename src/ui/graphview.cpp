@@ -464,7 +464,7 @@ void GraphView::restoreCamera(const QTransform &transform, const QPointF &center
 
 QHash<QString, GraphView::Camera> GraphView::cameras() const {
     auto result = cameras_;
-    if (ready_) result.insert(scope_, {transform().m11(), cameraCenter()});
+    if (ready_ && !scope_.isEmpty()) result.insert(scope_, {transform().m11(), cameraCenter()});
     return result;
 }
 

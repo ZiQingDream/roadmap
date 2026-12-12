@@ -93,7 +93,8 @@ public:
 
     enum class StatusResult { Ok, Blocked, Rejected };
 
-    explicit Project(QObject *parent = nullptr);
+    enum class InitialContent { Empty, Sample };
+    explicit Project(InitialContent content = InitialContent::Empty, QObject *parent = nullptr);
 
     QString title() const { return title_; }
     QDate today() const { return today_; }
@@ -102,6 +103,7 @@ public:
     bool hasScope(const QString &scope) const;
     void setScope(const QString &scope);
     QVector<QPair<QString, QString>> plans() const { return plans_; }
+    QString createPlan(const QString &name, QString *error);
 
     QString selectedId() const { return selectedId_; }
     void setSelectedId(const QString &id);
@@ -168,8 +170,6 @@ signals:
     void undoStateChanged();
 
 private:
-    struct Empty {};
-    explicit Project(Empty);
     void loadSample();
     void rebuild();
     using NodeState = QPair<QString, bool>;
@@ -187,9 +187,9 @@ private:
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
     QPointF freePosition(const QString &scope, const QString &plan, const QPointF &start) const;
 
-    QString title_ = QStringLiteral("产品发布");
+    QString title_ = QStringLiteral("未命名项目");
     QDate today_;
-    QString scope_ = QStringLiteral("release");
+    QString scope_;
     QString selectedId_;
     QVector<QPair<QString, QString>> plans_;
     QVector<Node> nodes_;
