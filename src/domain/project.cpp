@@ -31,6 +31,12 @@ bool doneStatus(const QString &status) {
     return status == QLatin1String("done");
 }
 
+Project::Node editSnapshot(Project::Node node) {
+    // Release the shared history without detaching and copying its entries on clear().
+    node.history = QVector<Project::History>();
+    return node;
+}
+
 QString pairKey(const QString &from, const QString &to) {
     return from + QLatin1Char('>') + to;
 }
@@ -832,8 +838,7 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     if (risk && !edit.force)
         return reject(QLatin1String("blocked"), QStringLiteral("前置尚未完成，请确认是否风险完成。"));
 
-    Node before = *item;
-    before.history.clear();
+    const auto before = editSnapshot(*item);
     const int historySize = item->history.size();
     item->title = edit.title.trimmed();
     item->owner = edit.owner.trimmed();
@@ -848,15 +853,14 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     if (!changeStatus && historySize == item->history.size()) return true;
     StateChanges changes;
     normalizeCommand(changes);
-    Node after = *item;
-    after.history.clear();
+    const auto after = editSnapshot(*item);
     recordCommand(QStringLiteral("编辑 %1").arg(item->title), "node.edit", QStringLiteral("node_id=%1").arg(id),
                   [this, id, before, after, changes = std::move(changes)](bool undoing, QString *) mutable -> const char * {
         auto *current = node(id);
         if (!current || current->archived) return "node_not_found";
         const auto &target = undoing ? before : after;
         const auto &previous = undoing ? after : before;
-        const auto old = *current;
+        const auto old = editSnapshot(*current);
         // Follow-up records are independent of property edits and can update the same date later.
         if (current->followUp == previous.followUp) current->followUp = target.followUp;
         current->title = target.title;

@@ -108,8 +108,10 @@ bool readNode(const QJsonObject &object, Project::Node &node) {
     if (!riskAccepted.isBool() || !archived.isBool() || !history.isArray()) return false;
     node.riskAccepted = riskAccepted.toBool();
     node.archived = archived.toBool();
-    node.history.reserve(history.toArray().size());
-    for (const QJsonValue &value : history.toArray()) {
+    const auto entries = history.toArray();
+    // Keep 1% spare capacity so the first edit need not relocate a long event log.
+    node.history.reserve(entries.size() + entries.size() / 100);
+    for (const QJsonValue &value : entries) {
         auto event = historycodec::decode(value.toObject(), node.id);
         if (!event) return false;
         node.history.append(std::move(*event));
