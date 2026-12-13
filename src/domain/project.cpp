@@ -1,6 +1,7 @@
 #include "project.hpp"
 
 #include <chrono>
+#include <QDateTime>
 #include <QLoggingCategory>
 #include <QUuid>
 
@@ -885,7 +886,8 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
         return reject(QLatin1String("invalid_effort_increment"), QStringLiteral("投入以 0.5 天为最小单位。"));
     auto &entry = remember(id, Event::FollowUpRecorded);
     entry.text = result.toStdString();
-    entry.recordedOn = date(today_);
+    const auto instant = std::chrono::duration_cast<std::chrono::milliseconds>(entry.at.time_since_epoch());
+    entry.recordedOn = date(QDateTime::fromMSecsSinceEpoch(instant.count()).date());
     const auto scheduled = clearNext ? QDate() : next;
     if (clearNext || item->followUp != scheduled) {
         remember(id, Event::FollowUpChanged, Replay::None, dateValue(item->followUp), dateValue(scheduled));
@@ -941,18 +943,6 @@ void Project::rememberEdits(const Node &before, const Node &after, Replay replay
         remember(after.id, Event::MilestoneChanged, replay, before.milestone, after.milestone);
 }
 
-std::vector<roadmap::HistorySource> Project::riskSources(const QString &id, const QStringList &blockers) const {
-    std::vector<roadmap::HistorySource> sources;
-    const auto append = [&](const QString &before, const QString &owner) {
-        if (blockers.contains(before))
-            sources.push_back({{{before.toStdString()}, {owner.toStdString()}},
-                               path(before).toStdString(), path(owner).toStdString()});
-    };
-    for (const auto &before : predecessors(id)) append(before, id);
-    for (const auto &source : inheritedPredecessors(id)) append(source.first, source.second);
-    return sources;
-}
-
 void Project::normalizeCommand(StateChanges &changes, Replay replay) {
     QHash<QString, NodeState> previous;
     for (auto &item : nodes_) {
@@ -997,14 +987,17 @@ void Project::normalize(const QHash<QString, NodeState> *beforeCommand, Replay r
                                    statusValue(old.status), statusValue(info.status));
             entry.derived = !info.leaf;
         }
-        const bool sameBlockers = std::equal(old.blockers.cbegin(), old.blockers.cend(),
-                                             info.blockers.cbegin(), info.blockers.cend());
-        if (info.risk && (!old.risk || !sameBlockers || info.derivedRisk != old.derivedRisk)) {
+        const bool sameOrigins = std::equal(old.riskOrigins.cbegin(), old.riskOrigins.cend(),
+                                            info.riskOrigins.cbegin(), info.riskOrigins.cend());
+        if (info.risk && (!old.risk || !sameOrigins || info.derivedRisk != old.derivedRisk)) {
             const bool accepted = item.riskAccepted && (!old.risk || old.derivedRisk);
             auto &entry = remember(item.id, accepted ? Event::RiskAccepted : Event::RiskChanged, replay,
                                    old.risk, info.risk);
             entry.derived = !accepted;
-            entry.sources = riskSources(item.id, info.blockers);
+            for (const auto &origin : info.riskOrigins) {
+                entry.sources.push_back({{{origin.first.toStdString()}, {origin.second.toStdString()}},
+                                         path(origin.first).toStdString(), path(origin.second).toStdString()});
+            }
         } else if (!info.risk && old.risk) {
             const auto &history = std::as_const(item.history);
             auto previousRisk = std::find_if(history.crbegin(), history.crend(), [](const auto &entry) {
@@ -1095,6 +1088,13 @@ void Project::rebuild() {
         info.conflict = conflicts.contains(id);
         info.derivedRisk = !info.leaf || !item->riskAccepted;
         info.risk = !item->archived && doneStatus(info.status) && !info.blockers.isEmpty();
+        // A single blocker can still have several distinct declarations.
+        if (info.risk) {
+            for (const auto &from : predecessors(id))
+                if (info.blockers.contains(from)) info.riskOrigins.append({from, id});
+            for (const auto &source : inheritedPredecessors(id))
+                if (info.blockers.contains(source.first)) info.riskOrigins.append(source);
+        }
         for (const auto &next : dependents.value(id)) {
             if (--pending[next] == 0) ready.append(next);
         }

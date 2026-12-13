@@ -139,7 +139,10 @@ private slots:
         for (const auto &event : f.history(id)) {
             if (event.type == HistoryType::FollowUpRecorded) {
                 ++records;
-                QVERIFY(event.text == text && event.recordedOn == today);
+                const auto instant = std::chrono::duration_cast<std::chrono::milliseconds>(event.at.time_since_epoch());
+                const auto day = QDateTime::fromMSecsSinceEpoch(instant.count()).date();
+                const Date recorded{day.year(), day.month(), day.day()};
+                QVERIFY(event.text == text && event.recordedOn == recorded);
             } else if (event.type == HistoryType::EffortRecorded) {
                 ++efforts;
                 QVERIFY(event.effort && event.effort->date == today && event.effort->days == 0.5);
@@ -536,6 +539,11 @@ private slots:
         edit.confirmation = preview.error.impact->token;
         QVERIFY(tasks.editTask(edit));
         QVERIFY(edges.removeDependency({api, frontend}));
+        const auto reduced = f.history(integration).back();
+        QVERIFY(reduced.type == HistoryType::RiskChanged);
+        QCOMPARE(int(reduced.sources.size()), 2);
+        for (const auto &entry : reduced.sources)
+            QVERIFY(entry.source.declaredOn != frontend);
         QVERIFY(edges.removeDependency({api, page}));
         QVERIFY(edges.removeDependency({design, integration}));
         QVERIFY(!f.task(integration).analysis.risk);
