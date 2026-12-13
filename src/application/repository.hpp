@@ -1,6 +1,8 @@
 #pragma once
 
 #include "project.hpp"
+#include "browsing.hpp"
+#include "layout.hpp"
 #include <roadmap/application.hpp>
 
 namespace roadmap::detail {
@@ -12,6 +14,8 @@ struct CanvasCamera {
 
 struct ProjectDocument {
     std::unique_ptr<Project> project;
+    Browsing browsing;
+    Layout layout;
     QHash<QString, CanvasCamera> cameras;
     ListFolds listFolds;
 };

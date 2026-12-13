@@ -29,7 +29,7 @@ Change affected(const Project &model, ChangeKind kind, QStringList targets) {
     for (int i = 0; i < targets.size(); ++i) {
         const QString key = targets.at(i);
         add(model.node(key)->parentId);
-        for (const auto &child : model.canvasIds(key)) add(child);
+        for (const auto &child : model.childIds(key)) add(child);
         for (const auto &next : model.successors(key)) add(next);
         for (const auto &before : model.predecessors(key)) add(before);
     }
@@ -126,9 +126,11 @@ Result<TaskId> ProjectSession::createTask(const CreateTask &request) {
     }
     const auto defaults = editFields(fields);
     QString diagnostic;
-    const auto id = model_.createNode(defaults, plan, parentId, location.value, &diagnostic);
+    Project::Reversal reversal;
+    const auto id = model_.createNode(defaults, plan, parentId, reversal, &diagnostic);
     if (id.isEmpty()) return {{}, {ErrorCode::RuleViolation, "invalid_relations", "parent", diagnostic.toStdString()}};
-    publish(affected(model_, ChangeKind::TaskCreated, {id}));
+    document_.layout.place(id, location.value);
+    commit(affected(model_, ChangeKind::TaskCreated, {id}), std::move(reversal));
     return {{id.toStdString()}};
 }
 
@@ -158,11 +160,11 @@ Result<void> ProjectSession::submitEdit(const EditTask &request, const char *ope
         return {rejected(logKey, {ErrorCode::RuleViolation, "derived_status", "status", "父任务状态由子任务汇总。", {id}})};
     const auto impact = request.status == Status::Done ? confirmations_.completion(model_, id, operation) : std::nullopt;
     if (impact && impact->token != request.confirmation) return {rejected(logKey, Confirmations::required(*impact))};
-    const auto before = item->history.size();
+    Project::Reversal reversal;
     QString error;
-    if (!model_.editNode(key, editFields(request, impact.has_value()), &error))
+    if (!model_.editNode(key, editFields(request, impact.has_value()), reversal, &error))
         return {{ErrorCode::RuleViolation, "invalid_edit", "task", error.toStdString(), {id}}};
-    if (before != model_.node(key)->history.size()) publish(affected(model_, ChangeKind::TaskEdited, {key}));
+    if (reversal.apply) commit(affected(model_, ChangeKind::TaskEdited, {key}), std::move(reversal));
     return {};
 }
 
@@ -172,9 +174,10 @@ Result<void> ProjectSession::setMilestone(const TaskId &id, bool marked) {
     if (!item || item->archived) return {rejected("node.edit", missing(id))};
     if (item->milestone == marked) return {};
     QString error;
-    if (!model_.setMilestone(key, marked, &error))
+    Project::Reversal reversal;
+    if (!model_.setMilestone(key, marked, reversal, &error))
         return {{ErrorCode::RuleViolation, "invalid_edit", "milestone", error.toStdString(), {id}}};
-    publish(affected(model_, ChangeKind::TaskEdited, {key}));
+    commit(affected(model_, ChangeKind::TaskEdited, {key}), std::move(reversal));
     return {};
 }
 
@@ -185,8 +188,9 @@ Result<void> ProjectSession::checkDependency(const Dependency &edge) const {
 Result<void> ProjectSession::addDependency(const Dependency &edge) {
     const auto from = qt(edge.from);
     const auto to = qt(edge.to);
-    if (!model_.addEdge(from, to, nullptr)) return checkDependency(edge);
-    publish(affected(model_, ChangeKind::DependencyAdded, {from, to}));
+    Project::Reversal reversal;
+    if (!model_.addEdge(from, to, reversal, nullptr)) return checkDependency(edge);
+    commit(affected(model_, ChangeKind::DependencyAdded, {from, to}), std::move(reversal));
     return {};
 }
 
@@ -194,9 +198,10 @@ Result<void> ProjectSession::removeDependency(const Dependency &edge) {
     const auto from = qt(edge.from);
     const auto to = qt(edge.to);
     QString error;
-    if (!model_.removeEdge(from, to, &error))
+    Project::Reversal reversal;
+    if (!model_.removeEdge(from, to, reversal, &error))
         return {{ErrorCode::NotFound, "dependency_not_found", "dependency", error.toStdString(), {edge.from, edge.to}}};
-    publish(affected(model_, ChangeKind::DependencyRemoved, {from, to}));
+    commit(affected(model_, ChangeKind::DependencyRemoved, {from, to}), std::move(reversal));
     return {};
 }
 
@@ -227,11 +232,12 @@ Result<void> ProjectSession::moveBranch(const MoveBranch &request) {
     }
     QStringList roots{key};
     if (!item->parentId.isEmpty()) roots.append(item->parentId);
-    auto result = applyMove(request, target, location.value);
+    Project::Reversal reversal;
+    auto result = applyMove(request, target, location.value, reversal);
     if (!result) return result;
     auto change = affected(model_, ChangeKind::BranchMoved, roots);
     if (request.listMove) change.replayId = request.listMove->replayId;
-    publish(std::move(change));
+    commit(std::move(change), std::move(reversal), request.listMove);
     return {};
 }
 

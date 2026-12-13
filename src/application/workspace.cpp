@@ -1,11 +1,15 @@
 #include "session.hpp"
 #include "convert.hpp"
 
+#include <QLoggingCategory>
+
 #include <algorithm>
 
 namespace roadmap::detail {
 
 namespace {
+Q_LOGGING_CATEGORY(workspaceLog, "roadmap.project")
+
 Canvas canvasId(const Project &model, const QString &key) {
     if (model.hasScope(key)) return PlanId{key.toStdString()};
     return TaskId{key.toStdString()};
@@ -35,7 +39,7 @@ std::vector<TaskId> ordered(const QSet<QString> &set) {
 
 ViewState ProjectSession::state() const {
     ViewState view;
-    const auto &browsing = model_.browsing();
+    const auto &browsing = document_.browsing;
     if (!browsing.activePlan.isEmpty()) view.activePlan = PlanId{browsing.activePlan.toStdString()};
     for (const auto &plan : model_.plans()) {
         const auto key = browsing.lastCanvas.value(plan.first, plan.first);
@@ -65,7 +69,7 @@ Result<void> ProjectSession::setState(const ViewState &view) {
         auto &entry = next.selections[canvasKey(canvas)];
         entry.primary = qt(selected.primary);
         for (const auto &id : selected.ids) {
-            if (!model_.visibleOnCanvas(canvasKey(canvas), qt(id)) || entry.ids.contains(qt(id)))
+            if (!model_.isDirectChild(canvasKey(canvas), qt(id)) || entry.ids.contains(qt(id)))
                 return invalidView("selections");
             entry.ids.insert(qt(id));
         }
@@ -88,7 +92,7 @@ Result<void> ProjectSession::setState(const ViewState &view) {
             folds[qt(plan)].insert(qt(id));
         }
     }
-    model_.browsing() = std::move(next);
+    document_.browsing = std::move(next);
     document_.cameras = std::move(cameras);
     document_.listFolds = std::move(folds);
     return {};
@@ -97,20 +101,20 @@ Result<void> ProjectSession::setState(const ViewState &view) {
 Result<Point> ProjectSession::position(const TaskId &id) const {
     const auto *node = model_.node(qt(id));
     if (!node || node->archived) return {{}, missing(id)};
-    const auto point = model_.position(node->containingCanvas(), node->id);
+    const auto point = document_.layout.position(node->containerId(), node->id);
     return {{point.x(), point.y()}};
 }
 
 std::optional<Point> ProjectSession::samplePosition(const TaskId &id) const {
     const auto *node = model_.node(qt(id));
     if (!node || node->archived) return {};
-    auto result = model_.samplePosition(node->containingCanvas(), node->id);
+    auto result = Layout::samplePosition(node->containerId(), node->id);
     if (!result) return {};
     return Point{result->x(), result->y()};
 }
 
 Result<QPointF> ProjectSession::placement(const QString &canvas, const std::optional<Point> &requested) const {
-    const QPointF pos = requested ? QPointF(requested->x, requested->y) : model_.freePosition(canvas);
+    const QPointF pos = requested ? QPointF(requested->x, requested->y) : document_.layout.freePosition(canvas, model_.childIds(canvas));
     if (!validPoint(pos)) return {{}, {ErrorCode::InvalidArgument, "invalid_position", "position", "画布坐标无效。"}};
     return {pos};
 }
@@ -120,7 +124,7 @@ Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, 
         return {{ErrorCode::InvalidArgument, "invalid_layout_action", "action"}};
     Change change{ChangeKind::Layout};
     QSet<QString> seen;
-    QHash<QString, QPointF> points;
+    QHash<QString, QPointF> points, before;
     for (const auto &move : positions) {
         const auto *node = model_.node(qt(move.id));
         if (!node || node->archived) return {missing(move.id)};
@@ -130,7 +134,9 @@ Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, 
         const QPointF point{move.position.x, move.position.y};
         if (!validPoint(point))
             return {{ErrorCode::InvalidArgument, "invalid_position", "position", "画布坐标无效。", {move.id}}};
-        if (point == model_.position(node->containingCanvas(), node->id)) continue;
+        const auto saved = document_.layout.position(node->containerId(), node->id);
+        if (point == saved) continue;
+        before.insert(node->id, saved);
         points.insert(node->id, point);
         const PlanId plan{node->planId.toStdString()};
         if (std::find(change.plans.begin(), change.plans.end(), plan) == change.plans.end())
@@ -138,9 +144,16 @@ Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, 
         change.tasks.push_back(move.id);
     }
     if (points.isEmpty()) return {};
-    model_.moveNodes(points);
-    model_.commands().next(true)->step.action = action;
-    publish(std::move(change));
+    const QString context = QStringLiteral("node_count=%1").arg(points.size());
+    auto apply = [this, before = std::move(before), points = std::move(points)](bool undoing, QString *) {
+        const auto &coordinates = undoing ? before : points;
+        for (auto it = coordinates.cbegin(); it != coordinates.cend(); ++it)
+            document_.layout.place(it.key(), it.value());
+        return nullptr;
+    };
+    apply(false, nullptr);
+    qCDebug(workspaceLog).noquote() << QStringLiteral("operation=layout.move result=success %1").arg(context);
+    commit(std::move(change), {"layout.move", context, std::move(apply)}, {}, action);
     return {};
 }
 
@@ -151,7 +164,8 @@ void restoreFolds(ListFolds &folds, const QString &plan, const std::vector<TaskI
 }
 }  // namespace
 
-Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString &target, const QPointF &point) {
+Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString &target, const QPointF &point,
+                                       Project::Reversal &reversal) {
     if (request.listMove) {
         // The caller's regular folds can still contain a parent about to become
         // a leaf. Clean those references after recomputation, never during preview.
@@ -166,17 +180,43 @@ Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString 
             }
         }
     }
+    const auto id = qt(request.id);
+    const auto previous = model_.containerOf(id);
+    const auto original = document_.layout.position(previous, id);
     QString error;
-    if (!model_.moveBranch(qt(request.id), target, point, &error, request.navigate && !request.listMove))
+    if (!model_.moveBranch(id, target, reversal, &error))
         return {{ErrorCode::RuleViolation, "invalid_relations", "parent", error.toStdString(), {request.id}}};
-    if (request.listMove) {
-        model_.commands().next(true)->list = request.listMove;
-        restoreFolds(document_.listFolds, qt(request.plan), request.listMove->after);
-    }
+    const auto place = [this, id, previous, target, plan = qt(request.plan), original, point,
+                        navigate = request.navigate && !request.listMove](bool undoing) {
+        auto &view = document_.browsing;
+        document_.layout.place(id, undoing ? original : point);
+        view.forgetSelection(undoing ? target : previous, id);
+        if (!navigate) return;
+        const auto &canvas = undoing ? previous : target;
+        view.activePlan = plan;
+        view.lastCanvas.insert(plan, canvas);
+        view.selections.insert(canvas, {id, {id}});
+    };
+    place(false);
+    // Apply the workspace part only once the corresponding graph change succeeds.
+    reversal.apply = [reparent = std::move(reversal.apply), place](bool undoing, QString *failure) -> const char * {
+        if (auto reason = reparent(undoing, failure)) return reason;
+        place(undoing);
+        return nullptr;
+    };
+    if (request.listMove) restoreFolds(document_.listFolds, qt(request.plan), request.listMove->after);
     return {};
 }
 
 void ProjectSession::finishWorkspace(const Change &change) {
+    if (change.kind == ChangeKind::TaskCreated && change.replay == Replay::Undo) {
+        const auto *item = model_.node(qt(change.tasks.front()));
+        auto &view = document_.browsing;
+        const auto container = item->containerId();
+        view.forgetSelection(container, item->id);
+        if (view.lastCanvas.value(item->planId) == item->id)
+            view.lastCanvas.insert(item->planId, container);
+    }
     if (change.hierarchy) {
         for (auto it = document_.cameras.begin(); it != document_.cameras.end();) {
             const auto *task = model_.node(it.key());
@@ -194,25 +234,25 @@ void ProjectSession::finishWorkspace(const Change &change) {
             if (it->isEmpty()) document_.listFolds.erase(it);
         }
     }
-    if (change.replay != Replay::None || change.kind == ChangeKind::PlanCreated ||
-        change.kind == ChangeKind::FollowUpRecorded) return;
-    auto *command = model_.commands().next(true);
-    if (!command || command->change) return;
-    command->step.kind = change.kind;
-    if ((change.kind == ChangeKind::TaskCreated || change.kind == ChangeKind::TaskEdited) && !change.tasks.empty()) {
-        if (const auto *task = model_.node(qt(change.tasks.front())))
-            command->step.title = task->title.toStdString();
-    }
-    command->change = change;
+}
+
+void ProjectSession::commit(Change change, Project::Reversal reversal, std::optional<ListMove> list,
+                            LayoutAction action) {
+    UndoStep step{change.kind, {}, action};
+    if (change.kind == ChangeKind::TaskCreated || change.kind == ChangeKind::TaskEdited)
+        step.title = model_.node(qt(change.tasks.front()))->title.toStdString();
+    commands_.append({reversal.operation, std::move(reversal.context), std::move(reversal.apply),
+                      std::move(step), change, std::move(list)});
+    publish(std::move(change));
 }
 
 std::optional<UndoStep> ProjectSession::undoStep() const {
-    const auto *command = model_.commands().next(true);
+    const auto *command = commands_.next(true);
     return command ? std::make_optional(command->step) : std::nullopt;
 }
 
 std::optional<UndoStep> ProjectSession::redoStep() const {
-    const auto *command = model_.commands().next(false);
+    const auto *command = commands_.next(false);
     return command ? std::make_optional(command->step) : std::nullopt;
 }
 
@@ -220,14 +260,24 @@ Result<void> ProjectSession::undo() { return replay(true); }
 Result<void> ProjectSession::redo() { return replay(false); }
 
 Result<void> ProjectSession::replay(bool undoing) {
-    const auto *command = model_.commands().next(undoing);
-    if (!command || !command->change)
+    const auto *command = commands_.next(undoing);
+    if (!command)
         return {{ErrorCode::RuleViolation, undoing ? "nothing_to_undo" : "nothing_to_redo"}};
     QString error;
-    if (!model_.replayCommand(undoing, &error))
+    const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
+    const auto operation = QLatin1String(command->operation);
+    const QString context = command->context;
+    if (const char *reason = model_.validateRelations(&error) ? command->apply(undoing, &error) : "invalid_relations") {
+        qCWarning(workspaceLog).noquote()
+            << QStringLiteral("operation=%1 result=rejected command=%2 %3 reason=%4")
+                   .arg(action, operation, context, QLatin1String(reason));
         return {{ErrorCode::RuleViolation, "replay_rejected", {}, error.toStdString(),
-                 command->change->tasks, command->change->plans}};
-    auto change = *command->change;
+                 command->change.tasks, command->change.plans}};
+    }
+    commands_.completed(undoing);
+    qCInfo(workspaceLog).noquote()
+        << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
+    auto change = command->change;
     if (command->list)
         restoreFolds(document_.listFolds, qt(change.plans.front()), undoing ? command->list->before : command->list->after);
     change.replay = undoing ? Replay::Undo : Replay::Redo;
