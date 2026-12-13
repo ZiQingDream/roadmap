@@ -246,19 +246,20 @@
         TaskListPanel list(&project);
         list.sync();
         list.show();
-        auto *table = list.findChild<QTableWidget *>();
+        auto *table = list.findChild<QAbstractItemView *>();
         QVERIFY(table);
-        QCOMPARE(table->rowCount(), 3);
+        QCOMPARE(table->model()->rowCount(), 3);
         auto *scope = list.findChild<QComboBox *>();
         QVERIFY(scope);
         choose(*scope, QStringLiteral("当前分支"));
-        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->model()->rowCount(), 2);
         auto *milestones = list.findChild<QCheckBox *>();
         QVERIFY(milestones);
         QTest::keyClick(milestones, Qt::Key_Space);
-        QCOMPARE(table->rowCount(), 1);
-        QCOMPARE(table->item(0, 0)->text(), project.node(child)->title);
-        QCOMPARE(table->item(0, 0)->toolTip(), project.path(child));
+        QCOMPARE(table->model()->rowCount(), 2);
+        QCOMPARE(rowFor(*table, QStringLiteral("Release / Frontend")), 0);
+        QCOMPARE(rowFor(*table, QStringLiteral("Release / Frontend / Screen")), 1);
+        QCOMPARE(table->model()->index(1, 0).data().toString(), project.node(child)->title);
 
         FollowPanel follow(&project);
         follow.sync();

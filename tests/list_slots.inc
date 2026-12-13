@@ -339,3 +339,98 @@
         QCOMPARE(title->text(), front);
         QCOMPARE(table->currentIndex().row(), 0);
     }
+
+    Q_SLOT void milestonePathsUseTemporaryFoldsAndFullProgress() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        project.setCanvas(tasks.testing);
+        TaskListPanel list(&project);
+        connect(&project, &Project::changed, &list, &TaskListPanel::sync);
+        connect(&list, &TaskListPanel::openRequested, &project, &Project::inspectTask);
+        list.sync();
+        list.show();
+        auto *table = list.findChild<QAbstractItemView *>();
+        auto *scope = list.findChild<QComboBox *>();
+        auto *filter = list.findChild<QCheckBox *>();
+        QVERIFY(table && scope && filter);
+        const auto root = QStringLiteral("软件开发");
+        const auto front = QStringLiteral("前端开发");
+        const auto toggle = [&] { QTest::keyClick(filter, Qt::Key_Space); };
+        clickListArrow(*table, root);
+        toggle();
+        const QStringList names{root, front, QStringLiteral("前端验收"), QStringLiteral("后端开发"), QStringLiteral("后端验收")};
+        QCOMPARE(table->model()->rowCount(), names.size());
+        for (int i = 0; i < names.size(); ++i) QCOMPARE(rowFor(*table, names.at(i)), i);
+        QCOMPARE(table->model()->index(0, 0).data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("3/6"));
+        selectRow(*table, front);
+        QCOMPARE(project.inspectedId(), tasks.frontend);
+        clickListArrow(*table, front, 1);
+        QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
+        QCOMPARE(table->model()->rowCount(), 4);
+        toggle();
+        QCOMPARE(table->model()->rowCount(), 3);
+        clickListArrow(*table, root);
+        QCOMPARE(table->model()->rowCount(), 11);
+        toggle();
+        QCOMPARE(table->model()->rowCount(), 5);
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(table->model()->rowCount(), 0);
+        QVERIFY(filter->isVisible() && filter->isEnabled());
+        toggle();
+        QCOMPARE(table->model()->rowCount(), 2);
+    }
+
+    Q_SLOT void changingMilestonesUpdatesAncestorsWithoutDiscardingTheInspectedTask() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir directory;
+        const auto path = directory.filePath("milestones.json");
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        window.resize(1024, 680);
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *filter = list->findChild<QCheckBox *>();
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *marker = detail->findChild<QCheckBox *>();
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(table && filter && marker && title);
+        const auto toggleMarker = [&] {
+            QTest::keyClick(marker, Qt::Key_Space);
+            click(*detail, QStringLiteral("保存修改"));
+        };
+        const auto front = QStringLiteral("前端开发");
+        const auto acceptance = QStringLiteral("前端验收");
+        const auto design = QStringLiteral("页面设计");
+        selectRow(*table, front);
+        toggleMarker();
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(table->model()->rowCount(), 5);
+        QCOMPARE(rowFor(*table, design), -1);
+        toggleMarker();
+        QVERIFY(filter->isChecked());
+        QCOMPARE(table->model()->rowCount(), 5);
+        QCOMPARE(rowFor(*table, front), 1);
+        selectRow(*table, acceptance);
+        toggleMarker();
+        QVERIFY(filter->isChecked());
+        QCOMPARE(table->model()->rowCount(), 3);
+        QCOMPARE(rowFor(*table, front), -1);
+        QCOMPARE(rowFor(*table, acceptance), -1);
+        QVERIFY(title->isVisible());
+        QCOMPARE(title->text(), acceptance);
+        QTest::keyClick(filter, Qt::Key_Space);
+        selectRow(*table, design);
+        title->setText("Draft");
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(rowFor(*table, design), -1);
+        QVERIFY(title->isVisible() && detail->hasDraft());
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(table->currentIndex().data().toString(), design);
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+    }
