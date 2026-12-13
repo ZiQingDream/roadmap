@@ -134,3 +134,46 @@
         clickListArrow(*table, QStringLiteral("发布准备"));
         QVERIFY(rowFor(*table, QStringLiteral("Pending")) >= 0);
     }
+
+    Q_SLOT void savingDuringMilestoneFilteringRestoresOnlyNormalPlanFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QVERIFY(!tasks.project.createPlan(QStringLiteral("空计划"), &tasks.error).isEmpty());
+        QTemporaryDir dir;
+        const auto path = dir.filePath("tasks.json");
+        const auto copy = dir.filePath("filtered.json");
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *filter = list->findChild<QCheckBox *>();
+        QVERIFY(table && filter);
+        const auto development = QStringLiteral("软件开发");
+        clickListArrow(*table, QStringLiteral("后端开发"), 1);
+        clickListArrow(*table, development);
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, QStringLiteral("前端开发"), 1);
+        QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
+        QVERIFY(rowFor(*table, QStringLiteral("后端验收")) >= 0);
+        withDialog<QFileDialog>(QStringLiteral("保存画布"), [&] {
+            clickFileAction(window, QStringLiteral("画布另存为…"));
+        }, [&](QFileDialog &dialog) { choosePath(dialog, copy); });
+
+        canvasFileDialog(window, false, copy);
+        click(window, QStringLiteral("任务清单"));
+        QVERIFY(!filter->isChecked());
+        QCOMPARE(table->model()->rowCount(), 3);
+        clickListArrow(*table, development);
+        QVERIFY(rowFor(*table, QStringLiteral("前端验收")) >= 0);
+        QCOMPARE(rowFor(*table, QStringLiteral("后端验收")), -1);
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(table->model()->rowCount(), 5);
+        QTest::keyClick(filter, Qt::Key_Space);
+        click(window, QStringLiteral("平台计划"));
+        QCOMPARE(rowFor(*table, QStringLiteral("平台计划 / 软件开发 / 联调")), 1);
+        click(window, QStringLiteral("空计划"));
+        QCOMPARE(table->model()->rowCount(), 0);
+    }
