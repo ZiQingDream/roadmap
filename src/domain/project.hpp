@@ -1,5 +1,7 @@
 #pragma once
 
+#include "browsing.hpp"
+
 #include <QDate>
 #include <QDateTime>
 #include <QHash>
@@ -96,9 +98,9 @@ public:
 
     QString title() const { return title_; }
     QDate today() const { return today_; }
-    QString scope() const { return scope_; }
+    QString scope() const { return browsing_.activePlan; }
     QString scopeTitle() const;
-    QString canvas() const { return lastCanvas_.value(scope_, scope_); }
+    QString canvas() const { return browsing_.canvas(); }
     void setCanvas(const QString &canvas);
     QString canvasOf(const QString &id) const;
     QString path(const QString &id) const;
@@ -107,11 +109,10 @@ public:
     QVector<QPair<QString, QString>> plans() const { return plans_; }
     QString createPlan(const QString &name, QString *error);
 
-    struct Selection {
-        QString primary;
-        QSet<QString> ids;
-    };
-    Selection selection() const { return selections_.value(canvas()); }
+    using Selection = roadmap::detail::Browsing::Selection;
+    roadmap::detail::Browsing &browsing() { return browsing_; }
+    const roadmap::detail::Browsing &browsing() const { return browsing_; }
+    Selection selection() const { return browsing_.selections.value(canvas()); }
     QString selectedId() const { return selection().primary; }
     QString inspectedId() const { return inspectedId_.isEmpty() ? selectedId() : inspectedId_; }
     void inspectTask(const QString &id);
@@ -229,7 +230,7 @@ private:
 
     QString title_ = QStringLiteral("未命名项目");
     QDate today_;
-    QString scope_;
+    roadmap::detail::Browsing browsing_;
     QString inspectedId_;
     QVector<QPair<QString, QString>> plans_;
     QVector<Node> nodes_;
@@ -246,8 +247,6 @@ private:
     } index_;
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
-    QHash<QString, QString> lastCanvas_;
-    QHash<QString, Selection> selections_;
     void forgetSelection(const QString &canvas, const QString &id);
     QHash<QString, QPointF> positions_;
     struct Command {

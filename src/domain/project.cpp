@@ -61,14 +61,14 @@ Project::Project(InitialContent content, QObject *parent) : QObject(parent) {
 void Project::loadSample() {
     today_ = QDate::currentDate();
     title_ = QStringLiteral("产品发布");
-    scope_ = QStringLiteral("release");
+    browsing_.activePlan = QStringLiteral("release");
     plans_ = {{QStringLiteral("release"), QStringLiteral("发布计划")},
               {QStringLiteral("platform"), QStringLiteral("平台计划")}};
     nodes_.clear();
     edges_.clear();
     efforts_.clear();
-    lastCanvas_.clear();
-    selections_.clear();
+    browsing_.lastCanvas.clear();
+    browsing_.selections.clear();
     positions_.clear();
 
     const auto day = [this](int offset) { return today_.addDays(offset); };
@@ -102,7 +102,7 @@ void Project::loadSample() {
               {QStringLiteral("T-LAUNCH"), QStringLiteral("M-SIGN")}};
     inspectedId_.clear();
     const auto selected = QStringLiteral("M-RELEASE");
-    selections_.insert(scope_, {selected, {selected}});
+    browsing_.selections.insert(browsing_.activePlan, {selected, {selected}});
     reindex();
     rebuild();
 }
@@ -118,7 +118,7 @@ void Project::reset() {
 }
 
 QString Project::scopeTitle() const {
-    return planName(scope_);
+    return planName(browsing_.activePlan);
 }
 
 bool Project::hasScope(const QString &scope) const {
@@ -126,15 +126,15 @@ bool Project::hasScope(const QString &scope) const {
 }
 
 void Project::setScope(const QString &scope) {
-    if (hasScope(scope)) setCanvas(lastCanvas_.value(scope, scope));
+    if (hasScope(scope)) setCanvas(browsing_.lastCanvas.value(scope, scope));
 }
 
 void Project::setCanvas(const QString &target) {
     if (target == canvas()) return;
     const Node *owner = node(target);
     if (owner ? owner->archived : !hasScope(target)) return;
-    scope_ = owner ? owner->planId : target;
-    lastCanvas_.insert(scope_, target);
+    browsing_.activePlan = owner ? owner->planId : target;
+    browsing_.lastCanvas.insert(browsing_.activePlan, target);
     inspectedId_.clear();
     emit changed();
     emit selectionChanged(selectedId());
@@ -175,7 +175,7 @@ QString Project::createPlan(const QString &name, QString *error) {
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     plans_.append({id, title});
     index_.planNames.insert(id, title);
-    if (scope_.isEmpty()) scope_ = id;
+    if (browsing_.activePlan.isEmpty()) browsing_.activePlan = id;
     qCInfo(projectLog).noquote() << QStringLiteral("operation=plan.create result=success plan_id=%1").arg(id);
     emit changed();
     return id;
@@ -184,15 +184,13 @@ QString Project::createPlan(const QString &name, QString *error) {
 void Project::replaceWith(Project &&project) {
     title_ = std::move(project.title_);
     today_ = project.today_;
-    scope_ = std::move(project.scope_);
+    browsing_ = std::move(project.browsing_);
     inspectedId_.clear();
     plans_ = std::move(project.plans_);
     nodes_ = std::move(project.nodes_);
     edges_ = std::move(project.edges_);
     efforts_ = std::move(project.efforts_);
     index_ = std::move(project.index_);
-    lastCanvas_ = std::move(project.lastCanvas_);
-    selections_ = std::move(project.selections_);
     positions_ = std::move(project.positions_);
     analysis_ = std::move(project.analysis_);
     conflictEdges_ = std::move(project.conflictEdges_);
@@ -214,7 +212,7 @@ void Project::inspectTask(const QString &id) {
 // Browsing a parent preserves the canvas selection even if its card is visible.
 void Project::previewTask(const QString &id) {
     const auto *task = node(id);
-    if (!task || task->archived || task->planId != scope_ || inspectedId_ == id) return;
+    if (!task || task->archived || task->planId != browsing_.activePlan || inspectedId_ == id) return;
     inspectedId_ = id;
     emit selectionChanged(selectedId());
 }
@@ -235,17 +233,14 @@ void Project::setSelection(Selection next) {
     const auto current = selection();
     if (inspectedId_.isEmpty() && current.primary == next.primary && current.ids == next.ids) return;
     inspectedId_.clear();
-    if (next.ids.isEmpty()) selections_.remove(layer);
-    else selections_.insert(layer, std::move(next));
+    if (next.ids.isEmpty()) browsing_.selections.remove(layer);
+    else browsing_.selections.insert(layer, std::move(next));
     emit selectionChanged(selectedId());
 }
 
 void Project::forgetSelection(const QString &layer, const QString &id) {
     if (inspectedId_ == id) inspectedId_.clear();
-    auto it = selections_.find(layer);
-    if (it == selections_.end() || !it->ids.remove(id)) return;
-    if (it->ids.isEmpty()) selections_.erase(it);
-    else if (it->primary == id) it->primary = *std::min_element(it->ids.cbegin(), it->ids.cend());
+    browsing_.forgetSelection(layer, id);
 }
 
 void Project::reindex() {
@@ -501,12 +496,12 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         remember(id, prefix + QStringLiteral("从「%1」移至「%2」").arg(path(previous), path(target)));
         normalizeCommand(changes, prefix);
         forgetSelection(previous, id);
-        scope_ = item->planId;
+        browsing_.activePlan = item->planId;
         // A list move can affect a different layer from the one open in the graph.
-        if (!fromList) lastCanvas_.insert(scope_, target);
+        if (!fromList) browsing_.lastCanvas.insert(browsing_.activePlan, target);
         if (canvas() == target) {
             inspectedId_.clear();
-            selections_.insert(target, {id, {id}});
+            browsing_.selections.insert(target, {id, {id}});
         } else {
             inspectedId_ = id;
         }
@@ -989,11 +984,11 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         if (undoing) {
             forgetSelection(container, id);
             if (this->canvas() == id) setCanvas(container);
-            if (lastCanvas_.value(item->planId) == id) lastCanvas_.insert(item->planId, container);
+            if (browsing_.lastCanvas.value(item->planId) == id) browsing_.lastCanvas.insert(item->planId, container);
         } else if (this->canvas() == container) {
             setSelectedId(id);
         } else {
-            selections_.insert(container, {id, {id}});
+            browsing_.selections.insert(container, {id, {id}});
         }
         return nullptr;
     });
@@ -1001,7 +996,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
     if (canvas == this->canvas()) setSelectedId(id);
-    else selections_.insert(canvas, {id, {id}});
+    else browsing_.selections.insert(canvas, {id, {id}});
     return id;
 }
 
