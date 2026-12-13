@@ -155,7 +155,9 @@ public:
         QStringList completed;
     };
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
-    bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error);
+    enum class MoveOrigin { Canvas, TaskList };
+    bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
+                    QString *error, MoveOrigin origin = MoveOrigin::Canvas);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
     QVector<FollowRow> followUps(const QString &scope) const;

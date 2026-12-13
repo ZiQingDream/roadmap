@@ -439,11 +439,12 @@ std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId
     return impact;
 }
 
-bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error) {
+bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
+                         QString *error, MoveOrigin origin) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
-    auto apply = [this, id, changes = StateChanges{}](const QString &target, const QPointF &point,
+    auto apply = [this, id, origin, changes = StateChanges{}](const QString &target, const QPointF &point,
                                                      const QString &prefix, QString *failure) mutable -> const char * {
         auto *item = node(id);
         const auto *owner = node(target);
@@ -478,9 +479,14 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         normalizeCommand(changes, prefix);
         forgetSelection(previous, id);
         scope_ = item->planId;
-        lastCanvas_.insert(scope_, target);
-        inspectedId_.clear();
-        selections_.insert(target, {id, {id}});
+        // A list move can affect a different layer from the one open in the graph.
+        if (origin == MoveOrigin::Canvas) lastCanvas_.insert(scope_, target);
+        if (canvas() == target) {
+            inspectedId_.clear();
+            selections_.insert(target, {id, {id}});
+        } else {
+            inspectedId_ = id;
+        }
         return nullptr;
     };
     if (const char *reason = apply(destinationCanvas, targetPosition, {}, error)) {
