@@ -168,11 +168,11 @@ void show(MainWindow &window) {
     QApplication::processEvents();
 }
 
-void createFromToolbar(MainWindow &window, const QString &kind, const QString &name) {
+void createFromToolbar(MainWindow &window, const QString &kind, const QString &name, bool child = false) {
     auto *create = button(window, QStringLiteral("新建"));
     QVERIFY(create && create->menu());
     auto *menu = create->menu();
-    withDialog(QStringLiteral("新建任务"), [&] {
+    withDialog(child ? QStringLiteral("新建子任务") : QStringLiteral("新建任务"), [&] {
         QTimer::singleShot(0, menu, [menu, kind] { clickMenuAction(*menu, kind + QStringLiteral("…")); });
         QTest::mouseClick(create, Qt::LeftButton);
     }, [&](QDialog &dialog) {
@@ -663,6 +663,41 @@ private slots:
         choose(*status, QStringLiteral("已完成"));
         click(*detail, QStringLiteral("保存修改"));
         QVERIFY(!cellFor(*table, milestone, 2).contains(QStringLiteral("等待")));
+    }
+
+    void taskCreationUsesListScopeAndPreservesTheOpenCanvas() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *graph = window.findChild<GraphView *>();
+        auto *table = window.findChild<QTableWidget *>();
+        auto *scope = window.findChild<TaskListPanel *>()->findChild<QComboBox *>();
+        window.setPage(1);
+        selectRow(*table, QStringLiteral("发布准备"));
+        click(window, QStringLiteral("进入子任务"));
+        QCOMPARE(graph->nodeCount(), 3);
+        window.setPage(1);
+        selectRow(*table, QStringLiteral("上线准备"));
+        createFromToolbar(window, QStringLiteral("任务"), "Top");
+        QVERIFY(table->isVisible());
+        QCOMPARE(table->currentRow(), rowFor(*table, "Top"));
+        QVERIFY(!button(window, QStringLiteral("父任务")));
+        QCOMPARE(scope->count(), 2);
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(rowFor(*table, "Top"), -1);
+        createFromToolbar(window, QStringLiteral("任务"), "Nested", true);
+        QVERIFY(table->isVisible());
+        QCOMPARE(scope->currentText(), QStringLiteral("当前分支"));
+        QCOMPARE(table->currentRow(), rowFor(*table, "Nested"));
+        auto *parent = button(window, QStringLiteral("父任务"));
+        QVERIFY(parent);
+        QCOMPARE(parent->text(), QStringLiteral("发布准备"));
+        window.setPage(0);
+        QCOMPARE(graph->nodeCount(), 4);
+        createFromToolbar(window, QStringLiteral("任务"), "Canvas child", true);
+        QCOMPARE(graph->nodeCount(), 5);
+        parent = button(window, QStringLiteral("父任务"));
+        QVERIFY(parent);
+        QCOMPARE(parent->text(), QStringLiteral("发布准备"));
     }
 
     void createThreeLevelsAndSaveAnEmptyLayer() {

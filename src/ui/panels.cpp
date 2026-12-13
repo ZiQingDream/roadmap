@@ -700,6 +700,8 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
 }
 
+QString TaskListPanel::scope() const { return filter_->scope(); }
+
 void TaskListPanel::setTheme(const Theme &theme) {
     theme_ = theme;
     sync();

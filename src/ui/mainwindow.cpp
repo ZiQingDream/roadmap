@@ -384,8 +384,8 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     auto *createMenu = new QMenu(createButton_);
     createButton_->setMenu(createMenu);
     const auto createHere = [this](const QString &kind) {
-        const auto parent = project_.canvas() == project_.scope() ? QString() : project_.canvas();
-        createTask(kind, parent, graph_->newNodePosition());
+        const auto scope = page_ == 1 ? list_->scope() : project_.canvas();
+        createTask(kind, scope == project_.scope() ? QString() : scope, graph_->newNodePosition(scope));
     };
     createTaskAction_ = createMenu->addAction(QStringLiteral("任务…"), this, [createHere] { createHere("task"); });
     createMilestoneAction_ = createMenu->addAction(QStringLiteral("里程碑…"), this, [createHere] { createHere("milestone"); });
@@ -1158,6 +1158,10 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     if (!resolveDraft()) return;
     const auto id = createNodeDialog(this, &project_, kind, parent, point);
     if (id.isEmpty()) return;
+    if (page_ == 1) {
+        inspect(id);
+        return;
+    }
     const QString canvas = project_.canvasOf(id);
     if (canvas != project_.canvas()) navigate(canvas);
     inspect(id);
