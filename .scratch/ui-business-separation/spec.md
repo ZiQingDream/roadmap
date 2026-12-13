@@ -1,8 +1,8 @@
 # 图形界面与业务逻辑分离
 
-Status: ready-for-agent
+Status: resolved
 
-2026-12-13 · 项目路线图工作台 · [三轮决策 Q1～Q28](decisions.md) · [功能与架构要求](#implementation-decisions) · [验收场景](#testing-decisions) · [追溯表](#further-notes)
+2026-12-13 · [实施与验收记录](acceptance.md) · [性能对照](performance.md) · [三轮决策 Q1～Q28](decisions.md) · [功能与架构要求](#implementation-decisions) · [验收场景](#testing-decisions) · [追溯表](#further-notes)
 
 ## Problem Statement
 

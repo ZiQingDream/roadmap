@@ -1,7 +1,7 @@
 # 重构前的行为与性能基线
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 
 [规格](../spec.md#implementation-decisions) · [验收](../spec.md#testing-decisions) FR-13、14 · AC-34～36
 
@@ -9,6 +9,8 @@ Status: ready-for-agent
 
 ## 验收
 
-- [ ] 保留四套已有回归并记录结果。阶段合入后才能替换原有行为。
+- [x] 保留四套已有回归并记录结果。阶段合入后才能替换原有行为。
 
 ## Comments
+
+2026-12-13　基线提交 `53760db`。4 组 Debug 回归和 5 组 Release 样本均已执行，详见[基线](../baseline.md)。见[验收记录](../acceptance.md)。
