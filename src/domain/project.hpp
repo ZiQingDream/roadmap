@@ -1,6 +1,8 @@
 #pragma once
 
 #include "browsing.hpp"
+#include "commands.hpp"
+#include "layout.hpp"
 #include <roadmap/snapshots.hpp>
 
 #include <QDate>
@@ -125,7 +127,8 @@ public:
     bool isExternal(const QString &scope, const QString &id) const;
     bool visibleOnCanvas(const QString &scope, const QString &id) const;
     QPointF position(const QString &scope, const QString &id) const;
-    QPointF defaultPosition(const QString &scope, const QString &id) const;
+    QPointF freePosition(const QString &scope) const { return layout_.freePosition(scope, canvasIds(scope)); }
+    roadmap::detail::CommandHistory &commands() { return commands_; }
     std::optional<QPointF> samplePosition(const QString &scope, const QString &id) const;
     void setPosition(const QString &scope, const QString &id, const QPointF &pos);
     QStringList explicitNeighbors(const QString &id) const;
@@ -220,8 +223,7 @@ private:
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;
-    QString layoutKey(const QString &scope, const QString &id) const;
-    using CommandReplay = std::function<const char *(bool, QString *)>;
+    using CommandReplay = roadmap::detail::CommandHistory::Apply;
     void recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay);
     bool replayCommand(bool undoing, QString *error);
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
@@ -246,13 +248,6 @@ private:
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
     void forgetSelection(const QString &canvas, const QString &id);
-    QHash<QString, QPointF> positions_;
-    struct Command {
-        QString label;
-        const char *operation;
-        QString context;
-        CommandReplay replay;
-    };
-    QVector<Command> commands_;
-    int commandIndex_ = 0;
+    roadmap::detail::Layout layout_;
+    roadmap::detail::CommandHistory commands_;
 };

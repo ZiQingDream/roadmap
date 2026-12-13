@@ -5,12 +5,6 @@
 
 namespace roadmap::detail {
 
-// Replaced by the workspace slice.
-static const Error pending{ErrorCode::RuleViolation, "workspace_pending"};
-std::optional<UndoStep> ProjectSession::undoStep() const { return {}; }
-std::optional<UndoStep> ProjectSession::redoStep() const { return {}; }
-Result<void> ProjectSession::undo() { return {pending}; }
-Result<void> ProjectSession::redo() { return {pending}; }
 namespace {
 Canvas canvasId(const Project &model, const QString &key) {
     if (model.hasScope(key)) return PlanId{key.toStdString()};
@@ -100,8 +94,94 @@ Result<void> ProjectSession::setState(const ViewState &view) {
     return {};
 }
 
-Result<Point> ProjectSession::position(const TaskId &) const { return {{}, pending}; }
-std::optional<Point> ProjectSession::samplePosition(const TaskId &) const { return {}; }
-Result<void> ProjectSession::moveNodes(const std::vector<Placement> &, LayoutAction) { return {pending}; }
+Result<Point> ProjectSession::position(const TaskId &id) const {
+    const auto *node = model_.node(qt(id));
+    if (!node || node->archived) return {{}, missing(id)};
+    const auto point = model_.position(node->containingCanvas(), node->id);
+    return {{point.x(), point.y()}};
+}
+
+std::optional<Point> ProjectSession::samplePosition(const TaskId &id) const {
+    const auto *node = model_.node(qt(id));
+    if (!node || node->archived) return {};
+    auto result = model_.samplePosition(node->containingCanvas(), node->id);
+    if (!result) return {};
+    return Point{result->x(), result->y()};
+}
+
+Result<QPointF> ProjectSession::placement(const QString &canvas, const std::optional<Point> &requested) const {
+    const QPointF pos = requested ? QPointF(requested->x, requested->y) : model_.freePosition(canvas);
+    if (!validPoint(pos)) return {{}, {ErrorCode::InvalidArgument, "invalid_position", "position", "画布坐标无效。"}};
+    return {pos};
+}
+
+Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, LayoutAction action) {
+    if (action < LayoutAction::Move || action > LayoutAction::RestoreSample)
+        return {{ErrorCode::InvalidArgument, "invalid_layout_action", "action"}};
+    Change change{ChangeKind::Layout};
+    QSet<QString> seen;
+    QHash<QString, QPointF> points;
+    for (const auto &move : positions) {
+        const auto *node = model_.node(qt(move.id));
+        if (!node || node->archived) return {missing(move.id)};
+        if (seen.contains(node->id))
+            return {{ErrorCode::InvalidArgument, "duplicate_task", "id", "同一任务提供了多个坐标。", {move.id}}};
+        seen.insert(node->id);
+        const QPointF point{move.position.x, move.position.y};
+        if (!validPoint(point))
+            return {{ErrorCode::InvalidArgument, "invalid_position", "position", "画布坐标无效。", {move.id}}};
+        if (point == model_.position(node->containingCanvas(), node->id)) continue;
+        points.insert(node->id, point);
+        const PlanId plan{node->planId.toStdString()};
+        if (std::find(change.plans.begin(), change.plans.end(), plan) == change.plans.end())
+            change.plans.push_back(plan);
+        change.tasks.push_back(move.id);
+    }
+    if (points.isEmpty()) return {};
+    model_.moveNodes({}, points, {});
+    model_.commands().next(true)->step.action = action;
+    publish(std::move(change));
+    return {};
+}
+
+void ProjectSession::finishWorkspace(const Change &change) {
+    if (change.replay != Replay::None || change.kind == ChangeKind::PlanCreated ||
+        change.kind == ChangeKind::FollowUpRecorded) return;
+    auto *command = model_.commands().next(true);
+    if (!command || command->change) return;
+    command->step.kind = change.kind;
+    if ((change.kind == ChangeKind::TaskCreated || change.kind == ChangeKind::TaskEdited) && !change.tasks.empty()) {
+        if (const auto *task = model_.node(qt(change.tasks.front())))
+            command->step.title = task->title.toStdString();
+    }
+    command->change = change;
+}
+
+std::optional<UndoStep> ProjectSession::undoStep() const {
+    const auto *command = model_.commands().next(true);
+    return command ? std::make_optional(command->step) : std::nullopt;
+}
+
+std::optional<UndoStep> ProjectSession::redoStep() const {
+    const auto *command = model_.commands().next(false);
+    return command ? std::make_optional(command->step) : std::nullopt;
+}
+
+Result<void> ProjectSession::undo() { return replay(true); }
+Result<void> ProjectSession::redo() { return replay(false); }
+
+Result<void> ProjectSession::replay(bool undoing) {
+    const auto *command = model_.commands().next(undoing);
+    if (!command || !command->change)
+        return {{ErrorCode::RuleViolation, undoing ? "nothing_to_undo" : "nothing_to_redo"}};
+    QString error;
+    if (!(undoing ? model_.undo(&error) : model_.redo(&error)))
+        return {{ErrorCode::RuleViolation, "replay_rejected", {}, error.toStdString(),
+                 command->change->tasks, command->change->plans}};
+    auto change = *command->change;
+    change.replay = undoing ? Replay::Undo : Replay::Redo;
+    publish(std::move(change));
+    return {};
+}
 
 }  // namespace roadmap::detail

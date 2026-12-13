@@ -54,12 +54,40 @@ void rejectsInvalidViewAtomically() {
     reject([](auto &v) { v.listFolds[release] = {pack, pack}; });
     reject([](auto &v) { v.listFolds[release] = {launch}; });
 }
+void layoutMovesAreOneStepAndRestoreTheSavedBaseline() {
+    auto session = makeApplication()->createProject(InitialContent::Sample).value;
+    auto &layout = session->layout();
+    auto &stack = session->undoService();
+    std::vector<Change> changes;
+    auto subscription = session->changes().subscribe([&](const Change &c) {
+        changes.push_back(c);
+        CHECK(layout.position(pack).value.x == (c.replay == Replay::Undo ? 57 : 700));
+    });
+    CHECK(layout.position(pack) && layout.position(pack).value.x == 57);
+    CHECK(layout.samplePosition(pack)->y == 180);
+    CHECK(layout.moveNodes({{pack, {700, 300}}, {launch, {700, 600}}}, LayoutAction::Align));
+    CHECK(changes.size() == 1 && changes.front().kind == ChangeKind::Layout);
+    CHECK(stack.undoStep()->action == LayoutAction::Align && session->dirty());
+    CHECK(stack.undo() && !session->dirty());
+    CHECK(changes.size() == 2 && changes.back().replay == Replay::Undo);
+    CHECK(!stack.undoStep() && stack.redoStep()->kind == ChangeKind::Layout);
+    CHECK(layout.position(launch).value.y == 269);
+    CHECK(stack.redo() && session->dirty() && layout.position(launch).value.y == 600);
+    CHECK(layout.moveNodes({{pack, {700, 300}}}));
+    CHECK(changes.size() == 3 && changes.back().replay == Replay::Redo);
+    CHECK(!layout.moveNodes({{pack, {0, 0}}, {TaskId{"unknown"}, {0, 0}}}));
+    CHECK(!layout.moveNodes({{pack, {0, 0}}, {pack, {1, 2}}}));
+    CHECK(!layout.moveNodes({{pack, {0, std::numeric_limits<double>::quiet_NaN()}}}));
+    CHECK(changes.size() == 3 && layout.position(pack).value.x == 700);
+    CHECK(stack.undo() && !stack.undo() && !session->dirty() && changes.size() == 4);
+}
 }  // namespace
 
 int main() {
     try {
         restoresViewsWithoutDirtyingOrNotifying();
         rejectsInvalidViewAtomically();
+        layoutMovesAreOneStepAndRestoreTheSavedBaseline();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

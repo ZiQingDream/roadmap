@@ -80,7 +80,7 @@ void Project::loadSample() {
     efforts_.clear();
     browsing_.lastCanvas.clear();
     browsing_.selections.clear();
-    positions_.clear();
+    layout_.clear();
 
     const auto day = [this](int offset) { return today_.addDays(offset); };
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
@@ -120,7 +120,6 @@ void Project::loadSample() {
 
 void Project::reset() {
     commands_.clear();
-    commandIndex_ = 0;
     emit undoStateChanged();
     loadSample();
     qCInfo(projectLog) << "operation=project.reset result=success";
@@ -202,11 +201,10 @@ void Project::replaceWith(Project &&project) {
     edges_ = std::move(project.edges_);
     efforts_ = std::move(project.efforts_);
     index_ = std::move(project.index_);
-    positions_ = std::move(project.positions_);
+    layout_ = std::move(project.layout_);
     analysis_ = std::move(project.analysis_);
     conflictEdges_ = std::move(project.conflictEdges_);
     commands_.clear();
-    commandIndex_ = 0;
     emit undoStateChanged();
     emit changed();
     emit selectionChanged(selectedId());
@@ -322,10 +320,6 @@ bool Project::inScope(const Node &item, const QString &scope) const {
     return false;
 }
 
-QString Project::layoutKey(const QString &scope, const QString &id) const {
-    return scope + QLatin1Char('|') + id;
-}
-
 QVector<QString> Project::canvasIds(const QString &scope) const {
     return index_.children.value(scope);
 }
@@ -340,53 +334,30 @@ bool Project::visibleOnCanvas(const QString &scope, const QString &id) const {
 }
 
 QPointF Project::position(const QString &scope, const QString &id) const {
-    const auto saved = positions_.constFind(layoutKey(scope, id));
-    return saved == positions_.cend() ? defaultPosition(scope, id) : saved.value();
-}
-
-QPointF Project::defaultPosition(const QString &scope, const QString &id) const {
-    const QPointF fallback = scope == QLatin1String("release") ? QPointF(36, 220) : QPointF(48, 160);
-    return samplePosition(scope, id).value_or(fallback);
+    return layout_.position(scope, id);
 }
 
 std::optional<QPointF> Project::samplePosition(const QString &scope, const QString &id) const {
-    static const QHash<QString, QPointF> release = {
-        {QStringLiteral("M-RELEASE"), {325, 122}},
-        {QStringLiteral("T-LAUNCH"), {573, 269}}, {QStringLiteral("M-SIGN"), {561, 431}},
-        {QStringLiteral("T-PACK"), {57, 180}},
-    };
-    static const QHash<QString, QPointF> pack = {
-        {QStringLiteral("T-CHECK"), {57, 135}}, {QStringLiteral("T-ROLL"), {320, 135}},
-        {QStringLiteral("T-NOTE"), {583, 135}},
-    };
-    static const QHash<QString, QPointF> platform = {
-        {QStringLiteral("T-MATERIAL"), {56, 192}}, {QStringLiteral("T-SEC"), {309, 181}},
-    };
-    const auto *positions = scope == QLatin1String("release") ? &release
-                            : scope == QLatin1String("T-PACK") ? &pack
-                            : scope == QLatin1String("platform") ? &platform : nullptr;
-    if (!positions) return std::nullopt;
-    const auto position = positions->constFind(id);
-    return position == positions->cend() ? std::optional<QPointF>() : std::optional<QPointF>(position.value());
+    return layout_.samplePosition(scope, id);
 }
 
-void Project::setPosition(const QString &scope, const QString &id, const QPointF &pos) {
-    positions_.insert(layoutKey(scope, id), pos);
+void Project::setPosition(const QString &, const QString &id, const QPointF &pos) {
+    layout_.place(id, pos);
 }
 
 void Project::recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay) {
-    commands_.resize(commandIndex_);
     commands_.append({label, operation, context, std::move(replay)});
-    ++commandIndex_;
     emit undoStateChanged();
 }
 
 QString Project::undoText() const {
-    return commandIndex_ > 0 ? commands_.at(commandIndex_ - 1).label : QString();
+    const auto *command = commands_.next(true);
+    return command ? command->label : QString();
 }
 
 QString Project::redoText() const {
-    return commandIndex_ < commands_.size() ? commands_.at(commandIndex_).label : QString();
+    const auto *command = commands_.next(false);
+    return command ? command->label : QString();
 }
 
 bool Project::undo(QString *error) {
@@ -398,22 +369,21 @@ bool Project::redo(QString *error) {
 }
 
 bool Project::replayCommand(bool undoing, QString *error) {
-    const int index = undoing ? commandIndex_ - 1 : commandIndex_;
-    if (index < 0 || index >= commands_.size()) return false;
-    auto &command = commands_[index];
+    auto *command = commands_.next(undoing);
+    if (!command) return false;
     const QString previousCanvas = canvas();
     const auto previousSelection = selection();
     const auto previousInspection = inspectedId();
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
-    const auto operation = QLatin1String(command.operation);
-    const QString context = command.context;
-    if (const char *reason = validateRelations(error) ? command.replay(undoing, error) : "invalid_relations") {
+    const auto operation = QLatin1String(command->operation);
+    const QString context = command->context;
+    if (const char *reason = validateRelations(error) ? command->apply(undoing, error) : "invalid_relations") {
         qCWarning(projectLog).noquote()
             << QStringLiteral("operation=%1 result=rejected command=%2 %3 reason=%4")
                    .arg(action, operation, context, QLatin1String(reason));
         return false;
     }
-    commandIndex_ += undoing ? -1 : 1;
+    commands_.completed(undoing);
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
@@ -502,7 +472,6 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
             return rejection.reason;
         }
         const auto *item = node(id);
-        positions_.remove(layoutKey(previous, id));
         setPosition(target, id, point);
         remember(id, Event::Moved, replay, location(previous), location(target));
         normalizeCommand(changes, replay);
@@ -542,8 +511,8 @@ void Project::moveNodes(const QString &scope, const QHash<QString, QPointF> &pos
     QHash<QString, QPointF> after;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
         const Node *item = node(it.key());
-        if (!item || item->archived || isExternal(scope, item->id) || position(scope, item->id) == it.value()) continue;
-        before.insert(item->id, position(scope, item->id));
+        if (!item || item->archived || (!scope.isEmpty() && isExternal(scope, item->id)) || position(item->containingCanvas(), item->id) == it.value()) continue;
+        before.insert(item->id, position(item->containingCanvas(), item->id));
         after.insert(item->id, it.value());
         setPosition(scope, item->id, it.value());
     }
@@ -950,7 +919,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     if (!validateRelations(error)) {
         nodes_.removeLast();
         reindex();
-        positions_.remove(layoutKey(canvas, id));
+        layout_.forget(id);
         qCWarning(projectLog) << "operation=node.create result=rejected reason=invalid_relations";
         return {};
     }
