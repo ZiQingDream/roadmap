@@ -54,7 +54,12 @@ bool WorkbenchPresenter::moveBranch(const QString &id, const QString &target, co
     request.confirmation = confirmation;
     if (folds) {
         request.listMove = roadmap::ListMove{tasks(folds->before.collapsed), tasks(folds->after.collapsed), ++nextMove_};
-        listMoves_.insert(nextMove_, std::move(*folds));
+        // The session owns normal folds. Only an active filter has extra UI state to replay.
+        if (folds->before.filterSession) {
+            folds->before.collapsed.clear();
+            folds->after.collapsed.clear();
+            listMoves_.insert(nextMove_, std::move(*folds));
+        }
     }
     auto result = session_->tasks().moveBranch(request);
     if (!result && request.listMove) listMoves_.remove(request.listMove->replayId);

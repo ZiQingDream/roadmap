@@ -1,7 +1,7 @@
 #include "presenter.hpp"
 #include "qt_values.hpp"
 
-#include <algorithm>
+#include <QFileInfo>
 
 using namespace display;
 
@@ -32,9 +32,14 @@ void WorkbenchPresenter::onChange(const roadmap::Change &change) {
         const auto *n = node(inspectedId_);
         if (!n || n->archived || n->planId != scope() || previousCanvas != canvas()) inspectedId_.clear();
     }
-    if (change.replay != roadmap::Replay::None && listMoves_.contains(change.replayId)) {
+    if (change.replay != roadmap::Replay::None && change.replayId && !change.plans.empty()) {
+        const auto &affectedPlan = change.plans.front();
         const auto move = listMoves_.value(change.replayId);
-        emit listMoveReplayed(change.replay == roadmap::Replay::Undo ? move.before : move.after);
+        auto folds = change.replay == roadmap::Replay::Undo ? move.before : move.after;
+        const auto saved = view_.listFolds.find(affectedPlan);
+        if (saved != view_.listFolds.end())
+            for (const auto &id : saved->second) folds.collapsed.insert(text(id));
+        emit listMoveReplayed(text(affectedPlan), folds);
     }
     emit undoStateChanged();
     emit changed();
@@ -61,6 +66,42 @@ roadmap::Session WorkbenchPresenter::open(const QString &path, QString *error) {
     auto result = roadmap::makeApplication()->openProject(path.toStdString());
     if (!succeeded(result.error, error)) return {};
     return std::move(result.value);
+}
+
+bool WorkbenchPresenter::resolveDraft(Editor &editor) const {
+    if (!editor.hasDraft()) return true;
+    const auto decision = editor.askAboutDraft();
+    if (decision == Decision::Accept) return editor.submitDraft();
+    if (decision != Decision::Discard) return false;
+    editor.discardDraft();
+    return true;
+}
+
+WorkbenchPresenter::Leave WorkbenchPresenter::confirmChanges(Editor &editor) const {
+    if (!resolveDraft(editor)) return Leave::Cancelled;
+    if (!dirty()) return Leave::Proceed;
+    const auto decision = editor.askAboutProject();
+    if (decision == Decision::Discard) return Leave::Proceed;
+    if (decision == Decision::Accept && editor.saveCanvas(false)) return Leave::Saved;
+    return Leave::Cancelled;
+}
+
+bool WorkbenchPresenter::canClose(Editor &editor) const {
+    return confirmChanges(editor) != Leave::Cancelled;
+}
+
+bool WorkbenchPresenter::openCanvas(const QString &path, Editor &editor, QString *error) {
+    // Validate before disturbing any draft. Save As can replace the validated file.
+    auto candidate = open(path, error);
+    if (!candidate) return false;
+    const auto decision = confirmChanges(editor);
+    if (decision == Leave::Cancelled) return false;
+    if (decision == Leave::Saved && QFileInfo(filePath()) == QFileInfo(path)) {
+        candidate = open(path, error);
+        if (!candidate) return false;
+    }
+    replace(std::move(candidate));
+    return true;
 }
 
 bool WorkbenchPresenter::save(const QString &path, bool saveAs, const Cameras &cameras,

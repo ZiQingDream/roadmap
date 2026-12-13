@@ -787,8 +787,10 @@ private:
 TaskListPanel::TaskListPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
-    connect(project_, &WorkbenchPresenter::listMoveReplayed, this, [this](const WorkbenchPresenter::ListFoldState &folds) {
-        collapsedByPlan_[project_->scope()] = folds.collapsed;
+    connect(project_, &WorkbenchPresenter::listMoveReplayed, this,
+            [this](const QString &plan, const WorkbenchPresenter::ListFoldState &folds) {
+        collapsedByPlan_[plan] = folds.collapsed;
+        if (plan != project_->scope()) return;
         // Temporary folds belong only to the uninterrupted filter session that made the move.
         if (folds.filterSession && folds.filterSession == filter_->filterSession())
             filteredCollapsed_ = folds.filteredCollapsed;

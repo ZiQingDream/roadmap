@@ -326,9 +326,21 @@ private slots:
     Q_SLOT void nonGraphicalEditorPreservesWorkbenchContext() {
         QTemporaryDir dir;
         const auto file = dir.filePath("shared.json");
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
+        QPointF savedCenter;
         {
             MainWindow window(WorkbenchPresenter::InitialContent::Sample);
             show(window);
+            auto *graph = window.findChild<GraphView *>();
+            const QPointF offset(60, 40);
+            const auto parent = graph->mapFromScene(sample.position("release", "T-PACK") + offset);
+            QTest::mouseDClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, parent);
+            QTRY_COMPARE(graph->nodeCount(), 3);
+            const auto child = graph->mapFromScene(sample.position("T-PACK", "T-CHECK") + offset);
+            QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, child);
+            QTRY_VERIFY(window.findChild<DetailPanel *>()->isVisible());
+            graph->restoreCamera(QTransform::fromScale(1.25, 1.25), {240, 188});
+            savedCenter = graph->cameraCenter();
             click(window, QStringLiteral("任务清单"));
             auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
             QVERIFY(table);
@@ -346,6 +358,13 @@ private slots:
             const auto platform = roadmap::PlanId{"platform"};
             auto added = session.tasks().createTask({platform, "跨界面验证"});
             QVERIFY(added);
+            const auto pos = session.layout().position(added.value);
+            QVERIFY(pos);
+            for (const auto &id : {"T-SEC", "T-MATERIAL"}) {
+                const auto existing = session.layout().position({id});
+                QVERIFY(existing);
+                QVERIFY(qAbs(pos.value.x - existing.value.x) >= 220 || qAbs(pos.value.y - existing.value.y) >= 145);
+            }
             QVERIFY(session.dependencies().addDependency({{"T-SEC"}, added.value}));
             QVERIFY(session.followUps().recordFollowUp({added.value, "确认已到达", {}, true}));
             QVERIFY(session.save());
@@ -355,14 +374,21 @@ private slots:
         show(restored);
         canvasFileDialog(restored, false, file);
         auto *graph = restored.findChild<GraphView *>();
-        QCOMPARE(graph->nodeCount(), 4);
+        QCOMPARE(graph->nodeCount(), 3);
         QCOMPARE(graph->selectionCount(), 1);
+        QCOMPARE(graph->transform().m11(), 1.25);
+        QVERIFY(QLineF(graph->cameraCenter(), savedCenter).length() < 2);
+        QTest::keyClick(graph, Qt::Key_F2);
+        auto *title = propertyField<QLineEdit>(restored, QStringLiteral("名称"));
+        QVERIFY(title && title->isVisible());
+        QCOMPARE(title->text(), QStringLiteral("核对交付清单"));
         click(restored, QStringLiteral("任务清单"));
         auto *list = restored.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         QVERIFY(rowFor(*list, QStringLiteral("发布准备")) >= 0);
         QCOMPARE(rowFor(*list, QStringLiteral("核对交付清单")), -1);
         click(restored, QStringLiteral("平台计划"));
         QVERIFY(rowFor(*list, QStringLiteral("跨界面验证")) >= 0);
+        QVERIFY(cellFor(*list, QStringLiteral("跨界面验证"), 2).contains(QStringLiteral("等待")));
         selectRow(*list, QStringLiteral("跨界面验证"));
         auto *tabs = restored.findChild<DetailPanel *>()->findChild<QTabBar *>();
         QVERIFY(tabs);
@@ -437,6 +463,44 @@ private slots:
         QCOMPARE(saved.project->node("M-RELEASE")->title, title->text());
         QVERIFY(bad.open(QIODevice::ReadOnly));
         QCOMPARE(bad.readAll(), QByteArray("{"));
+        QVERIFY(window.close());
+    }
+
+    void openingAProjectSavedOverTheCandidateLoadsTheNewContents() {
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
+        show(window);
+        QTemporaryDir temp;
+        const auto candidate = temp.filePath("candidate.json");
+        writeEmptyCanvasFixture(candidate);
+        auto *graph = window.findChild<GraphView *>();
+        QTest::keyClick(graph, Qt::Key_F2);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title && title->isVisible());
+        title->setText("New release");
+
+        QStringList prompts;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &driver, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->windowTitle() == QStringLiteral("打开画布")) return;
+            prompts << dialog->windowTitle();
+            if (auto *save = qobject_cast<QFileDialog *>(dialog)) {
+                save->setOption(QFileDialog::DontConfirmOverwrite);
+                choosePath(*save, candidate);
+            } else if (button(*dialog, QStringLiteral("保存"))) {
+                click(*dialog, QStringLiteral("保存"));
+            } else {
+                dialog->reject();
+            }
+        });
+        driver.start(10);
+        canvasFileDialog(window, false, candidate);
+        driver.stop();
+        QCOMPARE(prompts, QStringList({QStringLiteral("未保存的属性"), QStringLiteral("保存画布"), QStringLiteral("保存画布")}));
+        QCOMPARE(graph->nodeCount(), 4);
+        QTest::keyClick(graph, Qt::Key_F2);
+        QTRY_VERIFY(title->isVisible());
+        QCOMPARE(title->text(), QStringLiteral("New release"));
         QVERIFY(window.close());
     }
 
@@ -1589,6 +1653,33 @@ private slots:
         triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
         QVERIFY(filter->isChecked());
         QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
+    }
+
+    void listMoveReplayDoesNotReplaceAnotherPlansFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        TaskListPanel list(&project);
+        connect(&project, &WorkbenchPresenter::changed, &list, &TaskListPanel::sync);
+        list.restoreListFolds({{tasks.plan, {tasks.testing}}, {tasks.platform, {tasks.platformDevelopment}}});
+        list.sync();
+        auto *table = list.findChild<QAbstractItemView *>();
+        QVERIFY(table);
+        QCOMPARE(rowFor(*table, QStringLiteral("系统验证")), -1);
+        const auto move = list.moveState(tasks.frontend, tasks.testing);
+        QVERIFY2(project.moveBranch(tasks.frontend, tasks.testing, {}, &tasks.error, move), qPrintable(tasks.error));
+        list.reveal(tasks.frontend);
+        QVERIFY(rowFor(*table, QStringLiteral("系统验证")) >= 0);
+        project.setScope(tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(project.undo(&tasks.error));
+        QCOMPARE(project.scope(), tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(list.listFolds().value(tasks.plan), QSet<QString>{tasks.testing});
+        QVERIFY(project.redo(&tasks.error));
+        QCOMPARE(project.scope(), tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(list.listFolds().value(tasks.plan).isEmpty());
     }
 
     void listMovesRestoreTheBranchAndItsFoldsOnReplay() {

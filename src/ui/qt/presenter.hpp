@@ -67,11 +67,25 @@ public:
         std::string token;
     };
 
+    enum class Decision { Cancel, Accept, Discard };
+    class Editor {
+    public:
+        virtual ~Editor() = default;
+        virtual bool hasDraft() const = 0;
+        virtual Decision askAboutDraft() = 0;
+        virtual bool submitDraft() = 0;
+        virtual void discardDraft() = 0;
+        virtual Decision askAboutProject() = 0;
+        virtual bool saveCanvas(bool choosePath) = 0;
+    };
+    bool resolveDraft(Editor &editor) const;
+    bool canClose(Editor &editor) const;
+    bool openCanvas(const QString &path, Editor &editor, QString *error);
+
     QString filePath() const;
     bool dirty() const { return session_->dirty(); }
     void reset();
     static roadmap::Session open(const QString &path, QString *error);
-    void replace(roadmap::Session session);
     bool save(const QString &path, bool saveAs, const Cameras &cameras, const ListFolds &folds, QString *error);
     Cameras cameras() const;
     ListFolds listFolds() const;
@@ -143,9 +157,12 @@ signals:
     void changed();
     void selectionChanged(const QString &id);
     void undoStateChanged();
-    void listMoveReplayed(const ListFoldState &folds);
+    void listMoveReplayed(const QString &planId, const ListFoldState &folds);
 
 private:
+    enum class Leave { Cancelled, Proceed, Saved };
+    Leave confirmChanges(Editor &editor) const;
+    void replace(roadmap::Session session);
     void bind(roadmap::Session session);
     void refreshProject();
     void onChange(const roadmap::Change &change);
