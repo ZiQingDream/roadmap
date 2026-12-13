@@ -40,6 +40,7 @@ public:
     void focusName();
 
 signals:
+    void parentRequested();
     void locateRequested(const QString &id);
     void enterRequested(const QString &id);
     void followRequested(const QString &id);
@@ -58,6 +59,9 @@ private:
     class QScrollArea *scroll_ = nullptr;
     class QLabel *kind_ = nullptr;
     class QLabel *title_ = nullptr;
+    class QLabel *plan_ = nullptr;
+    class QWidget *parentRow_ = nullptr;
+    QPushButton *parentLink_ = nullptr;
     class QLabel *badges_ = nullptr;
     class QTabBar *tabs_ = nullptr;
     class TaskForm *form_ = nullptr;
