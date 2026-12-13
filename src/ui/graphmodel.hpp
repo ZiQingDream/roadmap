@@ -18,26 +18,23 @@ public:
 
     struct Card {
         QString id;
-        QString planId;
         QString title;
         QString kind;
-        QString originPlan;
         QStringList badges;
         QString dates;
         QString due;
         QString owner;
         QString progress;
         bool milestone = false;
-        bool external = false;
-        bool parent = false;
-        bool foldable = false;
-        bool folded = false;
+        int childCount = 0;
+        int crossPredecessors = 0;
+        int crossSuccessors = 0;
 
         QSize size() const { return milestone ? milestoneSize : taskSize; }
     };
 
     explicit GraphModel(Project &project);
-    void sync(const QString &scope);
+    void sync(const QString &canvas);
     QtNodes::NodeId nodeId(const QString &id) const;
     const Card &card(QtNodes::NodeId id) const;
     int nodeCount() const { return int(nodes_.size()); }
@@ -69,15 +66,11 @@ private:
     struct Node {
         Card card;
         QPointF position;
-        QtNodes::NodeId anchor = QtNodes::InvalidNodeId;
-        QPointF anchorOffset;
         std::unordered_set<QtNodes::ConnectionId> edges;
     };
 
-    void placeExternalNodes(const QVector<QString> &ids);
-
     Project &project_;
-    QString scope_;
+    QString canvas_;
     QHash<QString, QtNodes::NodeId> ids_;
     std::unordered_map<QtNodes::NodeId, Node> nodes_;
     int edgeCount_ = 0;
