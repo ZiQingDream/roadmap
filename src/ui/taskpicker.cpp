@@ -124,7 +124,7 @@ public:
         error->setWordWrap(true);
         error->hide();
         layout->addWidget(error);
-        auto *buttons = new QDialogButtonBox(this);
+        buttons = new QDialogButtonBox(this);
         confirm = makeButton(action, QStringLiteral("primary"), buttons);
         buttons->addButton(confirm, QDialogButtonBox::AcceptRole);
         buttons->addButton(makeButton(QStringLiteral("取消"), QStringLiteral("quiet"), buttons),
@@ -143,38 +143,50 @@ public:
     }
 
     QHBoxLayout *fields;
+    QDialogButtonBox *buttons;
     QPushButton *confirm;
     QLabel *error;
 };
 
-QString pick(QWidget *parent, Project *project, const QString &moving) {
-    const bool move = !moving.isEmpty();
-    PickerDialog dialog(parent, move ? QStringLiteral("移动到") : QStringLiteral("搜索任务"),
-                        move ? QStringLiteral("确认移动") : QStringLiteral("在图中定位"));
-    const QString label = move ? QStringLiteral("将「%1」移至").arg(project->node(moving)->title)
-                               : QStringLiteral("当前计划 · %1").arg(project->scopeTitle());
-    auto *selector = new TaskTree(project, label, &dialog, moving);
+}  // namespace
+
+SearchResult searchNodesDialog(QWidget *parent, Project *project, SearchTarget defaultTarget) {
+    const auto list = QStringLiteral("在清单中定位");
+    const auto canvas = QStringLiteral("在图中定位");
+    const bool fromList = defaultTarget == SearchTarget::TaskList;
+    PickerDialog dialog(parent, QStringLiteral("搜索任务"), fromList ? list : canvas);
+    auto *selector = new TaskTree(project, QStringLiteral("当前计划 · %1").arg(project->scopeTitle()), &dialog);
+    dialog.fields->addWidget(selector);
+    auto *alternate = makeButton(fromList ? canvas : list, QStringLiteral("secondary"), dialog.buttons);
+    dialog.buttons->addButton(alternate, QDialogButtonBox::ActionRole);
+    SearchResult result{{}, defaultTarget};
+    const auto choose = [&](SearchTarget target) {
+        result = {selector->id(), target};
+        dialog.finish(!result.id.isEmpty(), QStringLiteral("请选择有效的目标。"));
+    };
+    QObject::connect(dialog.confirm, &QPushButton::clicked, &dialog, [&] { choose(defaultTarget); });
+    QObject::connect(alternate, &QPushButton::clicked, &dialog, [&] {
+        choose(fromList ? SearchTarget::Canvas : SearchTarget::TaskList);
+    });
+    QObject::connect(selector->tree(), &QTreeWidget::itemDoubleClicked, dialog.confirm, &QPushButton::click);
+    dialog.resize(510, 510);
+    if (dialog.exec() != QDialog::Accepted) result.id.clear();
+    return result;
+}
+
+QString chooseMoveTarget(QWidget *parent, Project *project, const QString &id) {
+    PickerDialog dialog(parent, QStringLiteral("移动到"), QStringLiteral("确认移动"));
+    auto *selector = new TaskTree(project, QStringLiteral("将「%1」移至").arg(project->node(id)->title), &dialog, id);
     dialog.fields->addWidget(selector);
     QObject::connect(dialog.confirm, &QPushButton::clicked, &dialog, [&] {
-        if (move && !confirmMoveSplit(&dialog, *project, selector->id(), moving)) {
+        if (!confirmMoveSplit(&dialog, *project, selector->id(), id)) {
             dialog.reject();
             return;
         }
         dialog.finish(!selector->id().isEmpty(), QStringLiteral("请选择有效的目标。"));
     });
-    if (!move) QObject::connect(selector->tree(), &QTreeWidget::itemDoubleClicked, dialog.confirm, &QPushButton::click);
     dialog.resize(510, 510);
     return dialog.exec() == QDialog::Accepted ? selector->id() : QString();
-}
-
-}  // namespace
-
-QString searchNodesDialog(QWidget *parent, Project *project) {
-    return pick(parent, project, {});
-}
-
-QString chooseMoveTarget(QWidget *parent, Project *project, const QString &id) {
-    return pick(parent, project, id);
 }
 
 void dependencyDialog(QWidget *parent, Project *project, const QString &target) {

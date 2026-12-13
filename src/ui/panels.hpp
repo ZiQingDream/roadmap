@@ -41,6 +41,7 @@ public:
 
 signals:
     void parentRequested();
+    void locateInListRequested(const QString &id);
     void locateRequested(const QString &id);
     void enterRequested(const QString &id);
     void followRequested(const QString &id);
@@ -61,7 +62,7 @@ private:
     class QLabel *title_ = nullptr;
     class QLabel *plan_ = nullptr;
     class QWidget *parentRow_ = nullptr;
-    QPushButton *parentLink_ = nullptr;
+    class ParentTaskLink *parentLink_ = nullptr;
     class QLabel *badges_ = nullptr;
     class QTabBar *tabs_ = nullptr;
     class TaskForm *form_ = nullptr;
@@ -104,6 +105,7 @@ public:
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
+    void reveal(const QString &id);
     void setBranchCollapsed(const QString &id, bool collapsed);
     bool matchesMilestoneFilter(const QString &id) const;
 

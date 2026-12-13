@@ -57,6 +57,7 @@ private:
     void refreshDetailActions();
     void fitDockWidths();
     void locate(const QString &id);
+    void locateInList(const QString &id);
     void openSearch();
     bool resolveDraft();
     void createTask(const QString &kind, const QString &parent, const QPointF &point);

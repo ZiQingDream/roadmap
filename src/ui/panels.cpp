@@ -26,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QShortcut>
 #include <QStyledItemDelegate>
+#include <QStyleOptionButton>
 #include <QTableWidget>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -257,6 +258,39 @@ private:
     QPlainTextEdit *notes;
 };
 
+class ParentTaskLink final : public QPushButton {
+public:
+    explicit ParentTaskLink(QWidget *parent) : QPushButton(parent) {
+        setProperty("role", QStringLiteral("link"));
+        setCursor(Qt::PointingHandCursor);
+        setFont(appFont(10.5, QFont::Medium));
+        setMinimumHeight(24);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+
+    void setTitle(const QString &title) {
+        title_ = title;
+        setAccessibleName(QStringLiteral("父任务，%1").arg(title));
+        refreshText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QPushButton::resizeEvent(event);
+        refreshText();
+    }
+
+private:
+    void refreshText() {
+        QStyleOptionButton option;
+        initStyleOption(&option);
+        const int available = style()->subElementRect(QStyle::SE_PushButtonContents, &option, this).width();
+        setText(fontMetrics().elidedText(title_, Qt::ElideRight, available).replace('&', "&&"));
+    }
+
+    QString title_;
+};
+
 DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(14, 4, 14, 8);
@@ -275,9 +309,7 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     auto *caption = textLabel(QStringLiteral("父任务"), 10, QFont::Normal, QStringLiteral("muted"));
     caption->setWordWrap(false);
     parentLayout->addWidget(caption);
-    parentLink_ = makeButton({}, QStringLiteral("link"), parentRow_);
-    parentLink_->setMinimumHeight(24);
-    parentLink_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    parentLink_ = new ParentTaskLink(parentRow_);
     parentLayout->addWidget(parentLink_, 1);
     connect(parentLink_, &QPushButton::clicked, this, &DetailPanel::parentRequested);
     badges_ = new QLabel(this);
@@ -315,19 +347,20 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     auto *actions = new QGridLayout(actions_);
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(4);
-    const auto action = [&](int row, int column, const QString &label, auto request) {
+    const auto action = [&](int row, int column, const QString &label, auto request, int span = 1) {
         auto *button = makeButton(label, QStringLiteral("quiet"), actions_);
-        actions->addWidget(button, row, column);
+        actions->addWidget(button, row, column, 1, span);
         connect(button, &QPushButton::clicked, this, [this, request] {
             const auto id = lastNode_;
             emit (this->*request)(id);
         });
         return button;
     };
-    action(0, 0, QStringLiteral("进入子任务"), &DetailPanel::enterRequested);
+    action(0, 0, QStringLiteral("在清单中定位"), &DetailPanel::locateInListRequested);
     action(0, 1, QStringLiteral("在图中定位"), &DetailPanel::locateRequested);
-    create_ = action(1, 0, QStringLiteral("新建子任务"), &DetailPanel::subtaskRequested);
-    record_ = action(1, 1, QStringLiteral("记录跟进"), &DetailPanel::followRequested);
+    action(1, 0, QStringLiteral("进入子任务"), &DetailPanel::enterRequested, 2);
+    create_ = action(2, 0, QStringLiteral("新建子任务"), &DetailPanel::subtaskRequested);
+    record_ = action(2, 1, QStringLiteral("记录跟进"), &DetailPanel::followRequested);
     body->addWidget(actions_);
     body->addStretch();
     scroll_->setWidget(content);
@@ -444,8 +477,7 @@ void DetailPanel::sync(bool resetScroll) {
     plan_->setText(QStringLiteral("所属计划　%1").arg(project_->planName(node->planId)));
     plan_->setToolTip(path);
     if (parent) {
-        parentLink_->setText(QString(parent->title).replace('&', "&&"));
-        parentLink_->setAccessibleName(QStringLiteral("父任务，%1").arg(parent->title));
+        parentLink_->setTitle(parent->title);
         parentLink_->setToolTip(path);
     }
     const auto statuses = project_->statusBadges(id);
@@ -644,6 +676,14 @@ public:
     }
 
     bool milestonesOnly() const { return milestones_->isChecked(); }
+
+    void includeTarget(bool inScope, bool matchesMilestones) {
+        // The caller refreshes once after expanding the path in the resulting view.
+        QSignalBlocker scopeBlocker(scope_);
+        QSignalBlocker markerBlocker(milestones_);
+        if (!inScope) scope_->setCurrentIndex(0);
+        if (!matchesMilestones) milestones_->setChecked(false);
+    }
 
     bool accepts(const Project::Node &node) const {
         return !milestonesOnly() || node.milestone;
@@ -848,6 +888,21 @@ QStringList TaskListPanel::matchingChildren(const Project::Analysis &info) const
     for (const auto &child : info.children)
         if (matchesMilestoneFilter(child)) children.append(child);
     return children;
+}
+
+void TaskListPanel::reveal(const QString &id) {
+    const auto *task = project_->node(id);
+    if (!task || task->archived || task->planId != project_->scope()) return;
+    const auto scope = filter_->scope();
+    QSet<QString> ancestors;
+    while (task && task->id != scope && !task->parentId.isEmpty()) {
+        ancestors.insert(task->parentId);
+        task = project_->node(task->parentId);
+    }
+    filter_->includeTarget(scope == project_->scope() || (task && task->id == scope), matchesMilestoneFilter(id));
+    collapsedTasks().subtract(ancestors);
+    sync();
+    table_->scrollToItem(table_->currentItem(), QAbstractItemView::PositionAtCenter);
 }
 
 void TaskListPanel::toggleTask(const QString &id) {
