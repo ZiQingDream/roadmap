@@ -77,6 +77,8 @@ Result<void> ProjectSession::write(const std::string &path, bool saveAs) {
 
 Result<PlanId> ProjectSession::createPlan(const std::string &name) {
     const QString title = qt(name);
+    if (title.toStdString() != name)
+        return {{}, {ErrorCode::InvalidArgument, "invalid_utf8", "name", "文本编码无效。"}};
     QString diagnostic;
     const auto key = model_.createPlan(title, &diagnostic);
     if (key.isEmpty()) {

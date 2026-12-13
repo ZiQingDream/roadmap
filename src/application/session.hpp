@@ -38,6 +38,7 @@ private:
     Result<std::optional<Impact>> splitImpact(const TaskId &parent, std::optional<TaskId> moving) const override;
     Result<TaskId> createTask(const CreateTask &request) override;
     Result<void> editTask(const EditTask &request) override;
+    Result<void> submitEdit(const EditTask &request, const char *operation);
     Result<void> moveBranch(const MoveBranch &request) override;
     Result<void> setStatus(const TaskId &id, Status status, const std::string &confirmation) override;
     Result<void> setMilestone(const TaskId &id, bool marked) override;
