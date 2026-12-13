@@ -346,6 +346,8 @@ bool Project::replayCommand(bool undoing, QString *error) {
     const int index = undoing ? commandIndex_ - 1 : commandIndex_;
     if (index < 0 || index >= commands_.size()) return false;
     auto &command = commands_[index];
+    const QString previousCanvas = canvas();
+    const QString previousSelection = selectedId_;
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command.operation);
     const QString context = command.context;
@@ -359,7 +361,69 @@ bool Project::replayCommand(bool undoing, QString *error) {
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
+    if (canvas() != previousCanvas || selectedId_ != previousSelection) emit selectionChanged(selectedId_);
     emit undoStateChanged();
+    return true;
+}
+
+bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error) {
+    const QString sourceCanvas = canvasOf(id);
+    const QPointF sourcePosition = position(sourceCanvas, id);
+    const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
+    auto apply = [this, id, changes = StateChanges{}](const QString &target, const QPointF &point,
+                                                     const QString &prefix, QString *failure) mutable -> const char * {
+        auto *item = node(id);
+        const auto *owner = node(target);
+        if (!item || item->archived || (owner ? owner->archived : !hasScope(target))) {
+            if (failure) *failure = QStringLiteral("任务或目标画布不存在或已归档。");
+            return "invalid_target";
+        }
+        if ((owner ? owner->planId : target) != item->planId) {
+            if (failure) *failure = QStringLiteral("不能跨计划移动任务：%1 → %2。").arg(path(id), path(target));
+            return "cross_plan";
+        }
+        if (owner && inScope(*owner, id)) {
+            if (failure) *failure = QStringLiteral("不能将任务移入自身或后代：%1 → %2。").arg(path(id), path(target));
+            return "descendant";
+        }
+        const QString previous = canvasOf(id);
+        if (previous == target) {
+            if (failure) *failure = QStringLiteral("任务已在该画布中。");
+            return "same_canvas";
+        }
+
+        // Only expose a new hierarchy once all constraints on the candidate branch pass.
+        const QString oldParent = item->parentId;
+        item->parentId = owner ? target : QString();
+        if (!validateRelations(failure)) {
+            item->parentId = oldParent;
+            return "invalid_relations";
+        }
+        positions_.remove(layoutKey(previous, id));
+        setPosition(target, id, point);
+        remember(id, prefix + QStringLiteral("从「%1」移至「%2」").arg(path(previous), path(target)));
+        normalizeCommand(changes, prefix);
+        if (selections_.value(previous) == id) selections_.remove(previous);
+        scope_ = item->planId;
+        lastCanvas_.insert(scope_, target);
+        selectedId_ = id;
+        selections_.insert(target, id);
+        return nullptr;
+    };
+    if (const char *reason = apply(destinationCanvas, targetPosition, {}, error)) {
+        qCWarning(projectLog).noquote() << QStringLiteral("operation=branch.move result=rejected %1 reason=%2")
+                                              .arg(context, QLatin1String(reason));
+        return false;
+    }
+    recordCommand(QStringLiteral("移动任务分支"), "branch.move", context,
+                  [apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition]
+                  (bool undoing, QString *failure) mutable {
+        return undoing ? apply(sourceCanvas, sourcePosition, QStringLiteral("撤销 · "), failure)
+                       : apply(destinationCanvas, targetPosition, QStringLiteral("重做 · "), failure);
+    });
+    qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);
+    emit changed();
+    emit selectionChanged(selectedId_);
     return true;
 }
 
