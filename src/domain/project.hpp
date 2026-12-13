@@ -165,7 +165,7 @@ public:
         ListFoldState after;
     };
     bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                    QString *error, std::optional<ListMoveState> listState = std::nullopt);
+                    QString *error, std::optional<ListMoveState> listState = std::nullopt, bool navigate = true);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
     std::vector<roadmap::FollowUp> followUps(const QString &scope) const;
@@ -177,7 +177,8 @@ public:
     bool setMilestone(const QString &id, bool marked, QString *error);
     bool editNode(const QString &id, const Edit &edit, QString *error);
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr);
+                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr,
+                       bool selectCreated = true);
     bool addEdge(const QString &from, const QString &to, QString *error);
     bool removeEdge(const QString &from, const QString &to, QString *error);
     StatusResult setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error);

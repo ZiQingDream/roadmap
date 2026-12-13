@@ -144,7 +144,56 @@ Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, 
     return {};
 }
 
+namespace {
+void restoreFolds(Project::ListFolds &folds, const QString &plan, const std::vector<TaskId> &collapsed) {
+    folds.remove(plan);
+    for (const auto &id : collapsed) folds[plan].insert(qt(id));
+}
+}  // namespace
+
+Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString &target, const QPointF &point) {
+    if (request.listMove) {
+        // The caller's regular folds can still contain a parent about to become
+        // a leaf. Clean those references after recomputation, never during preview.
+        for (const auto *folds : {&request.listMove->before, &request.listMove->after}) {
+            QSet<QString> seen;
+            for (const auto &id : *folds) {
+                const auto *task = model_.node(qt(id));
+                if (!task || task->archived || task->planId != qt(request.plan) || seen.contains(qt(id)) ||
+                    (model_.analysisOf(qt(id)).leaf && (folds == &request.listMove->before || qt(id) != target)))
+                    return invalidView("listMove");
+                seen.insert(qt(id));
+            }
+        }
+    }
+    QString error;
+    if (!model_.moveBranch(qt(request.id), target, point, &error, std::nullopt, request.navigate && !request.listMove))
+        return {{ErrorCode::RuleViolation, "invalid_relations", "parent", error.toStdString(), {request.id}}};
+    if (request.listMove) {
+        model_.commands().next(true)->list = request.listMove;
+        restoreFolds(document_.listFolds, qt(request.plan), request.listMove->after);
+    }
+    return {};
+}
+
 void ProjectSession::finishWorkspace(const Change &change) {
+    if (change.hierarchy) {
+        for (auto it = document_.cameras.begin(); it != document_.cameras.end();) {
+            const auto *task = model_.node(it.key());
+            if (task && task->archived) it = document_.cameras.erase(it);
+            else ++it;
+        }
+        for (const auto &plan : change.plans) {
+            auto it = document_.listFolds.find(qt(plan));
+            if (it == document_.listFolds.end()) continue;
+            for (auto id = it->begin(); id != it->end();) {
+                const auto *task = model_.node(*id);
+                if (!task || task->archived || model_.analysisOf(*id).leaf) id = it->erase(id);
+                else ++id;
+            }
+            if (it->isEmpty()) document_.listFolds.erase(it);
+        }
+    }
     if (change.replay != Replay::None || change.kind == ChangeKind::PlanCreated ||
         change.kind == ChangeKind::FollowUpRecorded) return;
     auto *command = model_.commands().next(true);
@@ -179,6 +228,8 @@ Result<void> ProjectSession::replay(bool undoing) {
         return {{ErrorCode::RuleViolation, "replay_rejected", {}, error.toStdString(),
                  command->change->tasks, command->change->plans}};
     auto change = *command->change;
+    if (command->list)
+        restoreFolds(document_.listFolds, qt(change.plans.front()), undoing ? command->list->before : command->list->after);
     change.replay = undoing ? Replay::Undo : Replay::Redo;
     publish(std::move(change));
     return {};

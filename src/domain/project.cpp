@@ -460,11 +460,11 @@ std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId
 }
 
 bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                         QString *error, std::optional<ListMoveState> listState) {
+                         QString *error, std::optional<ListMoveState> listState, bool navigate) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
-    auto apply = [this, id, fromList = listState.has_value(), changes = StateChanges{}](const QString &target, const QPointF &point,
+    auto apply = [this, id, fromList = listState.has_value(), navigate, changes = StateChanges{}](const QString &target, const QPointF &point,
                                                      Replay replay, QString *failure) mutable -> const char * {
         const QString previous = canvasOf(id);
         if (const auto rejection = reparent(id, target)) {
@@ -476,6 +476,7 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         remember(id, Event::Moved, replay, location(previous), location(target));
         normalizeCommand(changes, replay);
         forgetSelection(previous, id);
+        if (!navigate) return nullptr;
         browsing_.activePlan = item->planId;
         // A list move can affect a different layer from the one open in the graph.
         if (!fromList) browsing_.lastCanvas.insert(browsing_.activePlan, target);
@@ -882,7 +883,8 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
 }
 
 QString Project::createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                            const QString &canvas, const QPointF &point, QString *error, const Edit *defaults) {
+                            const QString &canvas, const QPointF &point, QString *error, const Edit *defaults,
+                            bool selectCreated) {
     const Node *parentNode = node(parent);
     const char *reason = nullptr;
     if (title.trimmed().isEmpty()) reason = "empty_title";
@@ -927,7 +929,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     StateChanges changes;
     normalizeCommand(changes);
     recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()), "node.create", QStringLiteral("node_id=%1").arg(id),
-                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
+                  [this, id, selectCreated, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
         Node *item = node(id);
         if (undoing && (!explicitNeighbors(id).isEmpty() || !canvasIds(id).isEmpty())) {
             if (error) *error = QStringLiteral("此节点仍有依赖或子任务，无法撤销新建。");
@@ -950,18 +952,19 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
             forgetSelection(container, id);
             if (this->canvas() == id) setCanvas(container);
             if (browsing_.lastCanvas.value(item->planId) == id) browsing_.lastCanvas.insert(item->planId, container);
-        } else if (this->canvas() == container) {
-            setSelectedId(id);
-        } else {
-            browsing_.selections.insert(container, {id, {id}});
+        } else if (selectCreated) {
+            if (this->canvas() == container) setSelectedId(id);
+            else browsing_.selections.insert(container, {id, {id}});
         }
         return nullptr;
     });
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
-    if (canvas == this->canvas()) setSelectedId(id);
-    else browsing_.selections.insert(canvas, {id, {id}});
+    if (selectCreated) {
+        if (canvas == this->canvas()) setSelectedId(id);
+        else browsing_.selections.insert(canvas, {id, {id}});
+    }
     return id;
 }
 
