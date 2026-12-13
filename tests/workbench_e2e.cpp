@@ -440,6 +440,44 @@ private slots:
         QVERIFY(window.close());
     }
 
+    void openingAProjectSavedOverTheCandidateLoadsTheNewContents() {
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
+        show(window);
+        QTemporaryDir temp;
+        const auto candidate = temp.filePath("candidate.json");
+        writeEmptyCanvasFixture(candidate);
+        auto *graph = window.findChild<GraphView *>();
+        QTest::keyClick(graph, Qt::Key_F2);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title && title->isVisible());
+        title->setText("New release");
+
+        QStringList prompts;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &driver, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->windowTitle() == QStringLiteral("打开画布")) return;
+            prompts << dialog->windowTitle();
+            if (auto *save = qobject_cast<QFileDialog *>(dialog)) {
+                save->setOption(QFileDialog::DontConfirmOverwrite);
+                choosePath(*save, candidate);
+            } else if (button(*dialog, QStringLiteral("保存"))) {
+                click(*dialog, QStringLiteral("保存"));
+            } else {
+                dialog->reject();
+            }
+        });
+        driver.start(10);
+        canvasFileDialog(window, false, candidate);
+        driver.stop();
+        QCOMPARE(prompts, QStringList({QStringLiteral("未保存的属性"), QStringLiteral("保存画布"), QStringLiteral("保存画布")}));
+        QCOMPARE(graph->nodeCount(), 4);
+        QTest::keyClick(graph, Qt::Key_F2);
+        QTRY_VERIFY(title->isVisible());
+        QCOMPARE(title->text(), QStringLiteral("New release"));
+        QVERIFY(window.close());
+    }
+
     void movingANodeAlonePromptsOnClose() {
         MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);

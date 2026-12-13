@@ -31,7 +31,7 @@ public:
     virtual void apply(const Theme &theme) = 0;
 };
 
-class MainWindow : public QMainWindow {
+class MainWindow : public QMainWindow, private WorkbenchPresenter::Editor {
     Q_OBJECT
 
 public:
@@ -59,7 +59,12 @@ private:
     void locate(const QString &id);
     void locateInList(const QString &id);
     void openSearch();
-    bool resolveDraft();
+    bool resolveDraft() { return project_.resolveDraft(*this); }
+    bool hasDraft() const override;
+    WorkbenchPresenter::Decision askAboutDraft() override;
+    bool submitDraft() override;
+    void discardDraft() override;
+    WorkbenchPresenter::Decision askAboutProject() override;
     void createTask(const QString &kind, const QString &parent, const QPointF &point);
     void showListMenu(const QString &id, const QPoint &position);
     void setMilestone(const QString &id, bool marked);
@@ -71,9 +76,8 @@ private:
     void visitHistory(bool forward);
     void createPlan();
     void openCanvas();
-    bool saveCanvas(bool choosePath);
+    bool saveCanvas(bool choosePath) override;
     void exportCanvas();
-    bool confirmSaveChanges();
 
     struct CanvasLocation {
         QString canvas;

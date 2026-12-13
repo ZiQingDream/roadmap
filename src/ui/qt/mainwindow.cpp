@@ -255,7 +255,7 @@ QHBoxLayout *dockHeading(QDockWidget *dock, SketchIcon icon) {
     return layout;
 }
 
-enum class Decision { Cancel, Accept, Discard };
+using Decision = WorkbenchPresenter::Decision;
 
 Decision prompt(QWidget *parent, const QString &title, const QString &message,
                 const QString &accept = {}, const QString &discard = {}) {
@@ -596,7 +596,7 @@ void MainWindow::buildToolbar() {
     exportAction_ = file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
     file->addSeparator();
     resetAction_ = file->addAction(QStringLiteral("重置示例"), this, [this] {
-        if (!confirmSaveChanges()) return;
+        if (!project_.canClose(*this)) return;
         if (prompt(this, QStringLiteral("重置示例"), QStringLiteral("将关闭当前项目，打开内置的产品发布示例。"),
                    QStringLiteral("确认重置")) == Decision::Accept) {
             canvasHistory_.clear();
@@ -1031,27 +1031,14 @@ void MainWindow::openCanvas() {
                                                       QStringLiteral("画布文件 (*.json)"));
     if (path.isEmpty()) return;
 
-    // Validate the candidate before asking the user to give up any unsaved work.
     QString error;
-    auto file = WorkbenchPresenter::open(path, &error);
-    if (!file) {
-        prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
+    if (!project_.openCanvas(path, *this, &error)) {
+        if (!error.isEmpty()) prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
         return;
-    }
-    const bool maySave = detail_->hasDraft() || project_.dirty();
-    if (!confirmSaveChanges()) return;
-    // The user may have just saved into the very file they asked to open.
-    if (maySave && QFileInfo(project_.filePath()) == QFileInfo(path)) {
-        file = WorkbenchPresenter::open(path, &error);
-        if (!file) {
-            prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
-            return;
-        }
     }
     canvasHistory_.clear();
     forwardHistory_.clear();
     detailDock_->hide();
-    project_.replace(std::move(file));
     list_->restoreListFolds(project_.listFolds());
     list_->sync();
     rebuildPlanButtons();
@@ -1062,7 +1049,7 @@ void MainWindow::openCanvas() {
 }
 
 bool MainWindow::saveCanvas(bool choosePath) {
-    if (detail_->hasDraft() && !detail_->submit()) return false;
+    if (hasDraft() && !submitDraft()) return false;
     QString path = project_.filePath();
     if (choosePath || path.isEmpty()) {
         const QString suggestion = path.isEmpty() ? project_.title() + QStringLiteral(".json") : path;
@@ -1121,22 +1108,18 @@ void MainWindow::exportCanvas() {
     status_->showMessage(QStringLiteral("已导出图片 %1").arg(QFileInfo(path).fileName()), 5000);
 }
 
-bool MainWindow::confirmSaveChanges() {
-    if (!resolveDraft()) return false;
-    if (!project_.dirty()) return true;
-    const auto choice = prompt(this, QStringLiteral("保存画布"), QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
-                               QStringLiteral("保存"), QStringLiteral("放弃更改"));
-    return choice == Decision::Discard || (choice == Decision::Accept && saveCanvas(false));
+Decision MainWindow::askAboutProject() {
+    return prompt(this, QStringLiteral("保存画布"), QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
+                  QStringLiteral("保存"), QStringLiteral("放弃更改"));
 }
 
-bool MainWindow::resolveDraft() {
-    if (!detail_->hasDraft()) return true;
-    const auto choice = prompt(this, QStringLiteral("未保存的属性"), QStringLiteral("当前任务有尚未提交的修改。要保存这些属性吗？"),
-                               QStringLiteral("保存"), QStringLiteral("放弃修改"));
-    if (choice == Decision::Accept) return detail_->submit();
-    if (choice != Decision::Discard) return false;
-    detail_->discard();
-    return true;
+bool MainWindow::hasDraft() const { return detail_->hasDraft(); }
+bool MainWindow::submitDraft() { return detail_->submit(); }
+void MainWindow::discardDraft() { detail_->discard(); }
+
+Decision MainWindow::askAboutDraft() {
+    return prompt(this, QStringLiteral("未保存的属性"), QStringLiteral("当前任务有尚未提交的修改。要保存这些属性吗？"),
+                  QStringLiteral("保存"), QStringLiteral("放弃修改"));
 }
 
 void MainWindow::createTask(const QString &kind, const QString &parent, const QPointF &point) {
@@ -1376,7 +1359,7 @@ void MainWindow::setPage(int index) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
-    if (!confirmSaveChanges()) {
+    if (!project_.canClose(*this)) {
         event->ignore();
         return;
     }
