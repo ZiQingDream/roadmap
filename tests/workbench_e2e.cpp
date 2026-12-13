@@ -968,6 +968,57 @@ private slots:
         QVERIFY(restored.close());
     }
 
+    void listMovesRestoreTheBranchAndItsFoldsOnReplay() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        tasks.project.setCanvas(tasks.backend);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        const auto branch = QStringLiteral("前端开发");
+        const auto target = QStringLiteral("软件测试");
+        const auto child = QStringLiteral("页面设计");
+        const auto sibling = QStringLiteral("系统验证");
+        const auto originalPath = tasks.project.path(tasks.frontend);
+        const auto movedPath = QStringLiteral("发布计划 / 软件测试 / 前端开发");
+        clickListArrow(*table, branch, 1);
+        clickListArrow(*table, target);
+        QCOMPARE(rowFor(*table, sibling), -1);
+        auto *menu = taskMenu(*table, branch);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), target);
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        const auto verifyMoved = [&] {
+            QVERIFY(table->isVisible());
+            QVERIFY(rowFor(*table, movedPath) >= 0);
+            QCOMPARE(table->currentRow(), rowFor(*table, movedPath));
+            QCOMPARE(rowFor(*table, child), -1);
+            QVERIFY(rowFor(*table, sibling) >= 0);
+            auto *parent = button(window, QStringLiteral("父任务"));
+            QVERIFY(parent);
+            QCOMPARE(parent->text(), target);
+            QCOMPARE(parent->toolTip(), movedPath);
+            QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("1/3"));
+        };
+        verifyMoved();
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(rowFor(*table, originalPath), 1);
+        QCOMPARE(rowFor(*table, child), -1);
+        QCOMPARE(rowFor(*table, sibling), -1);
+        QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("3/6"));
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        verifyMoved();
+        window.setPage(0);
+        QCOMPARE(window.findChild<GraphView *>()->nodeCount(), 3);
+    }
+
     void moveBranchFromContextMenuAndUndoAcrossHistory() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);

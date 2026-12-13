@@ -466,7 +466,7 @@ private slots:
         const auto original = project.position(source, task);
         const QPointF destination(93, 52);
         QString error;
-        QVERIFY2(project.moveBranch(task, target, destination, &error, Project::MoveOrigin::TaskList), qPrintable(error));
+        QVERIFY2(project.moveBranch(task, target, destination, &error, Project::ListMoveState{}), qPrintable(error));
         const auto check = [&](const QString &parent, const QPointF &position) {
             QCOMPARE(project.canvas(), plan);
             QCOMPARE(project.selectedId(), selection);

@@ -95,6 +95,8 @@ class TaskListPanel : public QWidget {
 public:
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
     QString scope() const;
+    Project::ListMoveState moveState() const;
+    void reveal(const QString &id);
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();

@@ -737,6 +737,11 @@ private:
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
+    connect(project_, &Project::listMoveReplayed, this,
+            [this](const QString &id, const Project::ListMoveState &before, bool undoing) {
+        collapsedByPlan_[project_->scope()] = before.collapsed;
+        if (!undoing) reveal(id);
+    });
     table_->installEventFilter(this);
     table_->viewport()->installEventFilter(this);
     setFocusProxy(table_);
@@ -802,6 +807,17 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
     editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+Project::ListMoveState TaskListPanel::moveState() const {
+    return {collapsedByPlan_.value(project_->scope())};
+}
+
+void TaskListPanel::reveal(const QString &id) {
+    auto &folds = collapsedTasks();
+    for (auto parent = project_->canvasOf(id); !parent.isEmpty(); parent = project_->canvasOf(parent))
+        folds.remove(parent);
+    sync();
 }
 
 QString TaskListPanel::scope() const { return filter_->scope(); }

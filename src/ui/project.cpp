@@ -443,11 +443,11 @@ std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId
 }
 
 bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                         QString *error, MoveOrigin origin) {
+                         QString *error, std::optional<ListMoveState> listState) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
-    auto apply = [this, id, origin, changes = StateChanges{}](const QString &target, const QPointF &point,
+    auto apply = [this, id, fromList = listState.has_value(), changes = StateChanges{}](const QString &target, const QPointF &point,
                                                      const QString &prefix, QString *failure) mutable -> const char * {
         auto *item = node(id);
         const auto *owner = node(target);
@@ -483,7 +483,7 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         forgetSelection(previous, id);
         scope_ = item->planId;
         // A list move can affect a different layer from the one open in the graph.
-        if (origin == MoveOrigin::Canvas) lastCanvas_.insert(scope_, target);
+        if (!fromList) lastCanvas_.insert(scope_, target);
         if (canvas() == target) {
             inspectedId_.clear();
             selections_.insert(target, {id, {id}});
@@ -498,10 +498,12 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         return false;
     }
     recordCommand(QStringLiteral("移动任务分支"), "branch.move", context,
-                  [apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition]
-                  (bool undoing, QString *failure) mutable {
-        return undoing ? apply(sourceCanvas, sourcePosition, QStringLiteral("撤销 · "), failure)
-                       : apply(destinationCanvas, targetPosition, QStringLiteral("重做 · "), failure);
+                  [this, id, apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition,
+                   listState = std::move(listState)](bool undoing, QString *failure) mutable {
+        const auto *reason = undoing ? apply(sourceCanvas, sourcePosition, QStringLiteral("撤销 · "), failure)
+                                    : apply(destinationCanvas, targetPosition, QStringLiteral("重做 · "), failure);
+        if (!reason && listState) emit listMoveReplayed(id, *listState, undoing);
+        return reason;
     });
     qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);
     emit changed();
