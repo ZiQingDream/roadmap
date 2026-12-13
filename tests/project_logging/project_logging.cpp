@@ -44,18 +44,179 @@ private slots:
 
     void cleanup() { qInstallMessageHandler(previousHandler_); }
 
-    void taskStatusAndMilestoneReversion() {
+    void recursiveProgressCountsOnlyLeaves() {
+        Project project;
+        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
+        const auto add = [&](const QString &title, const QString &parent) {
+            return project.createNode(title, QStringLiteral("task"), plan, parent,
+                                      parent.isEmpty() ? plan : parent, {}, nullptr);
+        };
+        const auto development = add(QStringLiteral("开发"), {});
+        const auto frontend = add(QStringLiteral("前端"), development);
+        const auto backend = add(QStringLiteral("后端"), development);
+        QVERIFY(!frontend.isEmpty() && !backend.isEmpty());
+        QStringList tasks;
+        for (int i = 0; i < 5; ++i) tasks << add(QString::number(i), frontend);
+        tasks << add(QStringLiteral("接口"), backend);
+        QCOMPARE(project.analysisOf(development).status, QStringLiteral("todo"));
+        QCOMPARE(project.setStatus(tasks.first(), QStringLiteral("doing"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QCOMPARE(project.analysisOf(development).status, QStringLiteral("doing"));
+        for (int i = 0; i < tasks.size(); ++i) {
+            QCOMPARE(project.setStatus(tasks[i], QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+            if (i == 3) {
+                const auto info = project.analysisOf(development);
+                QCOMPARE(info.children.size(), 2);
+                QCOMPARE(info.done, 4);
+                QCOMPARE(info.total, 6);
+                QCOMPARE(project.metrics(plan).completeDone, 4);
+                QCOMPARE(project.metrics(QStringLiteral("all")).completeTotal, 6);
+                QCOMPARE(project.metrics(frontend).completeTotal, 5);
+            }
+        }
+        QCOMPARE(project.analysisOf(development).status, QStringLiteral("done"));
+        QCOMPARE(project.setStatus(tasks.first(), QStringLiteral("todo"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QCOMPARE(project.analysisOf(development).status, QStringLiteral("doing"));
+        QCOMPARE(project.setStatus(frontend, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Rejected);
+    }
+
+    void eachCanvasOwnsItsSelectionAndPosition() {
         Project project(Project::InitialContent::Sample);
-        const QString task = QStringLiteral("T-SEC");
-        const QString milestone = QStringLiteral("M-RELEASE");
-        QVERIFY(project.setStatus(task, QStringLiteral("done"), false, nullptr, nullptr) == Project::StatusResult::Ok);
-        QVERIFY(project.confirmMilestone(milestone, nullptr));
-        QVERIFY(project.setStatus(task, QStringLiteral("doing"), false, nullptr, nullptr) == Project::StatusResult::Ok);
-        QCOMPARE(project.node(milestone)->status, QStringLiteral("pending"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=task.status.change", "result=success", "node_id=T-SEC"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=milestone.confirm", "result=success", "node_id=M-RELEASE"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=task.reopen", "result=success", "node_id=T-SEC"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=milestone.revert", "result=success", "node_id=M-RELEASE"));
+        const auto plan = QStringLiteral("release");
+        const auto pack = QStringLiteral("T-PACK");
+        const auto check = QStringLiteral("T-CHECK");
+        const auto platform = QStringLiteral("platform");
+        QCOMPARE(project.canvas(), plan);
+        QVERIFY(project.canvasIds(plan).contains(pack));
+        QVERIFY(!project.canvasIds(plan).contains(check));
+        QCOMPARE(project.canvasOf(check), pack);
+        QCOMPARE(project.path(check), QStringLiteral("发布计划 / 发布准备 / 核对交付清单"));
+        project.setSelectedId(pack);
+        project.setCanvas(pack);
+        QVERIFY(project.selectedId().isEmpty());
+        QCOMPARE(project.canvasIds(pack).size(), 3);
+        QCOMPARE(project.listIds(pack).size(), 4);
+        QCOMPARE(project.timelineIds(pack).size(), 4);
+        project.setSelectedId(check);
+        project.setCanvas(check);
+        QVERIFY(project.canvasIds(check).isEmpty());
+        QVERIFY(project.analysisOf(check).leaf);
+        QCOMPARE(project.analysisOf(check).status, QStringLiteral("done"));
+        project.setScope(platform);
+        QVERIFY(project.search(QStringLiteral("核对")).isEmpty());
+        project.setScope(plan);
+        QCOMPARE(project.canvas(), check);
+        project.setCanvas(pack);
+        QCOMPARE(project.selectedId(), check);
+        QCOMPARE(project.search(QStringLiteral("核对")).value(0), check);
+        project.setCanvas(plan);
+        QCOMPARE(project.selectedId(), pack);
+        QVERIFY(project.undoText().isEmpty());
+    }
+
+    void editChangesSeveralFieldsAsOneCommand() {
+        Project project(Project::InitialContent::Sample);
+        const auto pack = QStringLiteral("T-PACK");
+        const auto check = QStringLiteral("T-CHECK");
+        const auto old = *project.node(check);
+        Project::Edit edit;
+        edit.title = QStringLiteral("新名称");
+        edit.owner = QStringLiteral("新负责人");
+        edit.status = QStringLiteral("doing");
+        edit.milestone = true;
+        edit.startDate = project.today();
+        edit.endDate = project.today().addDays(-1);
+        QVERIFY(!project.editNode(check, edit, nullptr));
+        QVERIFY(project.undoText().isEmpty());
+        edit.endDate = project.today().addDays(3);
+        QVERIFY(project.editNode(check, edit, nullptr));
+        QCOMPARE(project.analysisOf(pack).done, 2);
+        QCOMPARE(project.node(check)->title, edit.title);
+        QCOMPARE(project.node(check)->owner, edit.owner);
+        QVERIFY(project.node(check)->milestone);
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.undoText().isEmpty());
+        QCOMPARE(project.node(check)->title, old.title);
+        QCOMPARE(project.node(check)->completedOn, old.completedOn);
+        QCOMPARE(project.node(check)->endDate, old.endDate);
+        QVERIFY(!project.node(check)->milestone);
+        QCOMPARE(project.analysisOf(pack).done, 3);
+        QVERIFY(project.redo(nullptr));
+        QCOMPARE(project.analysisOf(pack).done, 2);
+        QCOMPARE(project.node(check)->endDate, edit.endDate);
+        QVERIFY(project.successors(check).contains(QStringLiteral("M-RELEASE")));
+        edit.status.clear();
+        QVERIFY(project.editNode(pack, edit, nullptr));
+        QVERIFY(project.node(pack)->milestone);
+        QCOMPARE(project.analysisOf(pack).done, 2);
+        QCOMPARE(project.analysisOf(pack).total, 3);
+    }
+
+    void splittingACompletedLeafAndUndoPreserveItsHistory() {
+        Project project(Project::InitialContent::Sample);
+        const auto check = QStringLiteral("T-CHECK");
+        const auto release = QStringLiteral("M-RELEASE");
+        QCOMPARE(project.setStatus(release, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        const auto old = *project.node(check);
+        const auto historySize = project.node(release)->history.size();
+        const auto child = project.createNode(QStringLiteral(" 子项 "), QStringLiteral("task"), project.scope(),
+                                              check, check, QPointF(101, 72), nullptr);
+        QVERIFY(!child.isEmpty());
+        QCOMPARE(project.position(check, child), QPointF(101, 72));
+        QCOMPARE(project.node(child)->title, QStringLiteral("子项"));
+        QCOMPARE(project.node(child)->owner, old.owner);
+        QCOMPARE(project.node(child)->endDate, old.endDate);
+        QVERIFY(!project.node(child)->startDate.isValid());
+        QVERIFY(!project.node(child)->originalDue.isValid());
+        QVERIFY(!project.node(child)->followUp.isValid());
+        QVERIFY(!project.node(child)->milestone);
+        QCOMPARE(project.analysisOf(check).status, QStringLiteral("todo"));
+        QCOMPARE(project.analysisOf(release).status, QStringLiteral("done"));
+        QCOMPARE(project.analysisOf(release).blockers, QStringList{check});
+        QVERIFY(project.analysisOf(release).risk);
+        QVERIFY(project.node(release)->history.size() > historySize);
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.analysisOf(check).leaf);
+        QCOMPARE(project.analysisOf(check).status, QStringLiteral("done"));
+        QCOMPARE(project.node(check)->completedOn, old.completedOn);
+        QVERIFY(!project.analysisOf(release).risk);
+        QVERIFY(project.redo(nullptr));
+        QVERIFY(!project.analysisOf(check).leaf);
+        Project::Edit edit;
+        edit.title = old.title;
+        edit.owner = QStringLiteral("另一位");
+        edit.endDate = project.today();
+        QVERIFY(project.editNode(check, edit, nullptr));
+        QCOMPARE(project.node(child)->owner, old.owner);
+        QCOMPARE(project.node(child)->endDate, old.endDate);
+    }
+
+    void archivedLeavesDoNotCountButTheirParentsMustRemainValid() {
+        Project project(Project::InitialContent::Sample);
+        const auto pack = QStringLiteral("T-PACK");
+        auto id = project.createNode(QStringLiteral("第四项"), QStringLiteral("task"), project.scope(),
+                                     pack, pack, {}, nullptr);
+        QCOMPARE(project.analysisOf(pack).total, 4);
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.node(id)->archived);
+        QCOMPARE(project.analysisOf(pack).total, 3);
+        QCOMPARE(project.metrics(project.scope()).completeTotal, 6);
+        QVERIFY(project.validateRelations(nullptr));
+        project.node(id)->parentId = id;
+        QString error;
+        QVERIFY(!project.validateRelations(&error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void milestoneMarksAnOrdinaryTask() {
+        Project project(Project::InitialContent::Sample);
+        const auto milestone = QStringLiteral("M-RELEASE");
+        QVERIFY(project.node(milestone)->milestone);
+        QCOMPARE(project.setStatus(milestone, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QVERIFY(project.analysisOf(QStringLiteral("T-LAUNCH")).blockers.isEmpty());
+        QCOMPARE(project.setStatus(milestone, QStringLiteral("doing"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QCOMPARE(project.analysisOf(QStringLiteral("T-LAUNCH")).blockers, QStringList{milestone});
+        QVERIFY(hasEntry(QtInfoMsg, "operation=task.status.change", "result=success", "node_id=M-RELEASE"));
+        QVERIFY(hasEntry(QtInfoMsg, "operation=task.reopen", "result=success", "node_id=M-RELEASE"));
     }
 
     void nodeEditsAndFollowUpsKeepTextInTheProject() {
@@ -104,39 +265,37 @@ private slots:
         QCOMPARE(project.node(launch)->history.size(), riskHistory);
         QVERIFY(entries.isEmpty());
 
-        QCOMPARE(project.setStatus(QStringLiteral("T-SEC"), done, false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(project.confirmMilestone(milestone, nullptr));
+        QCOMPARE(project.setStatus(milestone, done, false, nullptr, nullptr), Project::StatusResult::Ok);
         const auto milestoneHistory = project.node(milestone)->history.size();
         entries.clear();
-        QVERIFY(project.confirmMilestone(milestone, nullptr));
-        QCOMPARE(project.node(milestone)->history.size(), milestoneHistory + 1);
+        QCOMPARE(project.setStatus(milestone, done, false, nullptr, nullptr), Project::StatusResult::Ok);
+        QCOMPARE(project.node(milestone)->history.size(), milestoneHistory);
         QVERIFY(entries.isEmpty());
     }
 
     void dependencyRejectionAndCommandReplay() {
         Project project(Project::InitialContent::Sample);
         const QString from = QStringLiteral("T-ROLL");
-        const QString to = QStringLiteral("T-SEC");
+        const QString to = QStringLiteral("M-RELEASE");
         QVERIFY(project.addEdge(from, to, nullptr));
         QString error;
-        QVERIFY(!project.addEdge(QStringLiteral("M-RELEASE"), to, &error));
+        QVERIFY(!project.addEdge(to, from, &error));
         QVERIFY(!error.isEmpty());
         QVERIFY(project.undo(nullptr));
         QVERIFY(!project.successors(from).contains(to));
         QVERIFY(project.redo(nullptr));
         QVERIFY(project.successors(from).contains(to));
         QVERIFY(project.removeEdge(from, to, nullptr));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.add", "result=success", "from_id=T-ROLL to_id=T-SEC"));
+        QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.add", "result=success", "from_id=T-ROLL to_id=M-RELEASE"));
         QVERIFY(hasEntry(QtWarningMsg, "operation=dependency.add", "result=rejected", "reason=cycle"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.remove", "result=success", "from_id=T-ROLL to_id=T-SEC"));
+        QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.remove", "result=success", "from_id=T-ROLL to_id=M-RELEASE"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=project.undo", "result=success", "command=dependency.add"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=project.redo", "result=success", "command=dependency.add"));
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("发布验收")));
     }
 
-    void redoLogsMilestoneReversionAndRiskClear() {
+    void redoLogsRiskClear() {
         Project project(Project::InitialContent::Sample);
-        const QString blocker = QStringLiteral("T-SEC");
         const QString milestone = QStringLiteral("M-RELEASE");
         const QString launch = QStringLiteral("T-LAUNCH");
         QCOMPARE(project.setStatus(launch, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Blocked);
@@ -150,37 +309,18 @@ private slots:
         QVERIFY(project.redo(nullptr));
         QVERIFY(!project.node(launch)->riskAccepted);
         QVERIFY(hasEntry(QtInfoMsg, "operation=task.risk.clear", "result=success", "node_id=T-LAUNCH"));
-
-        QCOMPARE(project.setStatus(blocker, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(project.confirmMilestone(milestone, nullptr));
-        const QString newBlocker = project.createNode(QStringLiteral("additional prerequisite"), QStringLiteral("task"),
-                                                      QStringLiteral("platform"), {}, QStringLiteral("platform"),
-                                                      QPointF(40, 60), nullptr);
-        QVERIFY(!newBlocker.isEmpty());
-        QVERIFY(project.addEdge(newBlocker, milestone, nullptr));
-        QVERIFY(project.undo(nullptr));
-        QCOMPARE(project.node(milestone)->status, QStringLiteral("confirmed"));
-        entries.clear();
-        QVERIFY(project.redo(nullptr));
-        QCOMPARE(project.node(milestone)->status, QStringLiteral("pending"));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=milestone.revert", "result=success", "node_id=M-RELEASE"));
     }
 
-    void undoRejectionAndReset() {
+    void undoCreateAndReset() {
         Project project(Project::InitialContent::Sample);
         const QString milestone = project.createNode(QStringLiteral("private-milestone"), QStringLiteral("milestone"),
                                                      QStringLiteral("release"), {}, QStringLiteral("release"),
                                                      QPointF(40, 60), nullptr);
         QVERIFY(!milestone.isEmpty());
-        const QString task = QStringLiteral("T-ROLL");
-        Project::Edit edit;
-        edit.title = project.node(task)->title;
-        edit.milestoneEditable = true;
-        edit.milestoneId = milestone;
-        QVERIFY(project.editNode(task, edit, nullptr));
-        QVERIFY(!project.undo(nullptr));
-        QVERIFY(!project.node(milestone)->archived);
-        QVERIFY(hasEntry(QtWarningMsg, "operation=project.undo", "result=rejected", "reason=node_has_dependents"));
+        QVERIFY(project.node(milestone)->milestone);
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.node(milestone)->archived);
+        QVERIFY(hasEntry(QtInfoMsg, "operation=project.undo", "result=success", "command=node.create"));
         project.reset();
         QVERIFY(!project.node(milestone));
         QVERIFY(hasEntry(QtInfoMsg, "operation=project.reset", "result=success"));
@@ -205,7 +345,7 @@ private slots:
         const auto original = file.readAll();
         file.close();
         const auto document = QJsonDocument::fromJson(original);
-        QCOMPARE(document.object().value(QStringLiteral("version")).toInt(), 1);
+        QCOMPARE(document.object().value(QStringLiteral("version")).toInt(), 2);
 
         logging.configure(settings);
         auto reopened = CanvasFile::open(alias, &error);

@@ -34,8 +34,8 @@ public:
         QString owner;
         QString notes;
         QString parentId;
-        QString milestoneId;
-        QString kind;
+        bool milestone = false;
+        QString kind = QStringLiteral("task");
         QString status;
         QDate originalDue;
         QDate startDate;
@@ -53,10 +53,8 @@ public:
         QStringList blockers;
         QStringList riskSources;
         QStringList children;
-        QStringList members;
         int done = 0;
         int total = 0;
-        bool canConfirm = false;
         bool overdue = false;
         bool conflict = false;
         bool leaf = true;
@@ -87,8 +85,9 @@ public:
         QDate startDate;
         QDate endDate;
         QDate followUp;
-        QString milestoneId;
-        bool milestoneEditable = false;
+        bool milestone = false;
+        QString status;
+        bool force = false;
     };
 
     enum class StatusResult { Ok, Blocked, Rejected };
@@ -100,6 +99,10 @@ public:
     QDate today() const { return today_; }
     QString scope() const { return scope_; }
     QString scopeTitle() const;
+    QString canvas() const { return lastCanvas_.value(scope_, scope_); }
+    void setCanvas(const QString &canvas);
+    QString canvasOf(const QString &id) const;
+    QString path(const QString &id) const;
     bool hasScope(const QString &scope) const;
     void setScope(const QString &scope);
     QVector<QPair<QString, QString>> plans() const { return plans_; }
@@ -131,6 +134,7 @@ public:
         QString message;
         explicit operator bool() const { return reason != nullptr; }
     };
+    bool validateRelations(QString *error) const;
     DependencyRejection checkDependency(const QString &from, const QString &to) const;
     QString dependencyError(const QString &from, const QString &to) const { return checkDependency(from, to).message; }
     QVector<QString> search(const QString &query) const;
@@ -142,17 +146,12 @@ public:
     QVector<QString> timelineIds(const QString &scope) const;
     QString focusMilestone(const QString &planId) const;
 
-    bool folded(const QString &id) const { return !expanded_.contains(id); }
-    void toggleFold(const QString &id);
-    void reveal(const QString &id);
-
     bool editNode(const QString &id, const Edit &edit, QString *error);
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                       const QString &canvas, const QPointF &position, QString *error);
+                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr);
     bool addEdge(const QString &from, const QString &to, QString *error);
     bool removeEdge(const QString &from, const QString &to, QString *error);
     StatusResult setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error);
-    bool confirmMilestone(const QString &id, QString *error);
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double effortDays, QString *error);
     void reset();
@@ -170,15 +169,24 @@ signals:
     void undoStateChanged();
 
 private:
+    friend struct CanvasFile;
     void loadSample();
     void rebuild();
-    using NodeState = QPair<QString, bool>;
+    struct NodeState {
+        QString status;
+        bool riskAccepted = false;
+        QDate completedOn;
+        bool operator==(const NodeState &other) const {
+            return status == other.status && riskAccepted == other.riskAccepted && completedOn == other.completedOn;
+        }
+    };
     using StateChanges = QHash<QString, QPair<NodeState, NodeState>>;
     void normalize(const QHash<QString, NodeState> *beforeCommand = nullptr);
     void normalizeCommand(StateChanges &changes, const QString &historyPrefix = {});
+    void applyStatus(Node &item, const QString &status, bool risk);
     void remember(const QString &id, const QString &message);
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
-    QVector<QPair<QString, QString>> constraintEdges(const QString &overrideId, const QString &overrideMilestone) const;
+    DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;
     QString layoutKey(const QString &scope, const QString &id) const;
     using CommandReplay = std::function<const char *(bool, QString *)>;
@@ -196,7 +204,8 @@ private:
     QVector<Effort> efforts_;
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
-    QSet<QString> expanded_;
+    QHash<QString, QString> lastCanvas_;
+    QHash<QString, QString> selections_;
     QHash<QString, QPointF> positions_;
     struct Command {
         QString label;
