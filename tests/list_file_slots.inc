@@ -4,7 +4,7 @@
         const auto copy = dir.filePath("copy.json");
         const auto parent = QStringLiteral("发布准备");
         const auto child = QStringLiteral("核对交付清单");
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         canvasFileDialog(window, true, original);
         QFile file(original);
@@ -53,7 +53,7 @@
     }
 
     Q_SLOT void resettingTheSampleClearsItsListFoldsAndFilter() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *list = window.findChild<TaskListPanel *>();
@@ -77,7 +77,7 @@
         QFile candidate(dir.filePath("invalid.json"));
         ReleaseTasks tasks;
         tasks.populate();
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -145,7 +145,7 @@
         QTemporaryDir dir;
         const auto path = dir.filePath("tasks.json");
         const auto copy = dir.filePath("filtered.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);

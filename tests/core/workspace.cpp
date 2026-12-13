@@ -1,5 +1,6 @@
 #include <roadmap/application.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -169,6 +170,53 @@ void listMoveRestoresOnlyTheRelatedFolds() {
     CHECK(changes.size() == 3 && changes.back().replay == Replay::Redo && changes.back().replayId == 47);
     CHECK(s->save() && app->openProject("before"));
 }
+void creatingDraggingRenamingAndMovingFollowOneTimeline() {
+    auto app = makeMemoryApplication();
+    auto s = app->createProject().value;
+    const auto plan = s->plans().createPlan("计划").value;
+    CHECK(!s->undoService().undoStep());
+    const auto root = s->tasks().createTask({plan, "父任务"}).value;
+    CHECK(s->saveAs("timeline"));
+    s = app->openProject("timeline").value;
+    auto &stack = s->undoService();
+    auto &tasks = s->tasks();
+    auto &layout = s->layout();
+    const auto id = tasks.createTask({plan, "初始名称"}).value;
+    auto item = [&] { return s->query().task(id).value; };
+    const auto original = layout.position(id).value;
+    CHECK(layout.moveNodes({{id, {526, 340}}}));
+    CHECK(tasks.editTask({id, "变更名称"}));
+    MoveBranch move{id, plan, root, Point{44, 82}};
+    move.navigate = true;
+    CHECK(tasks.moveBranch(move));
+    CHECK(s->view().state().lastCanvas.at(plan) == Canvas{root});
+    CHECK(item().parent == root && layout.position(id).value.x == 44);
+    CHECK(s->followUps().recordFollowUp({id, "不增撤销步骤", {}, true}));
+    CHECK(stack.undoStep()->kind == ChangeKind::BranchMoved);
+    CHECK(stack.undo() && !item().parent && layout.position(id).value.x == 526);
+    CHECK(s->view().state().lastCanvas.at(plan) == Canvas{plan});
+    CHECK(stack.undoStep()->title == "变更名称");
+    CHECK(stack.undo() && item().title == "初始名称");
+    CHECK(stack.undo() && layout.position(id).value.x == original.x);
+    auto view = s->view().state();
+    view.lastCanvas[plan] = id;
+    view.cameras[id] = {{10, 20}, 1.25};
+    CHECK(s->view().setState(view));
+    CHECK(stack.undo() && item().archived && !stack.undoStep() && s->dirty());
+    CHECK(s->view().state().cameras.count(id) == 0 && s->view().state().lastCanvas.at(plan) == Canvas{plan});
+    CHECK(stack.redo() && !item().archived && item().title == "初始名称");
+    CHECK(stack.redo() && layout.position(id).value.x == 526);
+    CHECK(stack.redo() && item().title == "变更名称");
+    CHECK(stack.redo() && item().parent == root && layout.position(id).value.x == 44);
+    CHECK(!stack.redoStep() && s->save());
+    auto read = app->openProject("timeline");
+    CHECK(read && !read.value->undoService().undoStep());
+    const auto history = read.value->query().history(id).value;
+    CHECK(history.at(0).type == HistoryType::Created && history.back().replay == Replay::Redo);
+    CHECK(std::count_if(history.begin(), history.end(), [](const auto &entry) {
+        return entry.type == HistoryType::FollowUpRecorded && entry.text == "不增撤销步骤";
+    }) == 1);
+}
 }  // namespace
 
 int main() {
@@ -178,6 +226,7 @@ int main() {
         layoutMovesAreOneStepAndRestoreTheSavedBaseline();
         editingAnotherPlanPreservesCurrentWorkspace();
         listMoveRestoresOnlyTheRelatedFolds();
+        creatingDraggingRenamingAndMovingFollowOneTimeline();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

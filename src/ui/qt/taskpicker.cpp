@@ -17,7 +17,7 @@ namespace {
 // Stable IDs are the only values passed to the model. Paths can change or be identical.
 class TaskTree : public QWidget {
 public:
-    TaskTree(Project *project, const QString &label, QWidget *parent, const QString &moving = {})
+    TaskTree(WorkbenchPresenter *project, const QString &label, QWidget *parent, const QString &moving = {})
         : QWidget(parent), project_(project), moving_(moving) {
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -68,7 +68,7 @@ private:
         items_.clear();
         const bool searching = !text.trimmed().isEmpty();
         const auto plan = project_->scope();
-        const auto ids = searching ? project_->search(text, plan) : project_->listIds(plan);
+        const auto ids = searching ? project_->search(text) : project_->listIds(plan);
         auto add = [this](const QString &id, const QString &title) {
             auto *item = new QTreeWidgetItem(QStringList{title});
             item->setData(0, Qt::UserRole, id);
@@ -102,7 +102,7 @@ private:
         if (searching && !ids.isEmpty()) select(ids.first());
     }
 
-    Project *project_;
+    WorkbenchPresenter *project_;
     QString moving_;
     QTreeWidget *tree_;
     QLabel *preview_;
@@ -150,7 +150,7 @@ public:
 
 }  // namespace
 
-SearchResult searchNodesDialog(QWidget *parent, Project *project, SearchTarget defaultTarget) {
+SearchResult searchNodesDialog(QWidget *parent, WorkbenchPresenter *project, SearchTarget defaultTarget) {
     const auto list = QStringLiteral("在清单中定位");
     const auto canvas = QStringLiteral("在图中定位");
     const bool fromList = defaultTarget == SearchTarget::TaskList;
@@ -174,12 +174,12 @@ SearchResult searchNodesDialog(QWidget *parent, Project *project, SearchTarget d
     return result;
 }
 
-QString chooseMoveTarget(QWidget *parent, Project *project, const QString &id) {
+QString chooseMoveTarget(QWidget *parent, WorkbenchPresenter *project, const QString &id, std::string &confirmation) {
     PickerDialog dialog(parent, QStringLiteral("移动到"), QStringLiteral("确认移动"));
     auto *selector = new TaskTree(project, QStringLiteral("将「%1」移至").arg(project->node(id)->title), &dialog, id);
     dialog.fields->addWidget(selector);
     QObject::connect(dialog.confirm, &QPushButton::clicked, &dialog, [&] {
-        if (!confirmMoveSplit(&dialog, *project, selector->id(), id)) {
+        if (!confirmMoveSplit(&dialog, *project, selector->id(), id, confirmation)) {
             dialog.reject();
             return;
         }
@@ -189,7 +189,7 @@ QString chooseMoveTarget(QWidget *parent, Project *project, const QString &id) {
     return dialog.exec() == QDialog::Accepted ? selector->id() : QString();
 }
 
-void dependencyDialog(QWidget *parent, Project *project, const QString &target) {
+void dependencyDialog(QWidget *parent, WorkbenchPresenter *project, const QString &target) {
     PickerDialog dialog(parent, QStringLiteral("新增依赖"), QStringLiteral("添加依赖"));
     auto *from = new TaskTree(project, QStringLiteral("前置任务"), &dialog);
     auto *to = new TaskTree(project, QStringLiteral("后续任务"), &dialog);
@@ -210,7 +210,7 @@ void dependencyDialog(QWidget *parent, Project *project, const QString &target) 
     dialog.exec();
 }
 
-void removeDependencyDialog(QWidget *parent, Project *project, const QString &from, const QString &to) {
+void removeDependencyDialog(QWidget *parent, WorkbenchPresenter *project, const QString &from, const QString &to) {
     PickerDialog dialog(parent, QStringLiteral("删除依赖"), QStringLiteral("删除依赖"));
     auto *edges = new QComboBox(&dialog);
     for (const auto &source : project->listIds(project->scope())) {

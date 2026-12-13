@@ -1,5 +1,6 @@
 #include <roadmap/application.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -19,6 +20,85 @@ void independentSessions() {
     CHECK(plan);
     CHECK(a.value->dirty() && a.value->query().project().plans.front().name == "发布计划");
     CHECK(!b.value->dirty() && b.value->query().project().plans.empty());
+}
+
+// AC-04–07, 09 and 17 use the same identities across two open sessions.
+void twoPlansAndTwoSessions(IRoadmapApplication &app, const std::string &path) {
+    auto first = app.createProject().value;
+    const auto release = first->plans().createPlan("发布计划").value;
+    const auto platform = first->plans().createPlan("平台计划").value;
+    const auto add = [&](const CreateTask &request) {
+        const auto task = first->tasks().createTask(request);
+        CHECK(task);
+        return task.value;
+    };
+    const auto front = add({release, "前端"});
+    const auto joint = add({release, "联调", front});
+    const auto back = add({release, "后端"});
+    const auto api = add({release, "接口", back});
+    const auto other = add({release, "联调", back});
+    const auto platformFront = add({platform, "前端"});
+    const auto outside = add({platform, "联调", platformFront});
+    CHECK(first->dependencies().addDependency({api, front}));
+    auto view = first->view().state();
+    view.activePlan = release;
+    view.lastCanvas[release] = front;
+    view.listFolds[release] = {back};
+    view.listFolds[platform] = {platformFront};
+    view.selections[front] = {joint, {joint}};
+    view.cameras[front] = {{50, 75}, 1.25};
+    CHECK(first->view().setState(view));
+    CHECK(first->saveAs(path));
+    auto second = app.openProject(path).value;
+    CHECK(second);
+    const auto &query = first->query();
+    const auto &analysis = first->analysis();
+    auto copy = query.task(joint).value;
+    copy.title = "仅在本地修改";
+    CHECK(query.task(joint).value.title == "联调");
+    const auto hits = query.search(release, "联调").value;
+    CHECK(hits.size() == 2 && hits.front().path != hits.back().path);
+    CHECK(query.search(platform, "联调").value.at(0).id == outside);
+    CHECK(query.list(Scope::plan(release)).value.size() == 5);
+    CHECK((query.taskIds(Scope::branch(back)).value == std::vector<TaskId>{back, api, other}));
+    CHECK(query.taskIds(Scope::children(front)).value == std::vector<TaskId>{joint});
+    CHECK(analysis.metrics(Scope::project()).value.completeTotal == 4);
+    CHECK(analysis.recentFollowUps(release).value.empty());
+    CHECK(first->view().state().lastCanvas.at(release) == Canvas{front});
+    unsigned events = 0, unrelated = 0;
+    auto watch = first->changes().subscribe([&](const Change &change) {
+        if (++events != 1) return;
+        for (const auto &id : {api, back, front, joint})
+            CHECK(std::find(change.tasks.begin(), change.tasks.end(), id) != change.tasks.end());
+        auto state = query.task(back).value.analysis;
+        CHECK(state.done == 1 && state.total == 2);
+        CHECK(query.task(joint).value.analysis.blockers.empty());
+    });
+    auto quiet = second->changes().subscribe([&](const Change &) { ++unrelated; });
+    const auto progress = [&] {
+        auto value = analysis.metrics(Scope::plan(release)).value;
+        CHECK(value.completeTotal == 3);
+        return value.completeDone;
+    };
+    CHECK(first->tasks().setStatus(api, Status::Done));
+    CHECK(events == 1 && progress() == 1);
+    CHECK(first->tasks().setMilestone(front, true));
+    CHECK(first->tasks().setMilestone(api, true));
+    CHECK(progress() == 1);
+    CHECK(first->tasks().setStatus(api, Status::Todo) && progress() == 0);
+    CHECK(first->tasks().editTask({joint, "前端验收"}));
+    CHECK(first->tasks().moveBranch({joint, release, back}));
+    CHECK(query.path(joint).value == "发布计划 / 后端 / 前端验收");
+    CHECK(first->undoService().undo() && query.task(joint).value.parent == front);
+    CHECK(first->saveAs(path + ".copy"));
+    CHECK(!unrelated && second->filePath() == path && !second->dirty());
+    CHECK(!second->undoService().undoStep() && second->query().task(joint).value.title == "联调");
+    auto snapshot = query.task(joint).value;
+    first.reset();
+    auto reopened = app.openProject(path + ".copy").value;
+    CHECK(reopened && !reopened->undoService().undoStep());
+    CHECK(reopened->tasks().editTask({joint, "复测"}));
+    CHECK(events == 7 && snapshot.title == "前端验收" && snapshot.parent == front);
 }
 
 void saveAndReopen(IRoadmapApplication &app, const std::string &path) {
@@ -144,6 +224,7 @@ int main() {
     try {
         independentSessions();
         auto memory = makeMemoryApplication();
+        twoPlansAndTwoSessions(*memory, "plans");
         saveAndReopen(*memory, "canvas");
         scopedSnapshots(*memory, "sample");
         CHECK(makeMemoryApplication()->openProject("canvas").error.code == ErrorCode::IoError);
@@ -151,6 +232,8 @@ int main() {
             ("roadmap-core-" + std::to_string(std::random_device{}()));
         CHECK(std::filesystem::create_directory(directory));
         const auto file = directory / std::filesystem::u8path("画布.json");
+        twoPlansAndTwoSessions(*makeApplication(), file.u8string());
+        std::filesystem::remove(std::filesystem::u8path(file.u8string() + ".copy"));
         saveAndReopen(*makeApplication(), file.u8string());
         failedSaveAndInvalidCandidate(file);
         scopedSnapshots(*makeApplication(), file.u8string());

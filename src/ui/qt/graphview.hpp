@@ -1,7 +1,6 @@
 #pragma once
 
-#include "project.hpp"
-#include "repository.hpp"
+#include "presenter.hpp"
 #include "theme.hpp"
 
 #include <QtNodes/Definitions>
@@ -31,9 +30,9 @@ class GraphView : public QGraphicsView {
     Q_OBJECT
 
 public:
-    using Camera = roadmap::detail::CanvasCamera;
+    using Camera = WorkbenchPresenter::Camera;
 
-    explicit GraphView(Project *project, QWidget *parent = nullptr);
+    explicit GraphView(WorkbenchPresenter *project, QWidget *parent = nullptr);
     ~GraphView() override;
     std::function<bool()> allowChange;
     void setTheme(const Theme &theme);
@@ -113,7 +112,7 @@ private:
     QRectF contentBounds() const;
     void fitBounds(const QRectF &bounds);
 
-    Project *project_ = nullptr;
+    WorkbenchPresenter *project_ = nullptr;
     Theme theme_;
     QString canvas_;
     QString selected_;
@@ -124,7 +123,7 @@ private:
     std::unique_ptr<GraphModel> model_;
     std::unique_ptr<QtNodes::BasicGraphicsScene> graphScene_;
     QString connectionCandidate_;
-    Project::DependencyRejection connectionIssue_;
+    WorkbenchPresenter::DependencyRejection connectionIssue_;
     QString pendingDependency_;
     QGraphicsPathItem *connectionPreview_ = nullptr;
     QRubberBand *rubberBand_ = nullptr;

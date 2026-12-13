@@ -1,5 +1,7 @@
 #pragma once
 
+#include "status.hpp"
+
 #include <QApplication>
 #include <QColor>
 #include <QDate>
@@ -57,7 +59,7 @@ QIcon sketchIcon(SketchIcon icon, const QColor &color);
 QProgressBar *makeProgressBar(QWidget *parent = nullptr);
 QFont displayFont(qreal pointSize, bool handwritten = false);
 QFont numberFont(qreal pointSize);
-QColor statusInk(const QString &status, const Theme &theme);
+QColor statusInk(StatusTone tone, const Theme &theme);
 QFont appFont(qreal pointSize, int weight = -1);
 QPushButton *makeButton(const QString &text, const QString &role, QWidget *parent = nullptr);
 QString dateText(const QDate &date);

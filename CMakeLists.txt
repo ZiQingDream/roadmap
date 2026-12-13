@@ -130,8 +130,14 @@ if(NOT ROADMAP_BUILD_GUI)
     return()
 endif()
 
-set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
-add_library(roadmap-workbench-ui OBJECT
+set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/qt)
+add_library(roadmap-ui-qt OBJECT
+    ${UI_DIR}/presenter.hpp
+    ${UI_DIR}/presenter.cpp
+    ${UI_DIR}/actions.cpp
+    ${UI_DIR}/read_model.cpp
+    ${UI_DIR}/qt_values.hpp
+    ${UI_DIR}/status.hpp
     ${UI_DIR}/assets/paper.qrc
     ${UI_DIR}/theme.hpp
     ${UI_DIR}/theme.cpp
@@ -150,11 +156,12 @@ add_library(roadmap-workbench-ui OBJECT
     ${UI_DIR}/mainwindow.cpp
 )
 
-target_link_libraries(roadmap-workbench-ui PUBLIC roadmap-core roadmap-domain ${QT_PACKAGE}::Widgets QtNodes::QtNodes)
-target_include_directories(roadmap-workbench-ui PUBLIC src/application src/infrastructure ${UI_DIR})
+target_link_libraries(roadmap-ui-qt PUBLIC roadmap-api ${QT_PACKAGE}::Widgets QtNodes::QtNodes)
+target_include_directories(roadmap-ui-qt PUBLIC ${UI_DIR})
 
 add_executable(roadmap-workbench src/main.cpp)
-target_link_libraries(roadmap-workbench PRIVATE roadmap-workbench-ui)
+target_link_libraries(roadmap-workbench PRIVATE roadmap-ui-qt roadmap-core)
+target_include_directories(roadmap-workbench PRIVATE src/infrastructure)
 target_compile_definitions(roadmap-workbench PRIVATE ROADMAP_VERSION="${PROJECT_VERSION}")
 
 if(BUILD_TESTING)

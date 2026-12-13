@@ -1,6 +1,6 @@
 #pragma once
 
-#include "project.hpp"
+#include "presenter.hpp"
 #include "theme.hpp"
 
 #include <QHash>
@@ -9,7 +9,7 @@
 class FollowPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit FollowPanel(Project *project, QWidget *parent = nullptr);
+    explicit FollowPanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
     void setReadOnly(bool readOnly);
     void sync();
@@ -20,7 +20,7 @@ signals:
     void recordRequested(const QString &id);
 
 private:
-    Project *project_;
+    WorkbenchPresenter *project_;
     Theme theme_;
     bool readOnly_ = false;
     class QVBoxLayout *layout_ = nullptr;
@@ -30,7 +30,7 @@ private:
 class DetailPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit DetailPanel(Project *project, QWidget *parent = nullptr);
+    explicit DetailPanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
     void setReadOnly(bool readOnly);
     void sync(bool resetScroll);
@@ -51,10 +51,10 @@ signals:
     void selectRequested(const QString &id);
 
 private:
-    void showRelations(class QVBoxLayout *layout, const Project::Analysis &info);
-    void showHistory(class QVBoxLayout *layout, const Project::Node &node);
+    void showRelations(class QVBoxLayout *layout, const WorkbenchPresenter::Analysis &info);
+    void showHistory(class QVBoxLayout *layout, const WorkbenchPresenter::Node &node);
 
-    Project *project_;
+    WorkbenchPresenter *project_;
     Theme theme_;
     bool readOnly_ = false;
     class QScrollArea *scroll_ = nullptr;
@@ -78,13 +78,13 @@ private:
 class MetricsPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit MetricsPanel(Project *project, QWidget *parent = nullptr);
+    explicit MetricsPanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
     void followScope(const QString &scope, bool resetPin = false);
     void sync();
 
 private:
-    Project *project_;
+    WorkbenchPresenter *project_;
     Theme theme_;
     QString scope_;
     class QComboBox *range_ = nullptr;
@@ -94,11 +94,11 @@ private:
 class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    explicit TaskListPanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     QString scope() const;
-    Project::ListMoveState moveState(const QString &id, const QString &target) const;
-    const Project::ListFolds &listFolds() const { return collapsedByPlan_; }
-    void restoreListFolds(Project::ListFolds folds);
+    WorkbenchPresenter::ListMoveState moveState(const QString &id, const QString &target) const;
+    const WorkbenchPresenter::ListFolds &listFolds() const { return collapsedByPlan_; }
+    void restoreListFolds(WorkbenchPresenter::ListFolds folds);
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
@@ -117,14 +117,14 @@ protected:
 private:
     QSet<QString> ancestorsInScope(const QString &id, const QString &parent) const;
     QSet<QString> &collapsedTasks();
-    QStringList matchingChildren(const Project::Analysis &info) const;
+    QStringList matchingChildren(const WorkbenchPresenter::Analysis &info) const;
     void toggleTask(const QString &id);
 
-    Project *project_;
+    WorkbenchPresenter *project_;
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
-    Project::ListFolds collapsedByPlan_;
+    WorkbenchPresenter::ListFolds collapsedByPlan_;
     QSet<QString> filteredCollapsed_;
     QSet<QString> milestonePathIds_;
     bool scrollToMovedTask_ = false;
@@ -135,7 +135,7 @@ private:
 class TimelinePanel : public QWidget {
     Q_OBJECT
 public:
-    explicit TimelinePanel(Project *project, QWidget *parent = nullptr);
+    explicit TimelinePanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
     void sync();
 
@@ -152,7 +152,7 @@ private:
     struct Row { QString id; QRectF labelArea; QRectF markerArea; };
     QRect plot() const;
 
-    Project *project_;
+    WorkbenchPresenter *project_;
     Theme theme_;
     bool original_ = false;
     bool fitPending_ = true;

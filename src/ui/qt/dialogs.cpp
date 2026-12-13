@@ -98,7 +98,7 @@ void showError(QDialog *dialog, const QString &message) {
     error->setFocus();
 }
 
-void addSplitWarning(QVBoxLayout *form, const Project &project, const Project::SplitImpact &impact) {
+void addSplitWarning(QVBoxLayout *form, const WorkbenchPresenter &project, const WorkbenchPresenter::SplitImpact &impact) {
     const auto change = impact.parentStatus == QLatin1String("done") ? QStringLiteral("保持已完成")
         : impact.parentStatus == QLatin1String("doing") ? QStringLiteral("从已完成变为进行中")
                                                         : QStringLiteral("从已完成变为未开始");
@@ -123,7 +123,7 @@ void addSplitWarning(QVBoxLayout *form, const Project &project, const Project::S
 
 }  // namespace
 
-QString createPlanDialog(QWidget *parent, Project *project) {
+QString createPlanDialog(QWidget *parent, WorkbenchPresenter *project) {
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
     auto *name = new QLineEdit(body);
@@ -145,7 +145,7 @@ QString createPlanDialog(QWidget *parent, Project *project) {
     return id;
 }
 
-bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &target, const QString &moving) {
+bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const QString &target, const QString &moving, std::string &confirmation) {
     const auto impact = project.splitImpact(target, moving);
     if (!impact) return true;
     auto *body = new QWidget;
@@ -160,12 +160,13 @@ bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &ta
     QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, &QDialog::accept);
     const bool accepted = parts.dialog->exec() == QDialog::Accepted;
     delete parts.dialog;
+    if (accepted) confirmation = impact->token;
     return accepted;
 }
 
-QString createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
+QString createNodeDialog(QWidget *parent, WorkbenchPresenter *project, const QString &kind, const QString &parentId,
                          const QPointF &position) {
-    const Project::Node *parentNode = project->node(parentId);
+    const WorkbenchPresenter::Node *parentNode = project->node(parentId);
     const QString canvas = parentNode ? parentId : project->scope();
     const QString heading = parentNode ? QStringLiteral("新建子任务") : QStringLiteral("新建任务");
     auto *body = new QWidget;
@@ -212,11 +213,12 @@ QString createNodeDialog(QWidget *parent, Project *project, const QString &kind,
     title->setFocus();
     QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, [&] {
         QString error;
-        Project::Edit defaults;
+        WorkbenchPresenter::Edit defaults;
         defaults.owner = owner->text();
         defaults.endDate = endDate->date();
         const auto preset = milestone->isChecked() ? QStringLiteral("milestone") : QStringLiteral("task");
-        id = project->createNode(title->text(), preset, planId, parentId, canvas, position, &error, &defaults);
+        id = project->createNode(title->text(), preset, planId, parentId, canvas, position, &error, &defaults,
+                                 splitting ? splitting->token : std::string{});
         if (!id.isEmpty()) parts.dialog->accept();
         else showError(parts.dialog, error);
     });
@@ -225,8 +227,8 @@ QString createNodeDialog(QWidget *parent, Project *project, const QString &kind,
     return id;
 }
 
-void followDialog(QWidget *parent, Project *project, const QString &id) {
-    const Project::Node *node = project->node(id);
+void followDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id) {
+    const WorkbenchPresenter::Node *node = project->node(id);
     if (!node) return;
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
@@ -276,7 +278,7 @@ void followDialog(QWidget *parent, Project *project, const QString &id) {
     delete parts.dialog;
 }
 
-bool riskDialog(QWidget *parent, Project *project, const QString &id, const QStringList &blockers) {
+bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id, const QStringList &blockers) {
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
     auto *copy = new QLabel(QStringLiteral("「%1」仍在等待以下前置任务。提前完成将放行后续任务，并记录风险来源。")
