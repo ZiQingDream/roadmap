@@ -263,6 +263,21 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     title_ = textLabel({}, 17, QFont::Bold);
     title_->setFont(displayFont(17));
     title_->setMaximumHeight(title_->fontMetrics().lineSpacing() * 2);
+    plan_ = textLabel({}, 10, QFont::Normal, QStringLiteral("muted"));
+    plan_->setWordWrap(false);
+    plan_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    parentRow_ = new QWidget(this);
+    auto *parentLayout = new QHBoxLayout(parentRow_);
+    parentLayout->setContentsMargins(0, 0, 0, 0);
+    parentLayout->setSpacing(4);
+    auto *caption = textLabel(QStringLiteral("父任务"), 10, QFont::Normal, QStringLiteral("muted"));
+    caption->setWordWrap(false);
+    parentLayout->addWidget(caption);
+    parentLink_ = makeButton({}, QStringLiteral("link"), parentRow_);
+    parentLink_->setMinimumHeight(24);
+    parentLink_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    parentLayout->addWidget(parentLink_, 1);
+    connect(parentLink_, &QPushButton::clicked, this, &DetailPanel::parentRequested);
     badges_ = new QLabel(this);
     badges_->setTextFormat(Qt::RichText);
     badges_->setWordWrap(true);
@@ -270,6 +285,8 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     badges_->setContentsMargins(0, 2, 0, 3);
     outer->addWidget(kind_);
     outer->addWidget(title_);
+    outer->addWidget(plan_);
+    outer->addWidget(parentRow_);
     outer->addWidget(badges_);
     tabs_ = new QTabBar(this);
     tabs_->setObjectName(QStringLiteral("detailTabs"));
@@ -396,7 +413,9 @@ void DetailPanel::sync(bool resetScroll) {
         item->widget()->deleteLater();
         delete item;
     }
-    for (QWidget *widget : QList<QWidget *>{kind_, title_, badges_, tabs_, actions_}) widget->setVisible(node);
+    for (QWidget *widget : QList<QWidget *>{title_, plan_, badges_, tabs_, actions_}) widget->setVisible(node);
+    const auto *parent = node ? project_->node(node->parentId) : nullptr;
+    parentRow_->setVisible(parent);
     form_->setVisible(node && tabs_->currentIndex() == 0);
     form_->setEnabled(!readOnly_);
     buttons_->setVisible(node && !readOnly_);
@@ -404,6 +423,7 @@ void DetailPanel::sync(bool resetScroll) {
     record_->setVisible(!readOnly_);
     if (resetScroll || switched) scroll_->verticalScrollBar()->setValue(0);
     if (!node) {
+        kind_->hide();
         page_->addWidget(textLabel(QStringLiteral("选择任务查看属性与依赖。"), 10.5, QFont::Normal, QStringLiteral("muted")));
         return;
     }
@@ -414,10 +434,18 @@ void DetailPanel::sync(bool resetScroll) {
     if (node->milestone) labels << QStringLiteral("◇ 里程碑");
     if (!info.leaf) labels << QStringLiteral("%1 个直接子任务 · 叶子进度 %2")
                                   .arg(info.children.size()).arg(ratioText(info.done, info.total));
-    if (labels.isEmpty()) labels << project_->planName(node->planId);
     kind_->setText(labels.join(QStringLiteral(" · ")));
+    kind_->setVisible(!labels.isEmpty());
     title_->setText(node->title);
-    title_->setToolTip(project_->path(id));
+    const auto path = project_->path(id);
+    title_->setToolTip(path);
+    plan_->setText(QStringLiteral("所属计划　%1").arg(project_->planName(node->planId)));
+    plan_->setToolTip(path);
+    if (parent) {
+        parentLink_->setText(QString(parent->title).replace('&', "&&"));
+        parentLink_->setAccessibleName(QStringLiteral("父任务，%1").arg(parent->title));
+        parentLink_->setToolTip(path);
+    }
     const auto statuses = project_->statusBadges(id);
     QStringList rich;
     QStringList statusLabels;

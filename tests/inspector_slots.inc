@@ -1,3 +1,74 @@
+    Q_SLOT void planAndDirectParentStayAboveAllDetailTabs() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan(QStringLiteral("发布计划"), &error);
+        const auto root = project.createNode("Development", "task", plan, {}, plan, {}, &error);
+        const auto front = project.createNode("Frontend", "task", plan, root, root, {}, &error);
+        const auto back = project.createNode("Backend", "task", plan, root, root, {}, &error);
+        const auto first = project.createNode("Integration", "task", plan, front, front, {}, &error);
+        const auto second = project.createNode("Integration", "task", plan, back, back, {}, &error);
+        project.setCanvas(front);
+        DetailPanel panel(&project);
+        panel.resize(300, 400);
+        panel.show();
+        auto *tabs = panel.findChild<QTabBar *>();
+        QVERIFY(tabs);
+        const auto checkHeader = [&](const QString &task, const QString &parent, const QString &path) {
+            project.inspectTask(task);
+            panel.sync(true);
+            for (int tab = 0; tab < 3; ++tab) {
+                tabs->setCurrentIndex(tab);
+                QApplication::processEvents();
+                int plans = 0;
+                for (auto *label : panel.findChildren<QLabel *>()) {
+                    if (label->isVisible() && label->mapTo(&panel, QPoint()).y() < tabs->y()
+                        && label->text().contains(QStringLiteral("发布计划"))) ++plans;
+                }
+                QCOMPARE(plans, 1);
+                auto *link = button(panel, QStringLiteral("父任务"));
+                if (parent.isEmpty()) {
+                    QVERIFY(!link);
+                } else {
+                    QVERIFY(link && link->isEnabled() && link->mapTo(&panel, QPoint()).y() < tabs->y());
+                    QCOMPARE(link->text(), parent);
+                    QCOMPARE(link->toolTip(), path);
+                }
+            }
+        };
+        checkHeader(first, "Frontend", QStringLiteral("发布计划 / Development / Frontend / Integration"));
+        checkHeader(second, "Backend", QStringLiteral("发布计划 / Development / Backend / Integration"));
+        checkHeader(front, "Development", QStringLiteral("发布计划 / Development / Frontend"));
+        checkHeader(root, {}, {});
+    }
+
+    Q_SLOT void parentDetailsFollowRenameMoveAndReplay() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Release", &error);
+        const auto parent = project.createNode("Development", "task", plan, {}, plan, {}, &error);
+        const auto child = project.createNode("Review", "task", plan, parent, parent, {}, &error);
+        project.inspectTask(child);
+        DetailPanel panel(&project);
+        connect(&project, &Project::changed, &panel, [&] { panel.sync(false); });
+        panel.sync(true);
+        panel.show();
+        Project::Edit edit;
+        edit.title = "Engineering";
+        QVERIFY(project.editNode(parent, edit, &error));
+        auto *link = button(panel, QStringLiteral("父任务"));
+        QVERIFY(link);
+        QCOMPARE(link->text(), QStringLiteral("Engineering"));
+        QCOMPARE(link->toolTip(), QStringLiteral("Release / Engineering / Review"));
+        QVERIFY(project.moveBranch(child, plan, {}, &error));
+        QVERIFY(!button(panel, QStringLiteral("父任务")));
+        QVERIFY(project.undo(&error));
+        link = button(panel, QStringLiteral("父任务"));
+        QVERIFY(link);
+        QCOMPARE(link->toolTip(), QStringLiteral("Release / Engineering / Review"));
+        QVERIFY(project.redo(&error));
+        QVERIFY(!button(panel, QStringLiteral("父任务")));
+    }
+
     Q_SLOT void taskDraftSurvivesTabChangesAndCommitsTogether() {
         Project project;
         QString error;
