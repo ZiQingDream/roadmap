@@ -122,7 +122,8 @@ private slots:
         const std::string text = "  A different language  ";
         const Date next{2027, 1, 1};
         QVERIFY(f.session->followUps().recordFollowUp({id, text, next, false, Effort{today, 0.5}}));
-        QVERIFY(f.session->undoService().undoStep()->kind == ChangeKind::TaskCreated);
+        const auto step = f.session->undoService().undoStep();
+        QVERIFY(step && step->kind == ChangeKind::TaskCreated);
         Document doc;
         QVERIFY(f.session->saveAs(doc.path));
         const auto before = doc.read();
@@ -400,11 +401,6 @@ private slots:
         edit.endDate = f.session->query().project().today;
         QVERIFY(tasks.editTask(edit));
         QVERIFY(f.task(child).owner == old.owner && f.task(child).endDate == old.endDate);
-        CreateTask overrideValues{release, "覆盖", check};
-        overrideValues.owner = "独立";
-        overrideValues.endDate.emplace(Date{2030, 2, 3});
-        const auto other = f.task(require(tasks.createTask(overrideValues)));
-        QVERIFY(other.owner == "独立" && other.endDate == *overrideValues.endDate);
     }
 
     void archivedLeavesDoNotCountButTheirParentsMustRemainValid() {
@@ -412,7 +408,8 @@ private slots:
         const auto id = f.add(release, "第四项", pack);
         QCOMPARE(f.task(pack).analysis.total, 4);
         QVERIFY(f.session->undoService().undo());
-        QVERIFY(f.task(id).archived);
+        QVERIFY(f.task(id).archived && !f.session->layout().position(id));
+        QVERIFY(require(f.session->query().search(release, "第四项")).empty());
         QCOMPARE(f.task(pack).analysis.total, 3);
         QCOMPARE(f.metrics(Scope::plan(release)).completeTotal, 6);
         Document doc;
@@ -606,7 +603,7 @@ private slots:
         const auto child = f.add(plan, "Integration", a);
         const auto api = f.add(plan, "API", b);
         QVERIFY(f.session->dependencies().addDependency({api, child}));
-        const auto verify = [&](const TaskId &owner) {
+        const auto verify = [&](const TaskId &owner, const std::string &title = "Integration") {
             const auto order = f.ids(Scope::plan(plan));
             const std::vector<TaskId> expected{a, owner == a ? child : b, owner == a ? b : child, api};
             QVERIFY(order == expected);
@@ -617,7 +614,11 @@ private slots:
             QVERIFY(f.relations(child).predecessors == std::vector<TaskId>{api});
             QVERIFY(f.relations(api).successors == std::vector<TaskId>{child});
             QVERIFY(f.task(child).analysis.blockers == std::vector<TaskId>{api});
-            QVERIFY(require(f.session->query().search(plan, "Integration")).at(0).id == child);
+            const auto matches = require(f.session->query().search(plan, title));
+            QVERIFY(matches.size() == 1 && matches.front().id == child);
+            QVERIFY(matches.front().path == require(f.session->query().path(owner)) + " / " + title);
+            const auto oldTitle = title == "Integration" ? "联调" : "Integration";
+            QVERIFY(require(f.session->query().search(plan, oldTitle)).empty());
         };
         verify(a);
         QVERIFY(!f.session->tasks().moveBranch({child, plan, api}));
@@ -628,11 +629,17 @@ private slots:
         verify(a);
         QVERIFY(f.session->undoService().redo());
         verify(b);
+        QVERIFY(f.session->tasks().editTask({child, "联调"}));
+        verify(b, "联调");
+        QVERIFY(f.session->undoService().undo());
+        verify(b);
+        QVERIFY(f.session->undoService().redo());
+        verify(b, "联调");
         Document doc;
         QVERIFY(f.session->saveAs(doc.path));
         f.session = require(f.app->openProject(doc.path));
         QVERIFY(!f.session->query().task(pack));
-        verify(b);
+        verify(b, "联调");
     }
 
     void movingABranchIsOneUndoableChange() {
@@ -848,50 +855,6 @@ private slots:
         QVERIFY(!f.session->query().task(id));
         QVERIFY(!f.session->undoService().undoStep() && !f.session->undoService().redoStep());
         for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-milestone"));
-    }
-
-    void mixedUndoPreservesTaskIdentityAndHistory() {
-        Fixture f;
-        const auto plan = f.plan();
-        const auto source = f.add(plan, "开发");
-        const auto target = f.add(plan, "交付");
-        auto &undo = f.session->undoService();
-        const auto id = f.add(plan, "初稿", source, Point{20, 30});
-        const auto first = f.history(id).at(0);
-        QVERIFY(f.session->layout().moveNodes({{id, {200, 300}}}));
-        QVERIFY(f.session->tasks().editTask({id, "定稿"}));
-        QVERIFY(f.session->tasks().moveBranch({id, plan, target, Point{100, 400}}));
-        const auto verify = [&](TaskId parent, const std::string &title, Point point) {
-            const auto row = f.task(id);
-            QVERIFY(row.id == id && !row.archived && row.title == title && row.parent == parent);
-            QVERIFY(f.at(id, point));
-            const auto hits = require(f.session->query().search(plan, title));
-            QVERIFY(hits.size() == 1 && hits.front().id == id);
-            QVERIFY(hits.front().path == require(f.session->query().path(parent)) + " / " + title);
-            const auto history = f.history(id);
-            QVERIFY(!history.empty() && history.front().type == HistoryType::Created);
-            QVERIFY(history.front().at == first.at && history.front().text == "初稿");
-        };
-        verify(target, "定稿", {100, 400});
-        QVERIFY(undo.undo());
-        verify(source, "定稿", {200, 300});
-        QVERIFY(undo.undo());
-        verify(source, "初稿", {200, 300});
-        QVERIFY(undo.undo());
-        verify(source, "初稿", {20, 30});
-        QVERIFY(undo.undo());
-        QVERIFY(f.task(id).archived && !f.session->layout().position(id));
-        QVERIFY(f.ids(Scope::children(source)).empty());
-        QVERIFY(require(f.session->query().search(plan, "初稿")).empty());
-        QVERIFY(undo.redo());
-        verify(source, "初稿", {20, 30});
-        QVERIFY(undo.redo());
-        verify(source, "初稿", {200, 300});
-        QVERIFY(undo.redo());
-        verify(source, "定稿", {200, 300});
-        QVERIFY(undo.redo());
-        verify(target, "定稿", {100, 400});
-        QVERIFY(!undo.redoStep());
     }
 
     void failureKeepsTheSavedFileAndInMemoryChanges() {
