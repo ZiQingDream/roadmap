@@ -1,4 +1,5 @@
 #include "canvasfile.hpp"
+#include "historycodec.hpp"
 #include "logging.hpp"
 
 #include <QFile>
@@ -56,7 +57,7 @@ QJsonValue writeDate(const QDate &date) {
 bool readDate(const QJsonValue &value, QDate &date) {
     if (value.isNull()) return true;
     date = QDate::fromString(value.toString(), Qt::ISODate);
-    return date.isValid();
+    return date.isValid() && date.year() >= 1 && date.year() <= 9999 && date.toString(Qt::ISODate) == value.toString();
 }
 
 QJsonObject writePoint(const QPointF &point) {
@@ -78,8 +79,7 @@ bool validId(const QString &id) {
 
 QJsonObject writeNode(const Project::Node &node) {
     QJsonArray history;
-    for (const auto &entry : node.history)
-        history.append(QJsonObject{{"message", entry.message}, {"at", entry.at.toUTC().toString(Qt::ISODateWithMs)}});
+    for (const auto &entry : node.history) history.append(historycodec::encode(entry));
     QJsonObject object{{"milestone", node.milestone}, {"riskAccepted", node.riskAccepted}, {"archived", node.archived}, {"history", history}};
     for (const auto &field : nodeStrings) object.insert(QLatin1String(field.key), node.*field.field);
     for (const auto &field : nodeDates) object.insert(QLatin1String(field.key), writeDate(node.*field.field));
@@ -108,12 +108,11 @@ bool readNode(const QJsonObject &object, Project::Node &node) {
     if (!riskAccepted.isBool() || !archived.isBool() || !history.isArray()) return false;
     node.riskAccepted = riskAccepted.toBool();
     node.archived = archived.toBool();
+    node.history.reserve(history.toArray().size());
     for (const QJsonValue &value : history.toArray()) {
-        const auto entry = value.toObject();
-        const auto message = entry.value("message");
-        const auto at = QDateTime::fromString(entry.value("at").toString(), Qt::ISODateWithMs);
-        if (!message.isString() || !at.isValid()) return false;
-        node.history.append({message.toString(), at.toLocalTime()});
+        auto event = historycodec::decode(value.toObject(), node.id);
+        if (!event) return false;
+        node.history.append(std::move(*event));
     }
     return true;
 }
@@ -210,7 +209,7 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
         effort.nodeId = object.value("nodeId").toString();
         effort.days = object.value("days").toDouble();
         if (!nodeIds.contains(effort.nodeId) || !readDate(object.value("date"), effort.date) || !effort.date.isValid()
-            || !std::isfinite(effort.days) || effort.days <= 0)
+            || !std::isfinite(effort.days) || effort.days <= 0 || std::fmod(effort.days, 0.5) != 0)
             return invalid(QStringLiteral("项目包含无效的投入记录。"));
         project->efforts_.append(std::move(effort));
     }

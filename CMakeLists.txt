@@ -105,6 +105,7 @@ add_library(roadmap-infrastructure STATIC
     src/infrastructure/appconfig.cpp
     src/infrastructure/logging.cpp
     src/infrastructure/canvasfile.cpp
+    src/infrastructure/historycodec.cpp
     src/infrastructure/repositories.cpp
 )
 target_link_libraries(roadmap-infrastructure PRIVATE roadmap-domain ${YAML_CPP_TARGET})
@@ -133,6 +134,7 @@ add_library(roadmap-workbench-ui OBJECT
     ${UI_DIR}/graphview.cpp
     ${UI_DIR}/panels.hpp
     ${UI_DIR}/panels.cpp
+    ${UI_DIR}/historytext.cpp
     ${UI_DIR}/dialogs.hpp
     ${UI_DIR}/dialogs.cpp
     ${UI_DIR}/taskpicker.hpp

@@ -1,6 +1,6 @@
 #include "project.hpp"
 
-#include <QLocale>
+#include <chrono>
 #include <QLoggingCategory>
 #include <QUuid>
 
@@ -12,8 +12,19 @@ namespace {
 
 Q_LOGGING_CATEGORY(projectLog, "roadmap.project")
 
-QString dateText(const QDate &date) {
-    return date.isValid() ? QLocale().toString(date, QLocale::ShortFormat) : QStringLiteral("—");
+roadmap::Date date(const QDate &value) {
+    return {value.year(), value.month(), value.day()};
+}
+
+roadmap::HistoryValue dateValue(const QDate &value) {
+    if (!value.isValid()) return {};
+    return date(value);
+}
+
+roadmap::Status statusValue(const QString &status) {
+    if (status == QLatin1String("done")) return roadmap::Status::Done;
+    if (status == QLatin1String("doing")) return roadmap::Status::Doing;
+    return roadmap::Status::Todo;
 }
 
 bool doneStatus(const QString &status) {
@@ -484,7 +495,7 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
     auto apply = [this, id, fromList = listState.has_value(), changes = StateChanges{}](const QString &target, const QPointF &point,
-                                                     const QString &prefix, QString *failure) mutable -> const char * {
+                                                     Replay replay, QString *failure) mutable -> const char * {
         const QString previous = canvasOf(id);
         if (const auto rejection = reparent(id, target)) {
             if (failure) *failure = rejection.message;
@@ -493,8 +504,8 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         const auto *item = node(id);
         positions_.remove(layoutKey(previous, id));
         setPosition(target, id, point);
-        remember(id, prefix + QStringLiteral("从「%1」移至「%2」").arg(path(previous), path(target)));
-        normalizeCommand(changes, prefix);
+        remember(id, Event::Moved, replay, location(previous), location(target));
+        normalizeCommand(changes, replay);
         forgetSelection(previous, id);
         browsing_.activePlan = item->planId;
         // A list move can affect a different layer from the one open in the graph.
@@ -515,8 +526,8 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
     recordCommand(QStringLiteral("移动任务分支"), "branch.move", context,
                   [this, apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition,
                    listState = std::move(listState)](bool undoing, QString *failure) mutable {
-        const auto *reason = undoing ? apply(sourceCanvas, sourcePosition, QStringLiteral("撤销 · "), failure)
-                                    : apply(destinationCanvas, targetPosition, QStringLiteral("重做 · "), failure);
+        const auto *reason = undoing ? apply(sourceCanvas, sourcePosition, Replay::Undo, failure)
+                                    : apply(destinationCanvas, targetPosition, Replay::Redo, failure);
         if (!reason && listState) emit listMoveReplayed(undoing ? listState->before : listState->after);
         return reason;
     });
@@ -586,47 +597,49 @@ bool Project::edgeConflict(const QString &from, const QString &to) const {
     return conflictEdges_.contains(pairKey(from, to));
 }
 
-QVector<Project::FollowRow> Project::followUps(const QString &scope) const {
+std::vector<roadmap::FollowUp> Project::followUps(const QString &scope) const {
+    using Group = roadmap::FollowUpGroup;
+    using Reason = roadmap::FollowUpReason;
+    struct Row {
+        const Node *item;
+        QDate date;
+        std::vector<Reason> reasons;
+    };
     const QDate end = today_.addDays(6);
-    QSet<QString> recorded;
-    for (const auto &item : nodes_) {
-        for (const auto &entry : item.history) {
-            if (entry.message.startsWith(QStringLiteral("记录跟进")))
-                recorded.insert(item.id + QLatin1Char(':') + entry.at.date().toString(Qt::ISODate));
-        }
-    }
-    QVector<FollowRow> rows;
+    std::vector<Row> rows;
     for (const auto &item : nodes_) {
         if (!inScope(item, scope) || doneStatus(analysisOf(item.id).status)) continue;
-        QStringList reasons;
-        QDate date;
+        Row row{&item};
         if (item.endDate.isValid() && item.endDate <= end) {
-            reasons << (item.endDate < today_ ? QStringLiteral("截止逾期")
-                        : item.endDate == today_ ? QStringLiteral("今日截止")
-                                             : QStringLiteral("即将截止"));
-            date = item.endDate;
+            row.reasons.push_back(item.endDate < today_ ? Reason::Overdue
+                                  : item.endDate == today_ ? Reason::DueToday : Reason::DueSoon);
+            row.date = item.endDate;
         }
-        if (item.followUp.isValid() && item.followUp <= end &&
-            (item.followUp >= today_ || !recorded.contains(item.id + QLatin1Char(':') + item.followUp.toString(Qt::ISODate)))) {
-            reasons << (item.followUp < today_ ? QStringLiteral("漏跟进")
-                        : item.followUp == today_ ? QStringLiteral("今日跟进")
-                                                  : QStringLiteral("即将跟进"));
-            if (!date.isValid() || item.followUp < date) date = item.followUp;
+        if (item.followUp.isValid() && item.followUp <= end) {
+            const bool recorded = item.followUp < today_ &&
+                std::any_of(item.history.crbegin(), item.history.crend(), [&](const History &entry) {
+                    return entry.type == Event::FollowUpRecorded && entry.recordedOn == date(item.followUp);
+                });
+            if (!recorded) {
+                row.reasons.push_back(item.followUp < today_ ? Reason::Missed
+                                      : item.followUp == today_ ? Reason::FollowUpToday : Reason::FollowUpSoon);
+                if (!row.date.isValid() || item.followUp < row.date) row.date = item.followUp;
+            }
         }
-        if (!date.isValid()) continue;
-        const QString group = date < today_ ? QStringLiteral("已逾期")
-                              : date == today_ ? QStringLiteral("今日")
-                                               : QStringLiteral("即将到期");
-        rows.push_back({item.id, group, reasons, date});
+        if (row.date.isValid()) rows.push_back(std::move(row));
     }
-    std::sort(rows.begin(), rows.end(), [this](const FollowRow &left, const FollowRow &right) {
+    std::sort(rows.begin(), rows.end(), [](const Row &left, const Row &right) {
         if (left.date != right.date) return left.date < right.date;
-        const QDate leftDue = node(left.id) ? node(left.id)->endDate : QDate();
-        const QDate rightDue = node(right.id) ? node(right.id)->endDate : QDate();
-        if (leftDue != rightDue) return leftDue < rightDue;
-        return left.id < right.id;
+        if (left.item->endDate != right.item->endDate) return left.item->endDate < right.item->endDate;
+        return left.item->id < right.item->id;
     });
-    return rows;
+    std::vector<roadmap::FollowUp> result;
+    result.reserve(rows.size());
+    for (auto &row : rows) {
+        const auto group = row.date < today_ ? Group::Overdue : row.date == today_ ? Group::Today : Group::Upcoming;
+        result.push_back({{row.item->id.toStdString()}, group, std::move(row.reasons), date(row.date)});
+    }
+    return result;
 }
 
 Project::Metrics Project::metrics(const QString &scope) const {
@@ -852,37 +865,17 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     Node before = *item;
     before.history.clear();
     const int historySize = item->history.size();
-    auto dateChange = [&](const QString &label, const QDate &before, const QDate &after) {
-        if (before == after) return;
-        remember(id, QStringLiteral("%1从 %2 改为 %3").arg(label, dateText(before), dateText(after)));
-    };
-    if (item->title != edit.title.trimmed()) {
-        remember(id, QStringLiteral("名称从「%1」改为「%2」").arg(item->title, edit.title.trimmed()));
-        item->title = edit.title.trimmed();
-    }
-    if (item->owner != edit.owner.trimmed()) {
-        remember(id, QStringLiteral("跟进人从「%1」改为「%2」").arg(item->owner.isEmpty() ? QStringLiteral("未分配") : item->owner,
-                                                           edit.owner.trimmed().isEmpty() ? QStringLiteral("未分配") : edit.owner.trimmed()));
-        item->owner = edit.owner.trimmed();
-    }
-    dateChange(QStringLiteral("原定截止日"), item->originalDue, edit.originalDue);
-    dateChange(QStringLiteral("起始日期"), item->startDate, edit.startDate);
-    dateChange(QStringLiteral("终止日期"), item->endDate, edit.endDate);
-    dateChange(QStringLiteral("下次跟进日"), item->followUp, edit.followUp);
+    item->title = edit.title.trimmed();
+    item->owner = edit.owner.trimmed();
     item->originalDue = edit.originalDue;
     item->startDate = edit.startDate;
     item->endDate = edit.endDate;
     item->followUp = edit.followUp;
-    if (item->notes != edit.notes) {
-        item->notes = edit.notes;
-        remember(id, QStringLiteral("修改备注"));
-    }
-    if (item->milestone != edit.milestone) {
-        item->milestone = edit.milestone;
-        remember(id, edit.milestone ? QStringLiteral("标记为里程碑") : QStringLiteral("取消里程碑标记"));
-    }
+    item->notes = edit.notes;
+    item->milestone = edit.milestone;
+    rememberEdits(before, *item, Replay::None);
     if (changeStatus) applyStatus(*item, edit.status, risk);
-    if (historySize == item->history.size()) return true;
+    if (!changeStatus && historySize == item->history.size()) return true;
     StateChanges changes;
     normalizeCommand(changes);
     Node after = *item;
@@ -893,6 +886,7 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
         if (!current || current->archived) return "node_not_found";
         const auto &target = undoing ? before : after;
         const auto &previous = undoing ? after : before;
+        const auto old = *current;
         // Follow-up records are independent of property edits and can update the same date later.
         if (current->followUp == previous.followUp) current->followUp = target.followUp;
         current->title = target.title;
@@ -907,9 +901,9 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
             current->completedOn = target.completedOn;
             current->riskAccepted = target.riskAccepted;
         }
-        const QString prefix = undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · ");
-        remember(id, prefix + QStringLiteral("编辑任务属性"));
-        normalizeCommand(changes, prefix);
+        const Replay replay = undoing ? Replay::Undo : Replay::Redo;
+        rememberEdits(old, *current, replay);
+        normalizeCommand(changes, replay);
         return nullptr;
     });
     qCInfo(projectLog).noquote()
@@ -960,7 +954,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         qCWarning(projectLog) << "operation=node.create result=rejected reason=invalid_relations";
         return {};
     }
-    remember(id, QStringLiteral("新建节点"));
+    remember(id, Event::Created, Replay::None, {}, location(canvas)).text = title.trimmed().toStdString();
     StateChanges changes;
     normalizeCommand(changes);
     recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()), "node.create", QStringLiteral("node_id=%1").arg(id),
@@ -977,9 +971,11 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
             return "invalid_relations";
         }
         reindex();
-        const QString prefix = undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · ");
-        remember(id, prefix + (undoing ? QStringLiteral("归档新建节点") : QStringLiteral("恢复新建节点")));
-        normalizeCommand(changes, prefix);
+        const Replay replay = undoing ? Replay::Undo : Replay::Redo;
+        const auto place = location(canvasOf(id));
+        if (undoing) remember(id, Event::Archived, replay, place);
+        else remember(id, Event::Restored, replay, {}, place);
+        normalizeCommand(changes, replay);
         const QString container = canvasOf(id);
         if (undoing) {
             forgetSelection(container, id);
@@ -1019,7 +1015,7 @@ bool Project::removeEdge(const QString &from, const QString &to, QString *error)
 bool Project::changeDependency(const QString &from, const QString &to, bool present, QString *error) {
     const auto edge = qMakePair(from, to);
     auto apply = [this, edge, changes = StateChanges{}]
-                 (bool add, const QString &prefix, QString *failure) mutable -> const char * {
+                 (bool add, Replay replay, QString *failure) mutable -> const char * {
         const auto &from = edge.first;
         const auto &to = edge.second;
         DependencyRejection rejection;
@@ -1040,9 +1036,11 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
         if (add) edges_.append(edge);
         else edges_.removeOne(edge);
         reindex();
-        const QString action = add ? QStringLiteral("新增依赖：%1 → %2") : QStringLiteral("删除依赖：%1 → %2");
-        remember(to, prefix + action.arg(node(from)->title, node(to)->title));
-        normalizeCommand(changes, prefix);
+        auto &event = remember(to, add ? Event::DependencyAdded : Event::DependencyRemoved, replay);
+        event.dependency = roadmap::Dependency{{from.toStdString()}, {to.toStdString()}};
+        event.fromTitle = node(from)->title.toStdString();
+        event.toTitle = node(to)->title.toStdString();
+        normalizeCommand(changes, replay);
         return nullptr;
     };
 
@@ -1056,7 +1054,7 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
     }
     recordCommand(present ? QStringLiteral("新增依赖") : QStringLiteral("删除依赖"), operation, context,
         [apply = std::move(apply), present](bool undoing, QString *failure) mutable {
-            return apply(undoing ? !present : present, undoing ? QStringLiteral("撤销 · ") : QStringLiteral("重做 · "), failure);
+            return apply(undoing ? !present : present, undoing ? Replay::Undo : Replay::Redo, failure);
         });
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success %2").arg(QLatin1String(operation), context);
@@ -1106,26 +1104,7 @@ void Project::applyStatus(Node &item, const QString &status, bool risk) {
     const bool previouslyRiskAccepted = item.riskAccepted;
     item.status = status;
     item.riskAccepted = risk;
-    if (doneStatus(status)) {
-        item.completedOn = today_;
-        if (risk) {
-            const auto blockers = analysisOf(item.id).blockers;
-            QStringList sources;
-            for (const auto &id : predecessors(item.id))
-                if (blockers.contains(id)) sources << QStringLiteral("自身前置「%1」").arg(path(id));
-            for (const auto &source : inheritedPredecessors(item.id))
-                if (blockers.contains(source.first))
-                    sources << QStringLiteral("前置「%1」继承自「%2」").arg(path(source.first), path(source.second));
-            remember(item.id, QStringLiteral("风险完成，") + sources.join(QStringLiteral("，")));
-        } else {
-            remember(item.id, QStringLiteral("完成任务"));
-        }
-    } else {
-        item.completedOn = {};
-        remember(item.id, doneStatus(previous) ? QStringLiteral("重开任务")
-                          : status == QLatin1String("doing") ? QStringLiteral("标为进行中")
-                                                             : QStringLiteral("标为未开始"));
-    }
+    item.completedOn = doneStatus(status) ? today_ : QDate();
     const auto operation = risk ? QLatin1String("task.risk.complete")
         : doneStatus(previous) && status != previous ? QLatin1String("task.reopen")
         : QLatin1String("task.status.change");
@@ -1154,19 +1133,19 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
         return reject(QLatin1String("missing_next_date"), QStringLiteral("请填写下次跟进日，或选择暂不安排。"));
     if (effortDays > 0 && !effortDate.isValid())
         return reject(QLatin1String("missing_effort_date"), QStringLiteral("填写投入天数时需要实际发生日。"));
-    if (effortDays > 0 && std::abs(effortDays * 2 - std::round(effortDays * 2)) > 0.01)
+    if (!std::isfinite(effortDays) || effortDays < 0 || std::fmod(effortDays, 0.5) != 0)
         return reject(QLatin1String("invalid_effort_increment"), QStringLiteral("投入以 0.5 天为最小单位。"));
-    remember(id, QStringLiteral("记录跟进：%1").arg(result.trimmed()));
-    if (clearNext) {
-        item->followUp = {};
-        remember(id, QStringLiteral("下次跟进暂不安排"));
-    } else if (item->followUp != next) {
-        remember(id, QStringLiteral("下次跟进日从 %1 改为 %2").arg(dateText(item->followUp), dateText(next)));
-        item->followUp = next;
+    auto &entry = remember(id, Event::FollowUpRecorded);
+    entry.text = result.toStdString();
+    entry.recordedOn = date(today_);
+    const auto scheduled = clearNext ? QDate() : next;
+    if (clearNext || item->followUp != scheduled) {
+        remember(id, Event::FollowUpChanged, Replay::None, dateValue(item->followUp), dateValue(scheduled));
+        item->followUp = scheduled;
     }
     if (effortDays > 0) {
         efforts_.push_back({id, effortDate, effortDays});
-        remember(id, QStringLiteral("投入 %1 天（%2）").arg(QString::number(effortDays, 'f', 1), dateText(effortDate)));
+        remember(id, Event::EffortRecorded).effort = roadmap::Effort{date(effortDate), effortDays};
     }
     normalize();
     qCInfo(projectLog).noquote()
@@ -1180,13 +1159,54 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
     return true;
 }
 
-void Project::remember(const QString &id, const QString &message) {
-    Node *item = node(id);
-    if (!item) return;
-    item->history.push_back({message, QDateTime::currentDateTime()});
+Project::History &Project::remember(const QString &id, Event type, Replay replay,
+                                   roadmap::HistoryValue before, roadmap::HistoryValue after) {
+    auto &history = node(id)->history;
+    const auto at = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    history.push_back({type, at, {id.toStdString()}, replay, std::move(before), std::move(after)});
+    return history.last();
 }
 
-void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
+roadmap::Location Project::location(const QString &canvas) const {
+    const auto *parent = node(canvas);
+    roadmap::Location place;
+    place.plan = {(parent ? parent->planId : canvas).toStdString()};
+    if (parent) place.parent = roadmap::TaskId{canvas.toStdString()};
+    place.path = path(canvas).toStdString();
+    return place;
+}
+
+void Project::rememberEdits(const Node &before, const Node &after, Replay replay) {
+    const auto text = [&](Event field, const QString &a, const QString &b) {
+        if (a != b) remember(after.id, field, replay, a.toStdString(), b.toStdString());
+    };
+    const auto day = [&](Event field, const QDate &a, const QDate &b) {
+        if (a != b) remember(after.id, field, replay, dateValue(a), dateValue(b));
+    };
+    text(Event::TitleChanged, before.title, after.title);
+    text(Event::OwnerChanged, before.owner, after.owner);
+    text(Event::NotesChanged, before.notes, after.notes);
+    day(Event::OriginalDueChanged, before.originalDue, after.originalDue);
+    day(Event::StartDateChanged, before.startDate, after.startDate);
+    day(Event::EndDateChanged, before.endDate, after.endDate);
+    day(Event::FollowUpChanged, before.followUp, after.followUp);
+    if (before.milestone != after.milestone)
+        remember(after.id, Event::MilestoneChanged, replay, before.milestone, after.milestone);
+}
+
+std::vector<roadmap::HistorySource> Project::riskSources(const QString &id, const QStringList &blockers) const {
+    std::vector<roadmap::HistorySource> sources;
+    const auto append = [&](const QString &before, const QString &owner) {
+        if (blockers.contains(before))
+            sources.push_back({{{before.toStdString()}, {owner.toStdString()}},
+                               path(before).toStdString(), path(owner).toStdString()});
+    };
+    for (const auto &before : predecessors(id)) append(before, id);
+    for (const auto &source : inheritedPredecessors(id)) append(source.first, source.second);
+    return sources;
+}
+
+void Project::normalizeCommand(StateChanges &changes, Replay replay) {
     QHash<QString, NodeState> previous;
     for (auto &item : nodes_) {
         const NodeState current{item.status, item.riskAccepted, item.completedOn};
@@ -1199,7 +1219,7 @@ void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
             item.riskAccepted = change->first.riskAccepted;
         }
     }
-    normalize(&previous);
+    normalize(&previous, replay);
 
     changes.clear();
     for (const auto &item : nodes_) {
@@ -1207,15 +1227,10 @@ void Project::normalizeCommand(StateChanges &changes, const QString &prefix) {
         const NodeState before = previous.value(item.id);
         if (before == after) continue;
         changes.insert(item.id, qMakePair(before, after));
-        if (prefix.isEmpty()) continue;
-        if (before.status != after.status)
-            remember(item.id, prefix + QStringLiteral("状态变更：%1").arg(statusLabel(item.id)));
-        if (before.riskAccepted != after.riskAccepted)
-            remember(item.id, prefix + (after.riskAccepted ? QStringLiteral("恢复风险标记") : QStringLiteral("解除风险标记")));
     }
 }
 
-void Project::normalize(const QHash<QString, NodeState> *beforeCommand) {
+void Project::normalize(const QHash<QString, NodeState> *beforeCommand, Replay replay) {
     const auto previous = analysis_;
     rebuild();
     for (auto &item : nodes_) {
@@ -1225,18 +1240,37 @@ void Project::normalize(const QHash<QString, NodeState> *beforeCommand) {
             // Only leaves store a manual status. Restoring a split also restores the previous completion date.
             item.status = QStringLiteral("todo");
             item.completedOn = {};
-            if (old.leaf) remember(item.id, QStringLiteral("拆分为子任务，状态改为自动汇总"));
-        } else if (!old.leaf) {
-            remember(item.id, QStringLiteral("已无子任务，状态为%1").arg(statusLabel(item.id)));
         }
-        if (doneStatus(info.status) && !info.blockers.isEmpty() &&
-            !std::equal(old.blockers.cbegin(), old.blockers.cend(), info.blockers.cbegin(), info.blockers.cend())) {
-            remember(item.id, QStringLiteral("前置发生变化，保留完成记录，请检查依赖"));
+        if (old.leaf != info.leaf) {
+            auto &entry = remember(item.id, info.leaf ? Event::BecameLeaf : Event::Split, replay,
+                                   statusValue(old.status), statusValue(info.status));
+            entry.derived = true;
+        } else if (!old.status.isEmpty() && old.status != info.status) {
+            auto &entry = remember(item.id, Event::StatusChanged, replay,
+                                   statusValue(old.status), statusValue(info.status));
+            entry.derived = !info.leaf;
+        }
+        const bool sameBlockers = std::equal(old.blockers.cbegin(), old.blockers.cend(),
+                                             info.blockers.cbegin(), info.blockers.cend());
+        if (info.risk && (!old.risk || !sameBlockers || info.derivedRisk != old.derivedRisk)) {
+            const bool accepted = item.riskAccepted && (!old.risk || old.derivedRisk);
+            auto &entry = remember(item.id, accepted ? Event::RiskAccepted : Event::RiskChanged, replay,
+                                   old.risk, info.risk);
+            entry.derived = !accepted;
+            entry.sources = riskSources(item.id, info.blockers);
+        } else if (!info.risk && old.risk) {
+            const auto &history = std::as_const(item.history);
+            auto previousRisk = std::find_if(history.crbegin(), history.crend(), [](const auto &entry) {
+                return entry.type == Event::RiskAccepted || entry.type == Event::RiskChanged;
+            });
+            auto sources = previousRisk != history.crend() ? previousRisk->sources : std::vector<roadmap::HistorySource>{};
+            auto &entry = remember(item.id, Event::RiskCleared, replay, true, false);
+            entry.sources = std::move(sources);
+            entry.derived = true;
         }
         const NodeState before = beforeCommand ? beforeCommand->value(item.id) : NodeState{item.status, item.riskAccepted, item.completedOn};
         if (item.riskAccepted && (info.blockers.isEmpty() || info.status != QLatin1String("done"))) {
             item.riskAccepted = false;
-            item.history.push_back({QStringLiteral("风险标记解除"), QDateTime::currentDateTime()});
         }
         if (before.riskAccepted && !item.riskAccepted) {
             const auto reason = info.blockers.isEmpty() ? QLatin1String("blockers_cleared")

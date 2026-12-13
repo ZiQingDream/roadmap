@@ -53,8 +53,9 @@ constexpr Sample samples[] = {
 QJsonObject fixture(const Sample &sample) {
     QJsonArray tasks, dependencies, history;
     for (int n = 0; n < sample.history; ++n)
-        history.append(QJsonObject{{"message", QStringLiteral("记录跟进：Progress %1").arg(n)},
-                                   {"at", "2026-01-01T05:00:00.000Z"}});
+        history.append(QJsonObject{{"type", "follow_up_recorded"}, {"at", "2026-01-01T05:00:00.000Z"},
+                                   {"payload", QJsonObject{{"text", QStringLiteral("Progress %1").arg(n)},
+                                                           {"recordedOn", "2026-01-01"}}}});
     QJsonObject positions, layouts;
     const auto today = QDate::currentDate().toString(Qt::ISODate);
     for (int i = 1; i <= sample.tasks; ++i) {
@@ -159,7 +160,7 @@ QJsonObject run(const Sample &sample) {
         int count = 0;
         measure("history", [&] {
             for (const auto &event : project.node("1")->history)
-                if (event.at.isValid() && !event.message.isEmpty()) ++count;
+                if (event.type == roadmap::HistoryType::FollowUpRecorded && !event.text.empty()) ++count;
         });
         require(count == 100000, "history count");
     }
