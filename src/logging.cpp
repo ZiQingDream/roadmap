@@ -168,8 +168,18 @@ bool rotate(const LogSettings &settings) {
 bool lockLogFile(QLockFile &lock) {
     // Qt's increasing retry delay can miss short per-message lock holds.
     const QDeadlineTimer deadline(1000);
+#ifdef Q_OS_WIN
+    int permissionRetries = 0;
+#endif
     while (!lock.tryLock()) {
-        if (lock.error() != QLockFile::LockFailedError || deadline.hasExpired()) return false;
+        if (deadline.hasExpired()) return false;
+        bool retry = lock.error() == QLockFile::LockFailedError;
+#ifdef Q_OS_WIN
+        // Between writers, Windows can report access denied while the previous
+        // lock file is pending deletion. Bound the delay for genuine ACL errors.
+        if (lock.error() == QLockFile::PermissionError) retry = ++permissionRetries <= 4;
+#endif
+        if (!retry) return false;
         QThread::msleep(3);
     }
     return true;

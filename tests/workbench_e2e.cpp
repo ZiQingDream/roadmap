@@ -976,7 +976,15 @@ private slots:
         for (const auto &key : {"lastCanvas", "selections", "cameras"}) {
             auto root = original;
             auto view = root.value("view").toObject();
-            view[key] = QJsonObject{{"release", "T-SEC"}};
+            if (QLatin1String(key) == QLatin1String("selections")) {
+                const QJsonObject foreign{{"primary", "T-SEC"}, {"ids", QJsonArray{"T-SEC"}}};
+                view[key] = QJsonObject{{"release", foreign}};
+            } else if (QLatin1String(key) == QLatin1String("cameras")) {
+                const auto camera = view.value(key).toObject().value("release");
+                view[key] = QJsonObject{{"unknown", camera}};
+            } else {
+                view[key] = QJsonObject{{"release", "T-SEC"}};
+            }
             root["view"] = view;
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write(QJsonDocument(root).toJson());

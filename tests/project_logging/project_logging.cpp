@@ -108,6 +108,29 @@ private slots:
         QCOMPARE(loaded->analysisOf("0").total, 1);
     }
 
+    void identicalTitlesStayInTheirOwnPlans() {
+        Project project;
+        const auto first = project.createPlan("Frontend", nullptr);
+        const auto second = project.createPlan("Backend", nullptr);
+        const auto a = project.createNode("Integration", "task", first, {}, first, {}, nullptr);
+        const auto b = project.createNode("Integration", "task", second, {}, second, {}, nullptr);
+        QVERIFY(!a.isEmpty() && !b.isEmpty() && a != b);
+        QCOMPARE(project.search("Integration").size(), 1);
+        QCOMPARE(project.search("Integration").first(), a);
+        project.setScope(second);
+        QCOMPARE(project.search("Integration").size(), 1);
+        QCOMPARE(project.search("Integration").first(), b);
+        QCOMPARE(project.selectedId(), b);
+        QCOMPARE(project.metrics(second).completeTotal, 1);
+        QCOMPARE(project.metrics("all").completeTotal, 2);
+        const auto original = project.toJson();
+        QVERIFY(!project.addEdge(a, b, nullptr));
+        QVERIFY(!project.moveBranch(b, a, {}, nullptr));
+        QCOMPARE(project.toJson(), original);
+        project.setScope(first);
+        QCOMPARE(project.selectedId(), a);
+    }
+
     void eachCanvasOwnsItsSelectionAndPosition() {
         Project project(Project::InitialContent::Sample);
         const auto plan = QStringLiteral("release");
