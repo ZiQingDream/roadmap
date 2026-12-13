@@ -1,1 +1,21 @@
 **/build/
+/build-*/
+/cmake-build-*/
+/out/
+/.vs/
+/.idea/
+*.user
+*.suo
+CMakeUserPresets.json
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Local settings and logs. Keep config.example.yaml tracked.
+/config.yaml
+/logs/
+*.log
+*.log.[0-9]*
+.env
+.env.local

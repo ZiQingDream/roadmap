@@ -1,0 +1,23 @@
+name: 功能建议
+description: 说明要解决的问题以及如何验证改进
+title: "[建议] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景
+      description: 你在管理怎样的项目？现有操作遇到了什么困难？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 希望实现的效果
+      description: 用一个小例子说明操作和预期结果。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 当前的替代办法
+      description: 如果涉及已有文件或公开接口，请说明兼容性需求。

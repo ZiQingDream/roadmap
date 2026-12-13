@@ -1,0 +1,35 @@
+name: 缺陷报告
+description: 提供可重复的操作步骤和运行环境
+title: "[缺陷] "
+body:
+  - type: markdown
+    attributes:
+      value: 请用示例或虚构项目复现，隐藏个人信息。安全漏洞请按仓库根目录的 SECURITY.md 私下报告。
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 请提供程序版本或提交、系统、Qt 版本。界面问题请注明缩放比例。
+      placeholder: "v0.2.0 / Windows 11 x64 / Qt 5.14.2 / 125%"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从新建计划或重置示例开始，逐步描述操作。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: 实际结果
+      description: 请注明发生频率，可附脱敏截图或错误信息。
+    validations:
+      required: true
