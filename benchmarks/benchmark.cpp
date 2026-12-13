@@ -1,7 +1,9 @@
-#include "canvasfile.hpp"
+#include <roadmap/application.hpp>
 #include "panels.hpp"
+#include "presenter.hpp"
 
 #include <QApplication>
+#include <QDate>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +13,8 @@
 #include <QElapsedTimer>
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <psapi.h>
@@ -20,6 +24,12 @@ namespace {
 
 void require(bool ok, const QString &reason) {
     if (!ok) throw reason;
+}
+
+template<class T>
+T checked(roadmap::Result<T> result) {
+    if (!result) throw QString::fromStdString(result.error.reason + " " + result.error.diagnostic);
+    if constexpr (!std::is_void_v<T>) return std::move(result.value);
 }
 
 void recordMemory(QJsonObject &report, const char *name) {
@@ -90,6 +100,22 @@ void generate(const Sample &sample, const QString &path) {
     input.close();
 }
 
+void checkHistory(const roadmap::IProjectQuery &query, int count, bool replayed) {
+    const auto events = checked(query.history({"1"}));
+    require(events.size() == count + (replayed ? 3 : 0), "history length");
+    for (int i = 0; i < count; ++i) {
+        const auto &event = events[i];
+        require(event.type == roadmap::HistoryType::FollowUpRecorded &&
+                event.recordedOn == roadmap::Date{2026, 1, 1} &&
+                event.text == "Progress " + std::to_string(i), "history text/date");
+    }
+    if (replayed) {
+        require(events[count].type == roadmap::HistoryType::StatusChanged &&
+                events[count + 1].replay == roadmap::Replay::Undo &&
+                events[count + 2].replay == roadmap::Replay::Redo, "history replay");
+    }
+}
+
 QJsonObject run(const Sample &sample) {
     QTemporaryDir dir;
     require(dir.isValid(), "temporary directory");
@@ -104,84 +130,96 @@ QJsonObject run(const Sample &sample) {
         report.insert(name, timer.nsecsElapsed() / 1000000.0);
     };
 
-    QString error;
-    CanvasFile file;
-    measure("load", [&] { file = CanvasFile::open(input, &error); });
-    require(file.project != nullptr, error);
+    const auto app = roadmap::makeApplication();
+    roadmap::Session session;
+    measure("load", [&] { session = checked(app->openProject(input.toStdString())); });
     recordMemory(report, "loaded_mib");
-    const auto &project = *file.project;
-    bool saved = false;
-    measure("save", [&] { saved = CanvasFile::save(output, project, {}, &error); });
-    require(saved, error);
+    measure("save", [&] { checked(session->saveAs(output.toStdString())); });
     report.insert("bytes", double(QFile(output).size()));
 
-    QVector<QString> queries;
-    for (int i = 0; i < 1000; ++i) queries.append(key(1 + (i * 7937) % sample.tasks));
+    const auto &query = session->query();
+    const auto &analysis = session->analysis();
+    const roadmap::PlanId plan{"plan"};
+    const auto scope = roadmap::Scope::plan(plan);
+    const roadmap::TaskId first{"1"}, second{"2"}, last{std::to_string(sample.tasks)};
+    std::vector<roadmap::TaskId> queries;
+    for (int i = 0; i < 1000; ++i) queries.push_back({std::to_string(1 + (i * 7937) % sample.tasks)});
     int hits = 0;
     measure("lookup", [&] {
         for (const auto &id : queries) {
-            const auto *task = project.node(id);
-            if (task && task->id == id && !task->title.isEmpty()) ++hits;
+            const auto task = checked(query.task(id));
+            if (task.id == id && !task.title.empty()) ++hits;
         }
     });
     require(hits == 1000, "lookup");
     int todo = 0;
     measure("list", [&] {
-        for (const auto &id : project.listIds("plan")) {
-            if (!project.node(id)->title.isEmpty() && project.analysisOf(id).status == "todo") ++todo;
-        }
+        for (const auto &task : checked(query.list(scope)))
+            if (!task.title.empty() && task.analysis.status == roadmap::Status::Todo) ++todo;
     });
     require(todo == sample.tasks, "task count/status");
 
     const int total = sample.chain ? 1 : sample.tasks;
-    Project::Metrics before;
-    measure("metrics", [&] { before = project.metrics("plan"); });
+    roadmap::Metrics before;
+    measure("metrics", [&] { before = checked(analysis.metrics(scope)); });
     require(!before.completeDone && before.completeTotal == total, "initial progress");
-    int follows = 0;
-    measure("follow", [&] { follows = project.followUps("plan").size(); });
+    size_t follows = 0;
+    measure("follow", [&] { follows = checked(analysis.recentFollowUps(plan)).size(); });
     require(follows == sample.tasks, "follow-ups");
     if (sample.dependencies) {
-        int edges = 0;
-        for (const auto &id : project.listIds("plan")) edges += project.predecessors(id).size();
+        size_t edges = 0;
+        for (const auto &id : checked(query.taskIds(scope))) edges += checked(query.relations(id)).predecessors.size();
         require(edges == sample.dependencies, "edge count");
-        Project::DependencyRejection rejected;
-        measure("validate", [&] { rejected = project.checkDependency("1", key(sample.tasks)); });
-        require(!rejected && project.analysisOf("2").blockers.contains("1"), "legal edge/blocker");
+        measure("validate", [&] { checked(session->dependencies().checkDependency({first, last})); });
+        require(checked(query.task(second)).analysis.blockers == std::vector<roadmap::TaskId>{first}, "blocker");
     }
     if (sample.chain) {
-        QString path;
-        measure("path", [&] { path = project.path(key(sample.tasks)); });
-        require(path.count(" / ") == 2500, "task depth");
-        int branch = 0;
-        measure("branch", [&] { branch = project.listIds("1251").size(); });
+        std::string path;
+        measure("path", [&] { path = checked(query.path(last)); });
+        require(QString::fromStdString(path).count(" / ") == 2500, "task depth");
+        size_t branch = 0;
+        measure("branch", [&] { branch = checked(query.taskIds(roadmap::Scope::branch({"1251"}))).size(); });
         require(branch == 1250, "branch size");
     }
     if (sample.history) {
+        const auto stamp = std::chrono::system_clock::from_time_t(1767243600);  // 2026-01-01 05:00 UTC
         int count = 0;
         measure("history", [&] {
-            for (const auto &event : project.node("1")->history)
-                if (event.type == roadmap::HistoryType::FollowUpRecorded && !event.text.empty()) ++count;
+            for (const auto &event : checked(query.history(first)))
+                if (event.type == roadmap::HistoryType::FollowUpRecorded && event.at == stamp && !event.text.empty()) ++count;
         });
         require(count == 100000, "history count");
     }
 
-    const auto id = sample.chain ? key(sample.tasks) : key(1);
-    Project::StatusResult changed;
-    measure("complete", [&] { changed = file.project->setStatus(id, "done", false, nullptr, &error); });
-    require(changed == Project::StatusResult::Ok, "completion");
-    const auto after = project.metrics("plan");
+    const auto id = sample.chain ? last : first;
+    measure("complete", [&] { checked(session->tasks().setStatus(id, roadmap::Status::Done)); });
+    const auto after = checked(analysis.metrics(scope));
     require(after.completeDone == 1 && after.completeTotal == total, "updated progress");
     report.insert("done", after.completeDone);
-    require(project.analysisOf("1").status == "done", "propagation to root");
-    if (sample.dependencies) require(project.analysisOf("2").blockers.isEmpty(), "blocker cleared");
+    require(checked(query.task(first)).analysis.status == roadmap::Status::Done, "propagation to root");
+    if (sample.dependencies) require(checked(query.task(second)).analysis.blockers.empty(), "blocker cleared");
 
-    TaskListPanel list(file.project.get());
+    auto &undo = session->undoService();
+    WorkbenchPresenter presenter(std::move(session));
+    TaskListPanel list(&presenter);
     list.sync();
     measure("refresh", [&] { list.sync(); });
     const auto *table = list.findChild<QTableWidget *>();
     require(table && table->rowCount() == sample.tasks, "list rows");
     report.insert("list_rows", table->rowCount());
     recordMemory(report, "refreshed_mib");
+
+    // Verify persisted data and long-history replay outside the timing and working-set samples.
+    const auto reopened = checked(app->openProject(output.toStdString()));
+    require(checked(reopened->query().taskIds(scope)).size() == sample.tasks, "saved task count");
+    if (sample.history) {
+        checkHistory(reopened->query(), sample.history, false);
+        checked(undo.undo());
+        require(checked(query.task(first)).analysis.status == roadmap::Status::Todo, "undo completion");
+        checked(undo.redo());
+        require(checked(query.task(first)).analysis.status == roadmap::Status::Done, "redo completion");
+        checkHistory(query, sample.history, true);
+    }
     return report;
 }
 
