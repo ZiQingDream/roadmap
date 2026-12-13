@@ -104,6 +104,7 @@ std::unique_ptr<ISubscription> ProjectSession::subscribe(Observer callback) {
 }
 
 void ProjectSession::publish(Change change) {
+    finishWorkspace(change);
     if (change.kind != ChangeKind::Layout) businessChanged_ = true;
     observers_.erase(std::remove_if(observers_.begin(), observers_.end(),
                                     [](const auto &observer) { return observer.expired(); }),

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "browsing.hpp"
+#include "commands.hpp"
+#include "layout.hpp"
 #include <roadmap/snapshots.hpp>
 
 #include <QDate>
@@ -91,9 +94,9 @@ public:
 
     QString title() const { return title_; }
     QDate today() const { return today_; }
-    QString scope() const { return scope_; }
+    QString scope() const { return browsing_.activePlan; }
     QString scopeTitle() const;
-    QString canvas() const { return lastCanvas_.value(scope_, scope_); }
+    QString canvas() const { return browsing_.canvas(); }
     void setCanvas(const QString &canvas);
     QString canvasOf(const QString &id) const;
     QString path(const QString &id) const;
@@ -102,11 +105,10 @@ public:
     QVector<QPair<QString, QString>> plans() const { return plans_; }
     QString createPlan(const QString &name, QString *error);
 
-    struct Selection {
-        QString primary;
-        QSet<QString> ids;
-    };
-    Selection selection() const { return selections_.value(canvas()); }
+    using Selection = roadmap::detail::Browsing::Selection;
+    roadmap::detail::Browsing &browsing() { return browsing_; }
+    const roadmap::detail::Browsing &browsing() const { return browsing_; }
+    Selection selection() const { return browsing_.selections.value(canvas()); }
     QString selectedId() const { return selection().primary; }
     QString inspectedId() const { return inspectedId_.isEmpty() ? selectedId() : inspectedId_; }
     void inspectTask(const QString &id);
@@ -125,7 +127,8 @@ public:
     bool isExternal(const QString &scope, const QString &id) const;
     bool visibleOnCanvas(const QString &scope, const QString &id) const;
     QPointF position(const QString &scope, const QString &id) const;
-    QPointF defaultPosition(const QString &scope, const QString &id) const;
+    QPointF freePosition(const QString &scope) const { return layout_.freePosition(scope, canvasIds(scope)); }
+    roadmap::detail::CommandHistory &commands() { return commands_; }
     std::optional<QPointF> samplePosition(const QString &scope, const QString &id) const;
     void setPosition(const QString &scope, const QString &id, const QPointF &pos);
     QStringList explicitNeighbors(const QString &id) const;
@@ -162,7 +165,7 @@ public:
         ListFoldState after;
     };
     bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                    QString *error, std::optional<ListMoveState> listState = std::nullopt);
+                    QString *error, std::optional<ListMoveState> listState = std::nullopt, bool navigate = true);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
     std::vector<roadmap::FollowUp> followUps(const QString &scope) const;
@@ -174,7 +177,8 @@ public:
     bool setMilestone(const QString &id, bool marked, QString *error);
     bool editNode(const QString &id, const Edit &edit, QString *error);
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr);
+                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr,
+                       bool selectCreated = true);
     bool addEdge(const QString &from, const QString &to, QString *error);
     bool removeEdge(const QString &from, const QString &to, QString *error);
     StatusResult setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error);
@@ -220,15 +224,14 @@ private:
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;
-    QString layoutKey(const QString &scope, const QString &id) const;
-    using CommandReplay = std::function<const char *(bool, QString *)>;
+    using CommandReplay = roadmap::detail::CommandHistory::Apply;
     void recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay);
     bool replayCommand(bool undoing, QString *error);
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
 
     QString title_ = QStringLiteral("未命名项目");
     QDate today_;
-    QString scope_;
+    roadmap::detail::Browsing browsing_;
     QString inspectedId_;
     QVector<QPair<QString, QString>> plans_;
     QVector<Node> nodes_;
@@ -245,16 +248,7 @@ private:
     } index_;
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
-    QHash<QString, QString> lastCanvas_;
-    QHash<QString, Selection> selections_;
     void forgetSelection(const QString &canvas, const QString &id);
-    QHash<QString, QPointF> positions_;
-    struct Command {
-        QString label;
-        const char *operation;
-        QString context;
-        CommandReplay replay;
-    };
-    QVector<Command> commands_;
-    int commandIndex_ = 0;
+    roadmap::detail::Layout layout_;
+    roadmap::detail::CommandHistory commands_;
 };

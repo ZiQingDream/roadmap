@@ -83,17 +83,6 @@ Project::Edit editFields(const EditTask &request, bool confirmed = false) {
 
 }  // namespace
 
-// Temporary placement and navigation hooks, removed on integrating the workspace.
-Result<QPointF> ProjectSession::placement(const QString &, const std::optional<Point> &requested) const {
-    return {requested ? QPointF(requested->x, requested->y) : QPointF{}};
-}
-Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString &target, const QPointF &point) {
-    QString error;
-    if (!model_.moveBranch(qt(request.id), target, point, &error))
-        return {{ErrorCode::RuleViolation, "invalid_relations", "parent", error.toStdString(), {request.id}}};
-    return {};
-}
-
 Result<std::optional<Impact>> ProjectSession::splitImpact(const TaskId &parent, std::optional<TaskId> moving) const {
     const auto *item = model_.node(qt(parent));
     if (!item || item->archived) return {{}, missing(parent)};
@@ -138,7 +127,7 @@ Result<TaskId> ProjectSession::createTask(const CreateTask &request) {
     const auto defaults = editFields(fields);
     QString diagnostic;
     const auto id = model_.createNode(defaults.title, request.milestone ? "milestone" : "task",
-                                      plan, parentId, canvas, location.value, &diagnostic, &defaults);
+                                      plan, parentId, canvas, location.value, &diagnostic, &defaults, false);
     if (id.isEmpty()) return {{}, {ErrorCode::RuleViolation, "invalid_relations", "parent", diagnostic.toStdString()}};
     publish(affected(model_, ChangeKind::TaskCreated, {id}));
     return {{id.toStdString()}};

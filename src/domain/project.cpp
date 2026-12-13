@@ -72,15 +72,15 @@ Project::Project(InitialContent content, QObject *parent) : QObject(parent) {
 void Project::loadSample() {
     today_ = QDate::currentDate();
     title_ = QStringLiteral("产品发布");
-    scope_ = QStringLiteral("release");
+    browsing_.activePlan = QStringLiteral("release");
     plans_ = {{QStringLiteral("release"), QStringLiteral("发布计划")},
               {QStringLiteral("platform"), QStringLiteral("平台计划")}};
     nodes_.clear();
     edges_.clear();
     efforts_.clear();
-    lastCanvas_.clear();
-    selections_.clear();
-    positions_.clear();
+    browsing_.lastCanvas.clear();
+    browsing_.selections.clear();
+    layout_.clear();
 
     const auto day = [this](int offset) { return today_.addDays(offset); };
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
@@ -113,14 +113,13 @@ void Project::loadSample() {
               {QStringLiteral("T-LAUNCH"), QStringLiteral("M-SIGN")}};
     inspectedId_.clear();
     const auto selected = QStringLiteral("M-RELEASE");
-    selections_.insert(scope_, {selected, {selected}});
+    browsing_.selections.insert(browsing_.activePlan, {selected, {selected}});
     reindex();
     rebuild();
 }
 
 void Project::reset() {
     commands_.clear();
-    commandIndex_ = 0;
     emit undoStateChanged();
     loadSample();
     qCInfo(projectLog) << "operation=project.reset result=success";
@@ -129,7 +128,7 @@ void Project::reset() {
 }
 
 QString Project::scopeTitle() const {
-    return planName(scope_);
+    return planName(browsing_.activePlan);
 }
 
 bool Project::hasScope(const QString &scope) const {
@@ -137,15 +136,15 @@ bool Project::hasScope(const QString &scope) const {
 }
 
 void Project::setScope(const QString &scope) {
-    if (hasScope(scope)) setCanvas(lastCanvas_.value(scope, scope));
+    if (hasScope(scope)) setCanvas(browsing_.lastCanvas.value(scope, scope));
 }
 
 void Project::setCanvas(const QString &target) {
     if (target == canvas()) return;
     const Node *owner = node(target);
     if (owner ? owner->archived : !hasScope(target)) return;
-    scope_ = owner ? owner->planId : target;
-    lastCanvas_.insert(scope_, target);
+    browsing_.activePlan = owner ? owner->planId : target;
+    browsing_.lastCanvas.insert(browsing_.activePlan, target);
     inspectedId_.clear();
     emit changed();
     emit selectionChanged(selectedId());
@@ -186,7 +185,7 @@ QString Project::createPlan(const QString &name, QString *error) {
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     plans_.append({id, title});
     index_.planNames.insert(id, title);
-    if (scope_.isEmpty()) scope_ = id;
+    if (browsing_.activePlan.isEmpty()) browsing_.activePlan = id;
     qCInfo(projectLog).noquote() << QStringLiteral("operation=plan.create result=success plan_id=%1").arg(id);
     emit changed();
     return id;
@@ -195,20 +194,17 @@ QString Project::createPlan(const QString &name, QString *error) {
 void Project::replaceWith(Project &&project) {
     title_ = std::move(project.title_);
     today_ = project.today_;
-    scope_ = std::move(project.scope_);
+    browsing_ = std::move(project.browsing_);
     inspectedId_.clear();
     plans_ = std::move(project.plans_);
     nodes_ = std::move(project.nodes_);
     edges_ = std::move(project.edges_);
     efforts_ = std::move(project.efforts_);
     index_ = std::move(project.index_);
-    lastCanvas_ = std::move(project.lastCanvas_);
-    selections_ = std::move(project.selections_);
-    positions_ = std::move(project.positions_);
+    layout_ = std::move(project.layout_);
     analysis_ = std::move(project.analysis_);
     conflictEdges_ = std::move(project.conflictEdges_);
     commands_.clear();
-    commandIndex_ = 0;
     emit undoStateChanged();
     emit changed();
     emit selectionChanged(selectedId());
@@ -225,7 +221,7 @@ void Project::inspectTask(const QString &id) {
 // Browsing a parent preserves the canvas selection even if its card is visible.
 void Project::previewTask(const QString &id) {
     const auto *task = node(id);
-    if (!task || task->archived || task->planId != scope_ || inspectedId_ == id) return;
+    if (!task || task->archived || task->planId != browsing_.activePlan || inspectedId_ == id) return;
     inspectedId_ = id;
     emit selectionChanged(selectedId());
 }
@@ -246,17 +242,14 @@ void Project::setSelection(Selection next) {
     const auto current = selection();
     if (inspectedId_.isEmpty() && current.primary == next.primary && current.ids == next.ids) return;
     inspectedId_.clear();
-    if (next.ids.isEmpty()) selections_.remove(layer);
-    else selections_.insert(layer, std::move(next));
+    if (next.ids.isEmpty()) browsing_.selections.remove(layer);
+    else browsing_.selections.insert(layer, std::move(next));
     emit selectionChanged(selectedId());
 }
 
 void Project::forgetSelection(const QString &layer, const QString &id) {
     if (inspectedId_ == id) inspectedId_.clear();
-    auto it = selections_.find(layer);
-    if (it == selections_.end() || !it->ids.remove(id)) return;
-    if (it->ids.isEmpty()) selections_.erase(it);
-    else if (it->primary == id) it->primary = *std::min_element(it->ids.cbegin(), it->ids.cend());
+    browsing_.forgetSelection(layer, id);
 }
 
 void Project::reindex() {
@@ -327,10 +320,6 @@ bool Project::inScope(const Node &item, const QString &scope) const {
     return false;
 }
 
-QString Project::layoutKey(const QString &scope, const QString &id) const {
-    return scope + QLatin1Char('|') + id;
-}
-
 QVector<QString> Project::canvasIds(const QString &scope) const {
     return index_.children.value(scope);
 }
@@ -345,53 +334,30 @@ bool Project::visibleOnCanvas(const QString &scope, const QString &id) const {
 }
 
 QPointF Project::position(const QString &scope, const QString &id) const {
-    const auto saved = positions_.constFind(layoutKey(scope, id));
-    return saved == positions_.cend() ? defaultPosition(scope, id) : saved.value();
-}
-
-QPointF Project::defaultPosition(const QString &scope, const QString &id) const {
-    const QPointF fallback = scope == QLatin1String("release") ? QPointF(36, 220) : QPointF(48, 160);
-    return samplePosition(scope, id).value_or(fallback);
+    return layout_.position(scope, id);
 }
 
 std::optional<QPointF> Project::samplePosition(const QString &scope, const QString &id) const {
-    static const QHash<QString, QPointF> release = {
-        {QStringLiteral("M-RELEASE"), {325, 122}},
-        {QStringLiteral("T-LAUNCH"), {573, 269}}, {QStringLiteral("M-SIGN"), {561, 431}},
-        {QStringLiteral("T-PACK"), {57, 180}},
-    };
-    static const QHash<QString, QPointF> pack = {
-        {QStringLiteral("T-CHECK"), {57, 135}}, {QStringLiteral("T-ROLL"), {320, 135}},
-        {QStringLiteral("T-NOTE"), {583, 135}},
-    };
-    static const QHash<QString, QPointF> platform = {
-        {QStringLiteral("T-MATERIAL"), {56, 192}}, {QStringLiteral("T-SEC"), {309, 181}},
-    };
-    const auto *positions = scope == QLatin1String("release") ? &release
-                            : scope == QLatin1String("T-PACK") ? &pack
-                            : scope == QLatin1String("platform") ? &platform : nullptr;
-    if (!positions) return std::nullopt;
-    const auto position = positions->constFind(id);
-    return position == positions->cend() ? std::optional<QPointF>() : std::optional<QPointF>(position.value());
+    return layout_.samplePosition(scope, id);
 }
 
-void Project::setPosition(const QString &scope, const QString &id, const QPointF &pos) {
-    positions_.insert(layoutKey(scope, id), pos);
+void Project::setPosition(const QString &, const QString &id, const QPointF &pos) {
+    layout_.place(id, pos);
 }
 
 void Project::recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay) {
-    commands_.resize(commandIndex_);
     commands_.append({label, operation, context, std::move(replay)});
-    ++commandIndex_;
     emit undoStateChanged();
 }
 
 QString Project::undoText() const {
-    return commandIndex_ > 0 ? commands_.at(commandIndex_ - 1).label : QString();
+    const auto *command = commands_.next(true);
+    return command ? command->label : QString();
 }
 
 QString Project::redoText() const {
-    return commandIndex_ < commands_.size() ? commands_.at(commandIndex_).label : QString();
+    const auto *command = commands_.next(false);
+    return command ? command->label : QString();
 }
 
 bool Project::undo(QString *error) {
@@ -403,22 +369,21 @@ bool Project::redo(QString *error) {
 }
 
 bool Project::replayCommand(bool undoing, QString *error) {
-    const int index = undoing ? commandIndex_ - 1 : commandIndex_;
-    if (index < 0 || index >= commands_.size()) return false;
-    auto &command = commands_[index];
+    auto *command = commands_.next(undoing);
+    if (!command) return false;
     const QString previousCanvas = canvas();
     const auto previousSelection = selection();
     const auto previousInspection = inspectedId();
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
-    const auto operation = QLatin1String(command.operation);
-    const QString context = command.context;
-    if (const char *reason = validateRelations(error) ? command.replay(undoing, error) : "invalid_relations") {
+    const auto operation = QLatin1String(command->operation);
+    const QString context = command->context;
+    if (const char *reason = validateRelations(error) ? command->apply(undoing, error) : "invalid_relations") {
         qCWarning(projectLog).noquote()
             << QStringLiteral("operation=%1 result=rejected command=%2 %3 reason=%4")
                    .arg(action, operation, context, QLatin1String(reason));
         return false;
     }
-    commandIndex_ += undoing ? -1 : 1;
+    commands_.completed(undoing);
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
@@ -495,11 +460,11 @@ std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId
 }
 
 bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                         QString *error, std::optional<ListMoveState> listState) {
+                         QString *error, std::optional<ListMoveState> listState, bool navigate) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
-    auto apply = [this, id, fromList = listState.has_value(), changes = StateChanges{}](const QString &target, const QPointF &point,
+    auto apply = [this, id, fromList = listState.has_value(), navigate, changes = StateChanges{}](const QString &target, const QPointF &point,
                                                      Replay replay, QString *failure) mutable -> const char * {
         const QString previous = canvasOf(id);
         if (const auto rejection = reparent(id, target)) {
@@ -507,17 +472,17 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
             return rejection.reason;
         }
         const auto *item = node(id);
-        positions_.remove(layoutKey(previous, id));
         setPosition(target, id, point);
         remember(id, Event::Moved, replay, location(previous), location(target));
         normalizeCommand(changes, replay);
         forgetSelection(previous, id);
-        scope_ = item->planId;
+        if (!navigate) return nullptr;
+        browsing_.activePlan = item->planId;
         // A list move can affect a different layer from the one open in the graph.
-        if (!fromList) lastCanvas_.insert(scope_, target);
+        if (!fromList) browsing_.lastCanvas.insert(browsing_.activePlan, target);
         if (canvas() == target) {
             inspectedId_.clear();
-            selections_.insert(target, {id, {id}});
+            browsing_.selections.insert(target, {id, {id}});
         } else {
             inspectedId_ = id;
         }
@@ -547,8 +512,8 @@ void Project::moveNodes(const QString &scope, const QHash<QString, QPointF> &pos
     QHash<QString, QPointF> after;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
         const Node *item = node(it.key());
-        if (!item || item->archived || isExternal(scope, item->id) || position(scope, item->id) == it.value()) continue;
-        before.insert(item->id, position(scope, item->id));
+        if (!item || item->archived || (!scope.isEmpty() && isExternal(scope, item->id)) || position(item->containingCanvas(), item->id) == it.value()) continue;
+        before.insert(item->id, position(item->containingCanvas(), item->id));
         after.insert(item->id, it.value());
         setPosition(scope, item->id, it.value());
     }
@@ -918,7 +883,8 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
 }
 
 QString Project::createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                            const QString &canvas, const QPointF &point, QString *error, const Edit *defaults) {
+                            const QString &canvas, const QPointF &point, QString *error, const Edit *defaults,
+                            bool selectCreated) {
     const Node *parentNode = node(parent);
     const char *reason = nullptr;
     if (title.trimmed().isEmpty()) reason = "empty_title";
@@ -959,7 +925,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     if (!validateRelations(error)) {
         nodes_.removeLast();
         reindex();
-        positions_.remove(layoutKey(canvas, id));
+        layout_.forget(id);
         qCWarning(projectLog) << "operation=node.create result=rejected reason=invalid_relations";
         return {};
     }
@@ -967,7 +933,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     StateChanges changes;
     normalizeCommand(changes);
     recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()), "node.create", QStringLiteral("node_id=%1").arg(id),
-                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
+                  [this, id, selectCreated, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
         Node *item = node(id);
         if (undoing && (!explicitNeighbors(id).isEmpty() || !canvasIds(id).isEmpty())) {
             if (error) *error = QStringLiteral("此节点仍有依赖或子任务，无法撤销新建。");
@@ -989,19 +955,20 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         if (undoing) {
             forgetSelection(container, id);
             if (this->canvas() == id) setCanvas(container);
-            if (lastCanvas_.value(item->planId) == id) lastCanvas_.insert(item->planId, container);
-        } else if (this->canvas() == container) {
-            setSelectedId(id);
-        } else {
-            selections_.insert(container, {id, {id}});
+            if (browsing_.lastCanvas.value(item->planId) == id) browsing_.lastCanvas.insert(item->planId, container);
+        } else if (selectCreated) {
+            if (this->canvas() == container) setSelectedId(id);
+            else browsing_.selections.insert(container, {id, {id}});
         }
         return nullptr;
     });
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
-    if (canvas == this->canvas()) setSelectedId(id);
-    else selections_.insert(canvas, {id, {id}});
+    if (selectCreated) {
+        if (canvas == this->canvas()) setSelectedId(id);
+        else browsing_.selections.insert(canvas, {id, {id}});
+    }
     return id;
 }
 

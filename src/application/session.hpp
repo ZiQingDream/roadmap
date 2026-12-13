@@ -32,8 +32,6 @@ private:
     void publish(Change change);
     std::unique_ptr<ISubscription> subscribe(std::function<void(const Change &)> callback) override;
     Result<PlanId> createPlan(const std::string &name) override;
-    Result<QPointF> placement(const QString &canvas, const std::optional<Point> &requested) const;
-    Result<void> applyMove(const MoveBranch &request, const QString &target, const QPointF &point);
 
     Result<std::optional<Impact>> splitImpact(const TaskId &parent, std::optional<TaskId> moving) const override;
     Result<TaskId> createTask(const CreateTask &request) override;
@@ -56,6 +54,10 @@ private:
     Result<Point> position(const TaskId &id) const override;
     std::optional<Point> samplePosition(const TaskId &id) const override;
     Result<void> moveNodes(const std::vector<Placement> &positions, LayoutAction action) override;
+    Result<QPointF> placement(const QString &canvas, const std::optional<Point> &requested) const;
+    Result<void> applyMove(const MoveBranch &request, const QString &target, const QPointF &point);
+    Result<void> replay(bool undoing);
+    void finishWorkspace(const Change &change);
 
     std::shared_ptr<IProjectRepository> repository_;
     ProjectDocument document_;

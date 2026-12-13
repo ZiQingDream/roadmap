@@ -84,8 +84,16 @@ if(WIN32 AND NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
 
+add_library(roadmap-workspace STATIC
+    src/workspace/browsing.cpp
+    src/workspace/commands.cpp
+    src/workspace/layout.cpp
+)
+target_include_directories(roadmap-workspace PUBLIC src/workspace)
+target_link_libraries(roadmap-workspace PUBLIC ${QT_PACKAGE}::Core roadmap-api)
+
 add_library(roadmap-domain STATIC src/domain/project.hpp src/domain/project.cpp)
-target_link_libraries(roadmap-domain PUBLIC ${QT_PACKAGE}::Core roadmap-api)
+target_link_libraries(roadmap-domain PUBLIC roadmap-workspace ${QT_PACKAGE}::Core roadmap-api)
 target_include_directories(roadmap-domain PUBLIC src/domain)
 
 add_library(roadmap-application STATIC
