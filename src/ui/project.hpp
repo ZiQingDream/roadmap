@@ -149,6 +149,12 @@ public:
     DependencyRejection checkDependency(const QString &from, const QString &to) const;
     QString dependencyError(const QString &from, const QString &to) const { return checkDependency(from, to).message; }
     QVector<QString> search(const QString &query) const;
+    struct SplitImpact {
+        QString parentStatus;
+        QStringList waiting;
+        QStringList completed;
+    };
+    std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
     bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 

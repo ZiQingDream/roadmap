@@ -673,6 +673,32 @@ private slots:
         QVERIFY(window.close());
     }
 
+    void cancellingDockResetKeepsFloatingDraftVisible() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *dock = window.findChild<QDockWidget *>(QStringLiteral("detailDock"));
+        auto *graph = window.findChild<GraphView *>();
+        QVERIFY(dock && graph);
+        QTest::keyClick(graph, Qt::Key_F2);
+        QTRY_VERIFY(dock->isVisible());
+        dock->setFloating(true);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title && title->isVisible());
+        title->setText("Draft");
+        QAction *reset = nullptr;
+        for (auto *action : window.actions())
+            if (action->text() == QStringLiteral("复位停靠")) reset = action;
+        QVERIFY(reset);
+        withDialog(QStringLiteral("未保存的属性"), [=] { reset->trigger(); },
+                   [](QDialog &dialog) { click(dialog, QStringLiteral("取消")); });
+        QVERIFY(dock->isFloating() && title->isVisible());
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+        withDialog(QStringLiteral("未保存的属性"), [=] { reset->trigger(); },
+                   [](QDialog &dialog) { click(dialog, QStringLiteral("放弃修改")); });
+        QVERIFY(!dock->isFloating());
+        QVERIFY(!window.findChild<DetailPanel *>()->hasDraft());
+    }
+
     void retryAfterWriteFailureAndExplicitlySaveView() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);
@@ -764,6 +790,73 @@ private slots:
         QTest::keyClick(graph, Qt::Key_F2);
         click(window, QStringLiteral("进入子任务"));
         QCOMPARE(graph->nodeCount(), 3);
+    }
+
+    void movingIntoCompletedLeafShowsSplitImpactBeforeChangingTheBranch() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        addDependency(window, QStringLiteral("验证回滚步骤"), QStringLiteral("客户签收"));
+        auto *graph = window.findChild<GraphView *>();
+        QTest::keyClick(graph, Qt::Key_F2);
+        auto *status = propertyField<QComboBox>(window, QStringLiteral("状态"));
+        QVERIFY(status && status->isVisible());
+        choose(*status, QStringLiteral("进行中"));
+        click(window, QStringLiteral("保存修改"));
+        const auto move = [&](const QString &answer) {
+            Project sample(Project::InitialContent::Sample);
+            graph->centerOnId("M-RELEASE");
+            const auto point = graph->mapFromScene(sample.position("release", "M-RELEASE") + QPointF(60, 40));
+            QTest::mouseClick(graph->viewport(), Qt::RightButton, Qt::NoModifier, point);
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu && menu->isVisible());
+            withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); },
+                       [&](QDialog &picker) {
+                selectTask(picker.findChild<QTreeWidget *>(), QStringLiteral("验证回滚步骤"));
+                withDialog(QStringLiteral("确认拆分"), [&] { click(picker, QStringLiteral("确认移动")); },
+                           [&](QDialog &warning) {
+                    QString text;
+                    for (const auto *label : warning.findChildren<QLabel *>()) text += label->text();
+                    QVERIFY(text.contains(QStringLiteral("发布计划 / 发布准备 / 验证回滚步骤")));
+                    QVERIFY(text.contains(QStringLiteral("进行中")));
+                    QVERIFY(text.contains(QStringLiteral("发布计划 / 客户签收")));
+                    click(warning, answer);
+                });
+            });
+        };
+        move(QStringLiteral("取消"));
+        QCOMPARE(graph->nodeCount(), 4);
+        move(QStringLiteral("确认拆分"));
+        QCOMPARE(graph->nodeCount(), 1);
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(graph->nodeCount(), 4);
+    }
+
+    void ganttDisablesEditingWithoutLosingUndoOrRedo() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        createFromToolbar(window, QStringLiteral("任务"), "First");
+        createFromToolbar(window, QStringLiteral("任务"), "Second");
+        triggerCommand(window, QKeySequence::Undo);
+        const auto checkActions = [&](bool editable) {
+            int edits = 0;
+            for (auto *action : window.actions()) {
+                if (action->text().startsWith(QStringLiteral("撤销")) ||
+                    action->text().startsWith(QStringLiteral("重做")) || action->text() == QStringLiteral("删除依赖…")) {
+                    QCOMPARE(action->isEnabled(), editable);
+                    ++edits;
+                }
+                if (action->text() == QStringLiteral("新建计划…") || action->shortcuts().contains(QKeySequence::Save))
+                    QVERIFY(action->isEnabled());
+            }
+            QCOMPARE(edits, 3);
+        };
+        checkActions(true);
+        click(window, QStringLiteral("甘特图"));
+        checkActions(false);
+        click(window, QStringLiteral("画布"));
+        checkActions(true);
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QCOMPARE(window.findChild<GraphView *>()->nodeCount(), 6);
     }
 
     void createPlansThroughBothMenus() {

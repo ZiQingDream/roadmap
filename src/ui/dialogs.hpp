@@ -18,6 +18,7 @@ private:
 };
 
 QString createPlanDialog(QWidget *parent, Project *project);
+bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &target, const QString &moving);
 QString createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
                          const QPointF &position);
 QString searchNodesDialog(QWidget *parent, Project *project);

@@ -648,6 +648,9 @@ void MainWindow::buildToolbar() {
     });
     edit->addSeparator();
     edit->addAction(QStringLiteral("删除依赖…"), this, [this] { if (resolveDraft()) removeDependencyDialog(this, &project_); });
+    editActions_ = new QActionGroup(this);
+    editActions_->setExclusive(false);
+    for (auto *action : edit->actions()) editActions_->addAction(action);
 
     auto *view = menu->addMenu(QStringLiteral("视图"));
     auto *appearance = new QActionGroup(this);
@@ -666,7 +669,7 @@ void MainWindow::buildToolbar() {
         followDock_->show();
     });
     view->addAction(QStringLiteral("复位停靠"), this, [this] {
-        if (!defaultDocks_.isEmpty()) restoreState(defaultDocks_);
+        if (!defaultDocks_.isEmpty() && resolveDraft()) restoreState(defaultDocks_);
     });
 
     auto *help = menu->addMenu(QStringLiteral("帮助"));
@@ -985,6 +988,7 @@ void MainWindow::refreshChrome() {
     stack_->setCurrentWidget(page_ == 0 && !hasPlan ? emptyPage_ : stack_->widget(page_));
     createTaskAction_->setEnabled(hasPlan && page_ != 2);
     createMilestoneAction_->setEnabled(hasPlan && page_ != 2);
+    editActions_->setEnabled(hasPlan && page_ != 2);
     exportAction_->setEnabled(hasPlan);
     graphActions_->setVisible(page_ == 0 && hasPlan);
     const auto summary = project_.metrics(project_.scope());

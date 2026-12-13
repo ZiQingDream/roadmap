@@ -314,6 +314,44 @@ private slots:
         QCOMPARE(project.inheritedPredecessors(integration).size(), 1);
     }
 
+    void riskHistoryPreservesBlockersAndTheirSourcesAfterRemovingDependencies() {
+        Project project;
+        const auto plan = project.createPlan(QStringLiteral("private-plan"), nullptr);
+        const auto add = [&](const QString &title, const QString &parent = {}) {
+            return project.createNode(title, QStringLiteral("task"), plan, parent,
+                                      parent.isEmpty() ? plan : parent, {}, nullptr);
+        };
+        const auto frontend = add(QStringLiteral("前端"));
+        const auto page = add(QStringLiteral("页面"), frontend);
+        const auto integration = add(QStringLiteral("联调"), page);
+        const auto api = add(QStringLiteral("接口"));
+        const auto design = add(QStringLiteral("设计"));
+        const auto ready = add(QStringLiteral("文档"));
+        QCOMPARE(project.setStatus(ready, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QVERIFY(project.addEdge(api, frontend, nullptr));
+        QVERIFY(project.addEdge(api, page, nullptr));
+        QVERIFY(project.addEdge(design, integration, nullptr));
+        QVERIFY(project.addEdge(ready, integration, nullptr));
+        Project::Edit edit;
+        edit.title = project.node(integration)->title;
+        edit.status = QStringLiteral("done");
+        edit.force = true;
+        QVERIFY(project.editNode(integration, edit, nullptr));
+        QVERIFY(project.removeEdge(api, frontend, nullptr));
+        QVERIFY(project.removeEdge(api, page, nullptr));
+        QVERIFY(project.removeEdge(design, integration, nullptr));
+        QVERIFY(!project.analysisOf(integration).risk);
+        QString risk;
+        for (const auto &record : project.node(integration)->history)
+            if (record.message.startsWith(QStringLiteral("风险完成"))) risk = record.message;
+        QVERIFY(risk.contains(QStringLiteral("private-plan / 接口")));
+        QVERIFY(risk.contains(QStringLiteral("private-plan / 设计")));
+        QVERIFY(risk.contains(QStringLiteral("private-plan / 前端 / 页面")));
+        QCOMPARE(risk.count(QStringLiteral("private-plan / 前端")), 2);
+        QVERIFY(!risk.contains(QStringLiteral("文档")));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-plan")));
+    }
+
     void rejectInheritedCycleEvenWhenBothLeavesAreDone() {
         Project project;
         const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
@@ -459,6 +497,20 @@ private slots:
         QVERIFY(project.setStatus(QStringLiteral("T-SEC"), QStringLiteral("doing"), false, nullptr, nullptr) ==
                 Project::StatusResult::Ok);
         QVERIFY(entries.isEmpty());
+    }
+
+    void rejectedStatusAndCreationLogOnlyValidationCodes() {
+        Project project(Project::InitialContent::Sample);
+        const auto id = QStringLiteral("T-ROLL");
+        QCOMPARE(project.setStatus(id, QStringLiteral("private-status"), false, nullptr, nullptr),
+                 Project::StatusResult::Rejected);
+        // Simulate invalid data at the command boundary, as in the replay validation test.
+        project.node(id)->parentId = QStringLiteral("private-missing-parent");
+        QVERIFY(project.createNode(QStringLiteral("private-task"), QStringLiteral("task"), project.scope(), {},
+                                   project.scope(), {}, nullptr).isEmpty());
+        QVERIFY(hasEntry(QtWarningMsg, "operation=task.status.change", "result=rejected", "reason=invalid_status"));
+        QVERIFY(hasEntry(QtWarningMsg, "operation=node.create", "result=rejected", "reason=invalid_relations"));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-")));
     }
 
     void duplicateStatusRequestsKeepExistingResultsAndHistoryWithoutLogs() {
