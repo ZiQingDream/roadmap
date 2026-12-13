@@ -317,6 +317,96 @@ private slots:
         QCOMPARE(project.predecessors(frontend), QStringList{api});
     }
 
+    void movingABranchIsOneUndoableChange() {
+        Project project;
+        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
+        const auto feature = project.createNode(QStringLiteral("开发"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        const auto stage = project.createNode(QStringLiteral("交付"), QStringLiteral("task"), plan, {}, plan, {50, 60}, nullptr);
+        const auto branch = project.createNode(QStringLiteral("前端"), QStringLiteral("milestone"), plan, feature, feature,
+                                               {53, 81}, nullptr);
+        const auto leaf = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, branch, branch,
+                                             {110, 220}, nullptr);
+        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {100, 10}, nullptr);
+        QVERIFY(project.addEdge(api, stage, nullptr));
+        QCOMPARE(project.setStatus(leaf, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QVERIFY(project.recordFollowUp(branch, QStringLiteral("工作记录"), {}, true, project.today(), 0.5, nullptr));
+        const auto firstRecord = project.node(branch)->history.first().message;
+        const auto targetPosition = QPointF(341, 170);
+        project.setCanvas(feature);
+        QString error;
+        QVERIFY2(project.moveBranch(branch, stage, targetPosition, &error), qPrintable(error));
+        QCOMPARE(project.canvas(), stage);
+        QCOMPARE(project.selectedId(), branch);
+        QCOMPARE(project.position(stage, branch), targetPosition);
+        QCOMPARE(project.position(branch, leaf), QPointF(110, 220));
+        QCOMPARE(project.position(plan, stage), QPointF(50, 60));
+        QCOMPARE(project.node(branch)->history.first().message, firstRecord);
+        QCOMPARE(project.metrics(stage).effort, 0.5);
+        QVERIFY(project.node(branch)->milestone);
+        QVERIFY(project.analysisOf(feature).leaf);
+        QCOMPARE(project.analysisOf(feature).status, QStringLiteral("todo"));
+        QCOMPARE(project.analysisOf(stage).done, 1);
+        QCOMPARE(project.analysisOf(leaf).blockers, QStringList{api});
+        QVERIFY(project.analysisOf(leaf).risk);
+        project.setCanvas(feature);
+        QVERIFY(project.selectedId().isEmpty());
+        QVERIFY(project.undo(nullptr));
+        QCOMPARE(project.canvas(), feature);
+        QCOMPARE(project.selectedId(), branch);
+        QCOMPARE(project.position(feature, branch), QPointF(53, 81));
+        QCOMPARE(project.metrics(feature).effort, 0.5);
+        QCOMPARE(project.analysisOf(feature).status, QStringLiteral("done"));
+        QVERIFY(!project.analysisOf(leaf).risk);
+        QVERIFY(project.redo(nullptr));
+        QCOMPARE(project.canvas(), stage);
+        QCOMPARE(project.selectedId(), branch);
+        QCOMPARE(project.position(stage, branch), targetPosition);
+        QCOMPARE(project.position(branch, leaf), QPointF(110, 220));
+        QVERIFY(hasEntry(QtInfoMsg, "operation=branch.move", "result=success"));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("前端")));
+    }
+
+    void invalidBranchMovesLeaveTheProjectUntouched() {
+        Project project(Project::InitialContent::Sample);
+        const auto pack = QStringLiteral("T-PACK");
+        const auto check = QStringLiteral("T-CHECK");
+        const auto milestone = QStringLiteral("M-RELEASE");
+        const auto historySize = project.node(check)->history.size();
+        const auto oldPosition = project.position(pack, check);
+        const auto oldSelection = project.selectedId();
+        QString error;
+        QVERIFY(!project.moveBranch(check, milestone, {}, &error));
+        QVERIFY(error.contains(QStringLiteral("祖先")));
+        QVERIFY(!project.moveBranch(check, QStringLiteral("platform"), {}, &error));
+        QVERIFY(!project.moveBranch(pack, check, {}, &error));
+        QVERIFY(error.contains(QStringLiteral("后代")));
+        QVERIFY(!project.moveBranch(pack, pack, {}, &error));
+        QVERIFY(!project.moveBranch(check, pack, {}, &error));
+        QCOMPARE(project.position(pack, check), oldPosition);
+        QCOMPARE(project.node(check)->parentId, pack);
+        QCOMPARE(project.node(check)->history.size(), historySize);
+        QCOMPARE(project.analysisOf(pack).done, 3);
+        QCOMPARE(project.predecessors(milestone), QStringList{check});
+        QCOMPARE(project.selectedId(), oldSelection);
+        QVERIFY(project.undoText().isEmpty());
+
+        const auto plan = project.scope();
+        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        const auto backend = project.createNode(QStringLiteral("后端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        QVERIFY(project.addEdge(api, pack, nullptr));
+        QVERIFY(project.addEdge(check, backend, nullptr));
+        QVERIFY(!project.moveBranch(api, backend, {}, &error));
+        QVERIFY(error.contains(QStringLiteral("循环")));
+        QCOMPARE(project.canvasOf(api), plan);
+        QVERIFY(project.analysisOf(backend).leaf);
+        QVERIFY(project.moveBranch(check, plan, {900, 100}, &error));
+        QCOMPARE(project.canvasOf(check), plan);
+        QVERIFY(project.analysisOf(check).blockers.isEmpty());
+        QCOMPARE(project.analysisOf(pack).total, 2);
+        QVERIFY(project.undo(nullptr));
+        QCOMPARE(project.analysisOf(check).blockers, QStringList{api});
+    }
+
     void replayRejectsInvalidRelationsBeforeChangingLayout() {
         Project project(Project::InitialContent::Sample);
         const auto pack = QStringLiteral("T-PACK");
