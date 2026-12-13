@@ -157,7 +157,7 @@ signals:
     void changed();
     void selectionChanged(const QString &id);
     void undoStateChanged();
-    void listMoveReplayed(const ListFoldState &folds);
+    void listMoveReplayed(const QString &planId, const ListFoldState &folds);
 
 private:
     enum class Leave { Cancelled, Proceed, Saved };

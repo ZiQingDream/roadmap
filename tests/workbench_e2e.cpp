@@ -1655,6 +1655,33 @@ private slots:
         QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
     }
 
+    void listMoveReplayDoesNotReplaceAnotherPlansFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        TaskListPanel list(&project);
+        connect(&project, &WorkbenchPresenter::changed, &list, &TaskListPanel::sync);
+        list.restoreListFolds({{tasks.plan, {tasks.testing}}, {tasks.platform, {tasks.platformDevelopment}}});
+        list.sync();
+        auto *table = list.findChild<QAbstractItemView *>();
+        QVERIFY(table);
+        QCOMPARE(rowFor(*table, QStringLiteral("系统验证")), -1);
+        const auto move = list.moveState(tasks.frontend, tasks.testing);
+        QVERIFY2(project.moveBranch(tasks.frontend, tasks.testing, {}, &tasks.error, move), qPrintable(tasks.error));
+        list.reveal(tasks.frontend);
+        QVERIFY(rowFor(*table, QStringLiteral("系统验证")) >= 0);
+        project.setScope(tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(project.undo(&tasks.error));
+        QCOMPARE(project.scope(), tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(list.listFolds().value(tasks.plan), QSet<QString>{tasks.testing});
+        QVERIFY(project.redo(&tasks.error));
+        QCOMPARE(project.scope(), tasks.platform);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(list.listFolds().value(tasks.plan).isEmpty());
+    }
+
     void listMovesRestoreTheBranchAndItsFoldsOnReplay() {
         ReleaseTasks tasks;
         tasks.populate();

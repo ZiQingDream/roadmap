@@ -32,9 +32,14 @@ void WorkbenchPresenter::onChange(const roadmap::Change &change) {
         const auto *n = node(inspectedId_);
         if (!n || n->archived || n->planId != scope() || previousCanvas != canvas()) inspectedId_.clear();
     }
-    if (change.replay != roadmap::Replay::None && listMoves_.contains(change.replayId)) {
+    if (change.replay != roadmap::Replay::None && change.replayId && !change.plans.empty()) {
+        const auto &affectedPlan = change.plans.front();
         const auto move = listMoves_.value(change.replayId);
-        emit listMoveReplayed(change.replay == roadmap::Replay::Undo ? move.before : move.after);
+        auto folds = change.replay == roadmap::Replay::Undo ? move.before : move.after;
+        const auto saved = view_.listFolds.find(affectedPlan);
+        if (saved != view_.listFolds.end())
+            for (const auto &id : saved->second) folds.collapsed.insert(text(id));
+        emit listMoveReplayed(text(affectedPlan), folds);
     }
     emit undoStateChanged();
     emit changed();
