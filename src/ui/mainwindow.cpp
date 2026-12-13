@@ -1188,6 +1188,10 @@ void MainWindow::showListMenu(const QString &id, const QPoint &position) {
     add(QStringLiteral("进入子任务画布"), [this, id] { navigate(id); });
     add(QStringLiteral("在图中定位"), [this, id] { locate(id); });
     menu->addSeparator();
+    const bool branch = !project_.analysisOf(id).leaf;
+    add(QStringLiteral("展开全部下级"), [this, id] { list_->setBranchCollapsed(id, false); })->setEnabled(branch);
+    add(QStringLiteral("折叠全部下级"), [this, id] { list_->setBranchCollapsed(id, true); })->setEnabled(branch);
+    menu->addSeparator();
     const bool nested = !task->parentId.isEmpty();
     add(QStringLiteral("移动到…"), [this, id] { moveTask(id, MoveTarget::Choose); });
     add(QStringLiteral("提升到上一级"), [this, id] { moveTask(id, MoveTarget::Up); })->setEnabled(nested);

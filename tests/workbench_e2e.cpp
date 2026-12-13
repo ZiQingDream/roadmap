@@ -677,6 +677,34 @@ private slots:
         QVERIFY(!cellFor(*table, milestone, 2).contains(QStringLiteral("等待")));
     }
 
+    void listMenuFoldsOnlyTheClickedBranchDuringEditing() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir dir;
+        const auto path = dir.filePath("branch.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        selectRow(*table, QStringLiteral("页面设计"));
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title);
+        title->setText("Draft");
+        auto *menu = taskMenu(*table, QStringLiteral("后端开发"));
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("折叠全部下级"));
+        QTRY_COMPARE_WITH_TIMEOUT(rowFor(*table, QStringLiteral("接口实现")), -1, 500);
+        QVERIFY(rowFor(*table, QStringLiteral("页面设计")) >= 0);
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+        menu = taskMenu(*table, QStringLiteral("后端开发"));
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("展开全部下级"));
+        QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 11, 500);
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+    }
+
     void listMenuTargetsTheClickedRowWithoutDiscardingAnotherDraft() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);
