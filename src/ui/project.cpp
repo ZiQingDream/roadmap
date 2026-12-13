@@ -96,8 +96,9 @@ void Project::loadSample() {
               {QStringLiteral("T-CHECK"), QStringLiteral("M-RELEASE")},
               {QStringLiteral("M-RELEASE"), QStringLiteral("T-LAUNCH")},
               {QStringLiteral("T-LAUNCH"), QStringLiteral("M-SIGN")}};
-    selectedId_ = QStringLiteral("M-RELEASE");
-    selections_.insert(scope_, selectedId_);
+    inspectedId_.clear();
+    const auto selected = QStringLiteral("M-RELEASE");
+    selections_.insert(scope_, {selected, {selected}});
     rebuild();
 }
 
@@ -108,7 +109,7 @@ void Project::reset() {
     loadSample();
     qCInfo(projectLog) << "operation=project.reset result=success";
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
 }
 
 QString Project::scopeTitle() const {
@@ -131,15 +132,15 @@ void Project::setCanvas(const QString &target) {
     if (owner ? owner->archived : !hasScope(target)) return;
     scope_ = owner ? owner->planId : target;
     lastCanvas_.insert(scope_, target);
-    selectedId_ = selections_.value(target);
+    inspectedId_.clear();
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
 }
 
 QString Project::canvasOf(const QString &id) const {
     const Node *item = node(id);
     if (!item) return {};
-    return item->parentId.isEmpty() ? item->planId : item->parentId;
+    return item->containingCanvas();
 }
 
 QString Project::path(const QString &id) const {
@@ -180,7 +181,7 @@ void Project::replaceWith(Project &&project) {
     title_ = std::move(project.title_);
     today_ = project.today_;
     scope_ = std::move(project.scope_);
-    selectedId_ = std::move(project.selectedId_);
+    inspectedId_.clear();
     plans_ = std::move(project.plans_);
     nodes_ = std::move(project.nodes_);
     edges_ = std::move(project.edges_);
@@ -194,15 +195,49 @@ void Project::replaceWith(Project &&project) {
     commandIndex_ = 0;
     emit undoStateChanged();
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
+}
+
+void Project::inspectTask(const QString &id) {
+    if (id.isEmpty() || visibleOnCanvas(canvas(), id)) {
+        setSelectedId(id);
+        return;
+    }
+    // Lists and follow-ups span the whole plan. Previewing a task from another
+    // layer must not change the canvas, its selection or the new-task parent.
+    const auto *task = node(id);
+    if (!task || task->archived || task->planId != scope_ || inspectedId_ == id) return;
+    inspectedId_ = id;
+    emit selectionChanged(selectedId());
 }
 
 void Project::setSelectedId(const QString &id) {
-    if (selectedId_ == id || (!id.isEmpty() && !visibleOnCanvas(canvas(), id))) return;
-    if (id.isEmpty()) selections_.remove(canvas());
-    else selections_.insert(canvas(), id);
-    selectedId_ = id;
-    emit selectionChanged(selectedId_);
+    if (!id.isEmpty() && !visibleOnCanvas(canvas(), id)) return;
+    setSelection(id.isEmpty() ? Selection{} : Selection{id, {id}});
+}
+
+void Project::setSelection(Selection next) {
+    const auto layer = canvas();
+    for (auto it = next.ids.begin(); it != next.ids.end();) {
+        if (visibleOnCanvas(layer, *it)) ++it;
+        else it = next.ids.erase(it);
+    }
+    if (!next.ids.contains(next.primary))
+        next.primary = next.ids.isEmpty() ? QString() : *std::min_element(next.ids.cbegin(), next.ids.cend());
+    const auto current = selection();
+    if (inspectedId_.isEmpty() && current.primary == next.primary && current.ids == next.ids) return;
+    inspectedId_.clear();
+    if (next.ids.isEmpty()) selections_.remove(layer);
+    else selections_.insert(layer, std::move(next));
+    emit selectionChanged(selectedId());
+}
+
+void Project::forgetSelection(const QString &layer, const QString &id) {
+    if (inspectedId_ == id) inspectedId_.clear();
+    auto it = selections_.find(layer);
+    if (it == selections_.end() || !it->ids.remove(id)) return;
+    if (it->ids.isEmpty()) selections_.erase(it);
+    else if (it->primary == id) it->primary = *std::min_element(it->ids.cbegin(), it->ids.cend());
 }
 
 const Project::Node *Project::node(const QString &id) const {
@@ -269,7 +304,7 @@ QString Project::layoutKey(const QString &scope, const QString &id) const {
 QVector<QString> Project::canvasIds(const QString &scope) const {
     QVector<QString> ids;
     for (const auto &item : nodes_) {
-        if (!item.archived && (item.parentId.isEmpty() ? item.planId : item.parentId) == scope)
+        if (!item.archived && item.containingCanvas() == scope)
             ids.push_back(item.id);
     }
     return ids;
@@ -347,7 +382,8 @@ bool Project::replayCommand(bool undoing, QString *error) {
     if (index < 0 || index >= commands_.size()) return false;
     auto &command = commands_[index];
     const QString previousCanvas = canvas();
-    const QString previousSelection = selectedId_;
+    const auto previousSelection = selection();
+    const auto previousInspection = inspectedId();
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command.operation);
     const QString context = command.context;
@@ -361,7 +397,8 @@ bool Project::replayCommand(bool undoing, QString *error) {
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
-    if (canvas() != previousCanvas || selectedId_ != previousSelection) emit selectionChanged(selectedId_);
+    if (canvas() != previousCanvas || inspectedId() != previousInspection || selection().ids != previousSelection.ids)
+        emit selectionChanged(selectedId());
     emit undoStateChanged();
     return true;
 }
@@ -439,11 +476,11 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         setPosition(target, id, point);
         remember(id, prefix + QStringLiteral("从「%1」移至「%2」").arg(path(previous), path(target)));
         normalizeCommand(changes, prefix);
-        if (selections_.value(previous) == id) selections_.remove(previous);
+        forgetSelection(previous, id);
         scope_ = item->planId;
         lastCanvas_.insert(scope_, target);
-        selectedId_ = id;
-        selections_.insert(target, id);
+        inspectedId_.clear();
+        selections_.insert(target, {id, {id}});
         return nullptr;
     };
     if (const char *reason = apply(destinationCanvas, targetPosition, {}, error)) {
@@ -459,7 +496,7 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
     });
     qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
     return true;
 }
 
@@ -905,14 +942,13 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         normalizeCommand(changes, prefix);
         const QString container = canvasOf(id);
         if (undoing) {
-            if (selectedId_ == id) setSelectedId({});
-            if (selections_.value(container) == id) selections_.remove(container);
+            forgetSelection(container, id);
             if (this->canvas() == id) setCanvas(container);
             if (lastCanvas_.value(item->planId) == id) lastCanvas_.insert(item->planId, container);
         } else if (this->canvas() == container) {
             setSelectedId(id);
         } else {
-            selections_.insert(container, id);
+            selections_.insert(container, {id, {id}});
         }
         return nullptr;
     });
@@ -920,7 +956,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
     if (canvas == this->canvas()) setSelectedId(id);
-    else selections_.insert(canvas, id);
+    else selections_.insert(canvas, {id, {id}});
     return id;
 }
 
@@ -1175,79 +1211,70 @@ void Project::normalize(const QHash<QString, NodeState> *beforeCommand) {
 void Project::rebuild() {
     analysis_.clear();
     conflictEdges_.clear();
-    QHash<QString, QStringList> incoming;
-    QHash<QString, QStringList> children;
-    for (const auto &item : nodes_) incoming.insert(item.id, {});
+    QHash<QString, const Node *> tasks;
+    QHash<QString, QStringList> incoming, dependents;
+    QSet<QString> conflicts;
     for (const auto &item : nodes_) {
-        if (!item.archived && !item.parentId.isEmpty()) children[item.parentId].push_back(item.id);
+        tasks.insert(item.id, &item);
+        analysis_.insert(item.id, {});
     }
-    const auto waits = waitingEdges(nodes_, edges_);
-    for (const auto &edge : waits) incoming[edge.second].push_back(edge.first);
-
+    for (const auto &item : nodes_) {
+        if (item.archived || item.parentId.isEmpty()) continue;
+        analysis_[item.parentId].children.append(item.id);
+        dependents[item.id].append(item.parentId);
+    }
+    for (const auto &edge : waitingEdges(nodes_, edges_)) {
+        incoming[edge.second].append(edge.first);
+        dependents[edge.first].append(edge.second);
+    }
     for (const auto &edge : edges_) {
-        const Node *from = node(edge.first);
-        const Node *to = node(edge.second);
-        if (!from || !to || !from->endDate.isValid() || !to->endDate.isValid()) continue;
-        if (from->endDate > to->endDate) conflictEdges_.insert(pairKey(edge.first, edge.second));
+        const auto *from = tasks.value(edge.first);
+        const auto *to = tasks.value(edge.second);
+        if (from->endDate.isValid() && to->endDate.isValid() && from->endDate > to->endDate) {
+            conflictEdges_.insert(pairKey(edge.first, edge.second));
+            conflicts.insert(edge.first);
+            conflicts.insert(edge.second);
+        }
     }
 
-    QHash<QString, int> state;
-    std::function<Analysis(const QString &)> evaluate = [&](const QString &id) {
-        if (state.value(id) == 2) return analysis_.value(id);
-        if (state.value(id) == 1) return Analysis{};
-        state[id] = 1;
-        const Node *item = node(id);
-        Analysis info;
-        if (!item) return info;
-        info.children = children.value(id);
+    // Validation guarantees a DAG. Evaluate each task once, after all children and
+    // prerequisites, without putting the whole branch on the GUI thread's stack.
+    QHash<QString, int> pending;
+    QVector<QString> ready;
+    for (const auto &item : nodes_) {
+        const int count = analysis_.value(item.id).children.size() + incoming.value(item.id).size();
+        if (count) pending.insert(item.id, count);
+        else ready.append(item.id);
+    }
+    while (!ready.isEmpty()) {
+        const auto id = ready.takeLast();
+        const auto *item = tasks.value(id);
+        auto &info = analysis_[id];
         info.leaf = info.children.isEmpty();
-        int finished = 0;
-        int leaves = 0;
         bool anyStarted = false;
-        for (const QString &child : info.children) {
-            const Analysis childInfo = evaluate(child);
-            leaves += childInfo.leaf ? 1 : childInfo.total;
-            finished += childInfo.leaf ? int(doneStatus(childInfo.status)) : childInfo.done;
-            if (childInfo.status != QLatin1String("todo")) anyStarted = true;
+        for (const auto &child : info.children) {
+            const auto &subtask = analysis_.constFind(child).value();
+            info.total += subtask.leaf ? 1 : subtask.total;
+            info.done += subtask.leaf ? int(doneStatus(subtask.status)) : subtask.done;
+            if (subtask.status != QLatin1String("todo")) anyStarted = true;
         }
-        info.done = finished;
-        info.total = leaves;
-        for (const QString &before : incoming.value(id)) {
-            if (!doneStatus(evaluate(before).status)) info.blockers.push_back(before);
-        }
-        if (!info.leaf) {
-            if (info.done == info.total) info.status = QStringLiteral("done");
-            else if (anyStarted) info.status = QStringLiteral("doing");
-            else info.status = QStringLiteral("todo");
-        } else {
-            info.status = item->status;
+        if (info.leaf) info.status = item->status;
+        else if (info.done == info.total) info.status = QStringLiteral("done");
+        else info.status = anyStarted ? QStringLiteral("doing") : QStringLiteral("todo");
+
+        for (const auto &before : incoming.value(id)) {
+            const auto &prerequisite = analysis_.constFind(before).value();
+            if (!doneStatus(prerequisite.status)) info.blockers.append(before);
+            if (prerequisite.risk && !info.riskSources.contains(before)) info.riskSources.append(before);
+            for (const auto &source : prerequisite.riskSources)
+                if (!info.riskSources.contains(source)) info.riskSources.append(source);
         }
         info.overdue = !item->archived && item->endDate.isValid() && item->endDate < today_ && !doneStatus(info.status);
-        info.conflict = false;
-        for (const QString &edge : conflictEdges_) {
-            const QStringList parts = edge.split(QLatin1Char('>'));
-            if (parts.size() == 2 && (parts[0] == id || parts[1] == id)) info.conflict = true;
-        }
+        info.conflict = conflicts.contains(id);
         info.derivedRisk = !info.leaf || !item->riskAccepted;
         info.risk = !item->archived && doneStatus(info.status) && !info.blockers.isEmpty();
-        analysis_.insert(id, info);
-        state[id] = 2;
-        return info;
-    };
-    for (const auto &item : nodes_) evaluate(item.id);
-
-    QHash<QString, QStringList> sources;
-    for (int pass = 0; pass < nodes_.size(); ++pass) {
-        for (const auto &edge : waits) {
-            if (analysis_.value(edge.first).risk && !sources[edge.second].contains(edge.first))
-                sources[edge.second].push_back(edge.first);
-            for (const QString &source : sources.value(edge.first))
-                if (!sources[edge.second].contains(source)) sources[edge.second].push_back(source);
+        for (const auto &next : dependents.value(id)) {
+            if (--pending[next] == 0) ready.append(next);
         }
-    }
-    for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
-        Analysis info = analysis_.value(it.key());
-        info.riskSources = it.value();
-        analysis_.insert(it.key(), info);
     }
 }

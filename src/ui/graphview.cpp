@@ -396,10 +396,8 @@ void GraphView::sync() {
     const QRectF bounds = contentBounds().adjusted(-160, -120, 160, 120);
     scene()->setSceneRect(bounds);
     setSceneRect(bounds);
-    const QString primary = project_->selectedId();
-    auto selection = switching ? QSet<QString>{} : selectedIds_;
-    if (!primary.isEmpty()) selection.insert(primary);
-    selectNodes(selection, primary, Selection::Restore);
+    const auto selection = project_->selection();
+    selectNodes(selection.ids, selection.primary, Selection::Restore);
     if (!ready_) {
         resetTransform();
         emit zoomChanged(1);
@@ -410,9 +408,10 @@ void GraphView::sync() {
 }
 
 void GraphView::setSelected(const QString &id) {
-    if (selected_ == id) return;
+    const auto ids = project_->selection().ids;
+    if (selected_ == id && selectedIds_ == ids) return;
     clickDelay_.stop();
-    selectNodes({id}, id, Selection::Restore);
+    selectNodes(ids, id, Selection::Restore);
     clearHighlight();
 }
 
@@ -427,7 +426,7 @@ bool GraphView::selectNodes(QSet<QString> ids, const QString &primary, Selection
         if (!ids.isEmpty()) next = *std::min_element(ids.cbegin(), ids.cend());
     }
     // The guard can save a draft and rebuild the scene. Keep only stable ids across it.
-    if (action != Selection::Restore && (next.isEmpty() || next != project_->selectedId())
+    if (action != Selection::Restore && (next.isEmpty() || next != project_->inspectedId())
         && allowChange && !allowChange()) return false;
     selected_ = next;
     selectedIds_ = std::move(ids);
@@ -436,7 +435,7 @@ bool GraphView::selectNodes(QSet<QString> ids, const QString &primary, Selection
     if (action != Selection::Restore) {
         clearHighlight();
         if (action == Selection::Inspect) emit nodeSelected(next);
-        else project_->setSelectedId(next);
+        else project_->setSelection({next, selectedIds_});
     }
     graphScene_->update();
     emit selectionCountChanged();
@@ -485,7 +484,7 @@ QHash<QString, GraphView::Camera> GraphView::cameras() const {
 
 void GraphView::restoreCameras(QHash<QString, Camera> cameras) {
     cameras_ = std::move(cameras);
-    selectNodes({project_->selectedId()}, project_->selectedId(), Selection::Restore);
+    selectNodes(project_->selection().ids, project_->selectedId(), Selection::Restore);
     clearHighlight();
     if (!ready_) return;
     setSceneRect(graphScene_->sceneRect());
@@ -864,14 +863,14 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
         addDialogAction(menu, QStringLiteral("记录跟进…"), [this, id = card.id] { emit followRequested(id); });
         menu->addSeparator();
         addDialogAction(menu, QStringLiteral("移动到…"), [this, id = card.id] {
-            emit moveRequested(id, QStringLiteral("choose"));
+            emit moveRequested(id, MoveTarget::Choose);
         });
         const bool nested = canvas_ != project_->scope();
         addDialogAction(menu, QStringLiteral("提升到上一级"), [this, id = card.id] {
-            emit moveRequested(id, QStringLiteral("up"));
+            emit moveRequested(id, MoveTarget::Up);
         })->setEnabled(nested);
         addDialogAction(menu, QStringLiteral("移动到计划顶层"), [this, id = card.id] {
-            emit moveRequested(id, QStringLiteral("root"));
+            emit moveRequested(id, MoveTarget::Root);
         })->setEnabled(nested);
         menu->addSeparator();
         menu->addAction(QStringLiteral("在图中定位"), this, [this, id = card.id] { emit locateRequested(id); });

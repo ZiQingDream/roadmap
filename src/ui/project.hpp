@@ -44,6 +44,8 @@ public:
         bool riskAccepted = false;
         bool archived = false;
         QVector<History> history;
+
+        QString containingCanvas() const { return parentId.isEmpty() ? planId : parentId; }
     };
     struct Analysis {
         QString status;
@@ -107,7 +109,15 @@ public:
     QVector<QPair<QString, QString>> plans() const { return plans_; }
     QString createPlan(const QString &name, QString *error);
 
-    QString selectedId() const { return selectedId_; }
+    struct Selection {
+        QString primary;
+        QSet<QString> ids;
+    };
+    Selection selection() const { return selections_.value(canvas()); }
+    QString selectedId() const { return selection().primary; }
+    QString inspectedId() const { return inspectedId_.isEmpty() ? selectedId() : inspectedId_; }
+    void inspectTask(const QString &id);
+    void setSelection(Selection selection);
     void setSelectedId(const QString &id);
 
     const Node *node(const QString &id) const;
@@ -205,7 +215,7 @@ private:
     QString title_ = QStringLiteral("未命名项目");
     QDate today_;
     QString scope_;
-    QString selectedId_;
+    QString inspectedId_;
     QVector<QPair<QString, QString>> plans_;
     QVector<Node> nodes_;
     QVector<QPair<QString, QString>> edges_;
@@ -213,7 +223,8 @@ private:
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
     QHash<QString, QString> lastCanvas_;
-    QHash<QString, QString> selections_;
+    QHash<QString, Selection> selections_;
+    void forgetSelection(const QString &canvas, const QString &id);
     QHash<QString, QPointF> positions_;
     struct Command {
         QString label;

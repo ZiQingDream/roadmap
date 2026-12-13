@@ -8,6 +8,7 @@
 #include <QTransform>
 
 class GraphView;
+enum class MoveTarget;
 class FollowPanel;
 class DetailPanel;
 class MetricsPanel;
@@ -59,7 +60,7 @@ private:
     void openSearch();
     bool resolveDraft();
     void createTask(const QString &kind, const QString &parent, const QPointF &point);
-    void moveTask(const QString &id, const QString &action);
+    void moveTask(const QString &id, MoveTarget action);
     void inspect(const QString &id, bool focusName = false);
     void navigate(const QString &canvas);
     void refreshPath();
@@ -73,7 +74,7 @@ private:
     struct CanvasLocation {
         QString canvas;
         int page;
-        QString id;
+        Project::Selection selection;
         QTransform transform;
         QPointF center;
         QStringList highlight;

@@ -97,6 +97,7 @@ private slots:
 
     void taskMenuTargetsBranchWithoutEditing() {
         Canvas c;
+        qRegisterMetaType<MoveTarget>();
         QSignalSpy move(&c.view, &GraphView::moveRequested);
         QTest::mouseClick(c.view.viewport(), Qt::RightButton, Qt::NoModifier, c.view.mapFromScene(80, 45));
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
@@ -114,7 +115,7 @@ private slots:
         QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(choose).center());
         QTRY_COMPARE(move.count(), 1);
         QCOMPARE(move.first()[0].toString(), c.first);
-        QCOMPARE(move.first()[1].toString(), QStringLiteral("choose"));
+        QCOMPARE(move.first()[1].value<MoveTarget>(), MoveTarget::Choose);
         QCOMPARE(c.selected.count(), 0);
     }
 

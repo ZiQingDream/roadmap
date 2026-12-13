@@ -13,6 +13,9 @@
 #include <functional>
 #include <memory>
 
+enum class MoveTarget { Choose, Up, Root };
+Q_DECLARE_METATYPE(MoveTarget)
+
 class GraphModel;
 class QGraphicsPathItem;
 class QImage;
@@ -68,7 +71,7 @@ signals:
     void nodeSelected(const QString &id);
     void nodeEditRequested(const QString &id);
     void enterRequested(const QString &id);
-    void moveRequested(const QString &id, const QString &action);
+    void moveRequested(const QString &id, MoveTarget action);
     void milestoneRequested(const QString &id);
     void dependencyAddRequested(const QString &from, const QString &to);
     void dependencyRemoveRequested(const QString &from, const QString &to);
