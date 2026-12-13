@@ -1,7 +1,5 @@
 #include "mainwindow.hpp"
-#include "logging.hpp"
 
-#include "canvasfile.hpp"
 #include "dialogs.hpp"
 #include "graphview.hpp"
 #include "panels.hpp"
@@ -305,8 +303,8 @@ QString chooseSavePath(QWidget *parent, const QString &title, const QString &sug
 
 }  // namespace
 
-MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
-    : QMainWindow(parent), project_(content), savedProject_(CanvasFile::encodeProject(project_)) {
+MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *parent)
+    : QMainWindow(parent), project_(content) {
     resize(1440, 900);
     setMinimumSize(1024, 680);
     buildToolbar();
@@ -468,7 +466,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     workspaceLayout->addWidget(status_);
     setCentralWidget(workspace);
 
-    connect(&project_, &Project::changed, this, [this, legend] {
+    connect(&project_, &WorkbenchPresenter::changed, this, [this, legend] {
         refreshChrome();
         graph_->sync();
         follow_->sync();
@@ -479,7 +477,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
         legend->apply(theme_);
         refreshStatus();
     });
-    connect(&project_, &Project::selectionChanged, this, [this] {
+    connect(&project_, &WorkbenchPresenter::selectionChanged, this, [this] {
         graph_->setSelected(project_.selectedId());
         follow_->updateSelection();
         refreshDetailActions();
@@ -603,7 +601,6 @@ void MainWindow::buildToolbar() {
                    QStringLiteral("确认重置")) == Decision::Accept) {
             canvasHistory_.clear();
             forwardHistory_.clear();
-            canvasPath_.clear();
             detailDock_->hide();
             list_->restoreListFolds({});
             project_.reset();
@@ -611,7 +608,6 @@ void MainWindow::buildToolbar() {
             metrics_->followScope(project_.scope(), true);
             setPage(0);
             graph_->restoreCameras({});
-            savedProject_ = CanvasFile::encodeProject(project_);
         }
     });
     file->addSeparator();
@@ -635,7 +631,7 @@ void MainWindow::buildToolbar() {
     };
     connect(undo, &QAction::triggered, this, [replay] { replay(true); });
     connect(redo, &QAction::triggered, this, [replay] { replay(false); });
-    connect(&project_, &Project::undoStateChanged, this, [this, undo, redo] {
+    connect(&project_, &WorkbenchPresenter::undoStateChanged, this, [this, undo, redo] {
         const QString undoText = project_.undoText();
         const QString redoText = project_.redoText();
         undo->setEnabled(!undoText.isEmpty());
@@ -1031,44 +1027,43 @@ void MainWindow::createPlan() {
 }
 
 void MainWindow::openCanvas() {
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("打开画布"), canvasPath_,
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("打开画布"), project_.filePath(),
                                                       QStringLiteral("画布文件 (*.json)"));
     if (path.isEmpty()) return;
 
     // Validate the candidate before asking the user to give up any unsaved work.
     QString error;
-    auto file = CanvasFile::open(path, &error);
-    if (!file.project) {
+    auto file = WorkbenchPresenter::open(path, &error);
+    if (!file) {
         prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
         return;
     }
-    const bool maySave = detail_->hasDraft() || savedProject_ != CanvasFile::encodeProject(project_);
+    const bool maySave = detail_->hasDraft() || project_.dirty();
     if (!confirmSaveChanges()) return;
     // The user may have just saved into the very file they asked to open.
-    if (maySave && QFileInfo(canvasPath_) == QFileInfo(path)) {
-        file = CanvasFile::open(path, &error);
-        if (!file.project) {
+    if (maySave && QFileInfo(project_.filePath()) == QFileInfo(path)) {
+        file = WorkbenchPresenter::open(path, &error);
+        if (!file) {
             prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
             return;
         }
     }
     canvasHistory_.clear();
     forwardHistory_.clear();
-    canvasPath_ = path;
     detailDock_->hide();
-    list_->restoreListFolds(std::move(file.listFolds));
-    project_.replaceWith(std::move(*file.project));
+    project_.replace(std::move(file));
+    list_->restoreListFolds(project_.listFolds());
+    list_->sync();
     rebuildPlanButtons();
     metrics_->followScope(project_.scope(), true);
     setPage(0);
-    graph_->restoreCameras(std::move(file.cameras));
-    savedProject_ = CanvasFile::encodeProject(project_);
+    graph_->restoreCameras(project_.cameras());
     status_->showMessage(QStringLiteral("已打开画布 %1").arg(QFileInfo(path).fileName()), 5000);
 }
 
 bool MainWindow::saveCanvas(bool choosePath) {
     if (detail_->hasDraft() && !detail_->submit()) return false;
-    QString path = canvasPath_;
+    QString path = project_.filePath();
     if (choosePath || path.isEmpty()) {
         const QString suggestion = path.isEmpty() ? project_.title() + QStringLiteral(".json") : path;
         path = chooseSavePath(this, QStringLiteral("保存画布"), suggestion,
@@ -1076,24 +1071,21 @@ bool MainWindow::saveCanvas(bool choosePath) {
     }
     if (path.isEmpty()) return false;
     QString error;
-    const auto mode = choosePath ? CanvasFile::SaveMode::SaveAs : CanvasFile::SaveMode::Save;
-    if (!CanvasFile::save(path, project_, graph_->cameras(), &error, mode, list_->listFolds())) {
+    if (!project_.save(path, choosePath, graph_->cameras(), list_->listFolds(), &error)) {
         prompt(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
         return false;
     }
-    canvasPath_ = path;
-    savedProject_ = CanvasFile::encodeProject(project_);
     status_->showMessage(QStringLiteral("已保存画布 %1").arg(QFileInfo(path).fileName()), 5000);
     return true;
 }
 
 void MainWindow::exportCanvas() {
     const QString name = QStringLiteral("%1 - %2.png").arg(project_.title(), project_.scopeTitle());
-    const QString suggestion = canvasPath_.isEmpty() ? name : QFileInfo(canvasPath_).dir().filePath(name);
+    const QString suggestion = project_.filePath().isEmpty() ? name : QFileInfo(project_.filePath()).dir().filePath(name);
     const QString path = chooseSavePath(this, QStringLiteral("导出画布图片"), suggestion,
                                        QStringLiteral("PNG 图片 (*.png)"), QStringLiteral("png"));
     if (path.isEmpty()) return;
-    LoggingSession::protectFile(path);
+    roadmap::protectFile(path.toStdString());
     const QImage image = graph_->renderCanvas();
     std::optional<QString> error;
     if (image.isNull()) {
@@ -1131,7 +1123,7 @@ void MainWindow::exportCanvas() {
 
 bool MainWindow::confirmSaveChanges() {
     if (!resolveDraft()) return false;
-    if (savedProject_ == CanvasFile::encodeProject(project_)) return true;
+    if (!project_.dirty()) return true;
     const auto choice = prompt(this, QStringLiteral("保存画布"), QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
                                QStringLiteral("保存"), QStringLiteral("放弃更改"));
     return choice == Decision::Discard || (choice == Decision::Accept && saveCanvas(false));
@@ -1205,14 +1197,15 @@ void MainWindow::showListMenu(const QString &id, const QPoint &position) {
 void MainWindow::moveTask(const QString &id, MoveTarget action) {
     if (!resolveDraft()) return;
     QString target;
-    if (action == MoveTarget::Choose) target = chooseMoveTarget(this, &project_, id);
+    std::string confirmation;
+    if (action == MoveTarget::Choose) target = chooseMoveTarget(this, &project_, id, confirmation);
     else if (action == MoveTarget::Up) target = project_.canvasOf(project_.canvasOf(id));
     else if (action == MoveTarget::Root) target = project_.scope();
     if (target.isEmpty()) return;
     const auto original = currentLocation();
     QString error;
     const auto listState = page_ == TaskListPage ? std::make_optional(list_->moveState(id, target)) : std::nullopt;
-    if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error, listState)) {
+    if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error, listState, confirmation)) {
         prompt(this, QStringLiteral("无法移动任务"), error);
         return;
     }

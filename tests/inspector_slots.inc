@@ -1,5 +1,5 @@
     Q_SLOT void planAndDirectParentStayAboveAllDetailTabs() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan(QStringLiteral("发布计划"), &error);
         const auto root = project.createNode("Development", "task", plan, {}, plan, {}, &error);
@@ -42,7 +42,7 @@
     }
 
     Q_SLOT void longParentLinkFitsTheInspectorWithoutLosingItsNameOrPath() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
         const auto name = QStringLiteral("Development and integration testing for the next release");
@@ -65,17 +65,17 @@
     }
 
     Q_SLOT void parentDetailsFollowRenameMoveAndReplay() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
         const auto parent = project.createNode("Development", "task", plan, {}, plan, {}, &error);
         const auto child = project.createNode("Review", "task", plan, parent, parent, {}, &error);
         project.inspectTask(child);
         DetailPanel panel(&project);
-        connect(&project, &Project::changed, &panel, [&] { panel.sync(false); });
+        connect(&project, &WorkbenchPresenter::changed, &panel, [&] { panel.sync(false); });
         panel.sync(true);
         panel.show();
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = "Engineering";
         QVERIFY(project.editNode(parent, edit, &error));
         auto *link = button(panel, QStringLiteral("父任务"));
@@ -93,14 +93,14 @@
     }
 
     Q_SLOT void taskDraftSurvivesTabChangesAndCommitsTogether() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan(QStringLiteral("开发"), &error);
         const auto id = project.createNode("Frontend", "task", plan, {}, plan, {}, &error);
         QVERIFY2(!id.isEmpty(), qPrintable(error));
         project.setSelectedId(id);
         DetailPanel panel(&project);
-        connect(&project, &Project::changed, &panel, [&] { panel.sync(false); });
+        connect(&project, &WorkbenchPresenter::changed, &panel, [&] { panel.sync(false); });
         panel.sync(true);
         panel.show();
         auto *tabs = panel.findChild<QTabBar *>();
@@ -134,13 +134,13 @@
     }
 
     Q_SLOT void splittingShowsAffectedTasksAndCopiesOnlyOwnerAndEndDate() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Plan", &error);
         const auto parent = project.createNode("Parent", "task", plan, {}, plan, {}, &error);
         const auto next = project.createNode("Delivery", "task", plan, {}, plan, {}, &error);
         QVERIFY(project.addEdge(parent, next, &error));
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = "Parent";
         edit.owner = "Bob";
         edit.endDate = project.today().addDays(7);
@@ -191,7 +191,7 @@
     }
 
     Q_SLOT void invalidDatesAndCancelledRiskLeaveTheDraftIntact() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Plan", &error);
         const auto gate = project.createNode("API", "task", plan, {}, plan, {}, &error);
@@ -232,13 +232,13 @@
     }
 
     Q_SLOT void listScopeAndMilestonesDoNotRestrictPlanFollowUps() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
         const auto branch = project.createNode("Frontend", "task", plan, {}, plan, {}, &error);
         const auto child = project.createNode("Screen", "milestone", plan, branch, branch, {}, &error);
         const auto other = project.createNode("Backend", "task", plan, {}, plan, {}, &error);
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = "Backend";
         edit.endDate = project.today().addDays(-1);
         QVERIFY(project.editNode(other, edit, &error));
@@ -269,10 +269,10 @@
     }
 
     Q_SLOT void timelineFiltersDatedTasksWithoutChangingThem() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
-        Project::Edit dates;
+        WorkbenchPresenter::Edit dates;
         dates.endDate = project.today();
         const auto branch = project.createNode("Frontend", "task", plan, {}, plan, {}, &error, &dates);
         dates.endDate = project.today().addDays(1);
@@ -285,7 +285,7 @@
         timeline.sync();
         timeline.show();
         QSignalSpy opened(&timeline, &TimelinePanel::openRequested);
-        QSignalSpy changed(&project, &Project::changed);
+        QSignalSpy changed(&project, &WorkbenchPresenter::changed);
         const auto expectRow = [&](Qt::Key key, const QString &id) {
             timeline.repaint();
             QApplication::processEvents();
@@ -308,13 +308,13 @@
     }
 
     Q_SLOT void dependenciesShowBothSourcesAndLocateThePrerequisiteById() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Plan", &error);
         const auto parent = project.createNode("Frontend", "task", plan, {}, plan, {}, &error);
         const auto task = project.createNode("Test", "task", plan, parent, parent, {}, &error);
         const auto other = project.createNode("Backend", "task", plan, {}, plan, {}, &error);
-        Project::Edit defaults;
+        WorkbenchPresenter::Edit defaults;
         defaults.owner = "Bob";
         const auto api = project.createNode("API", "task", plan, other, other, {}, &error, &defaults);
         QVERIFY(project.addEdge(api, task, &error));

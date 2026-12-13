@@ -1,4 +1,7 @@
-#include "canvasfile.hpp"
+#include "graphview.hpp"
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
 #include "graphview.hpp"
 #include "mainwindow.hpp"
 #include "dialogs.hpp"
@@ -281,10 +284,32 @@ void canvasFileDialog(MainWindow &window, bool save, const QString &path) {
     });
 }
 
+bool updateStatus(WorkbenchPresenter &project, const QString &id, const QString &status) {
+    const auto *n = project.node(id);
+    if (!n) return false;
+    return project.editNode(id, {n->title, n->owner, n->notes, n->originalDue, n->startDate, n->endDate,
+                                 n->followUp, n->milestone, status}, nullptr);
+}
+
+struct SavedWorkspace {
+    std::unique_ptr<WorkbenchPresenter> project;
+    WorkbenchPresenter::Cameras cameras;
+    WorkbenchPresenter::ListFolds listFolds;
+};
+
+SavedWorkspace openSaved(const QString &path, QString *error) {
+    auto file = WorkbenchPresenter::open(path, error);
+    if (!file) return {};
+    auto p = std::make_unique<WorkbenchPresenter>(std::move(file));
+    auto cameras = p->cameras();
+    auto folds = p->listFolds();
+    return {std::move(p), std::move(cameras), std::move(folds)};
+}
+
 void writeEmptyCanvasFixture(const QString &path) {
     QString error;
-    Project empty;
-    QVERIFY2(CanvasFile::save(path, empty, {}, &error), qPrintable(error));
+    WorkbenchPresenter empty;
+    QVERIFY2(empty.save(path, true, {}, {}, &error), qPrintable(error));
 }
 
 }  // namespace
@@ -298,13 +323,65 @@ private:
 #include "list_file_slots.inc"
 
 private slots:
+    Q_SLOT void nonGraphicalEditorPreservesWorkbenchContext() {
+        QTemporaryDir dir;
+        const auto file = dir.filePath("shared.json");
+        {
+            MainWindow window(WorkbenchPresenter::InitialContent::Sample);
+            show(window);
+            click(window, QStringLiteral("任务清单"));
+            auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+            QVERIFY(table);
+            clickListArrow(*table, QStringLiteral("发布准备"));
+            QCOMPARE(rowFor(*table, QStringLiteral("核对交付清单")), -1);
+            canvasFileDialog(window, true, file);
+            QVERIFY(window.close());
+        }
+
+        {
+            auto app = roadmap::makeApplication();
+            auto opened = app->openProject(file.toStdString());
+            QVERIFY2(opened, opened.error.diagnostic.c_str());
+            auto &session = *opened.value;
+            const auto platform = roadmap::PlanId{"platform"};
+            auto added = session.tasks().createTask({platform, "跨界面验证"});
+            QVERIFY(added);
+            QVERIFY(session.dependencies().addDependency({{"T-SEC"}, added.value}));
+            QVERIFY(session.followUps().recordFollowUp({added.value, "确认已到达", {}, true}));
+            QVERIFY(session.save());
+        }
+
+        MainWindow restored;
+        show(restored);
+        canvasFileDialog(restored, false, file);
+        auto *graph = restored.findChild<GraphView *>();
+        QCOMPARE(graph->nodeCount(), 4);
+        QCOMPARE(graph->selectionCount(), 1);
+        click(restored, QStringLiteral("任务清单"));
+        auto *list = restored.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+        QVERIFY(rowFor(*list, QStringLiteral("发布准备")) >= 0);
+        QCOMPARE(rowFor(*list, QStringLiteral("核对交付清单")), -1);
+        click(restored, QStringLiteral("平台计划"));
+        QVERIFY(rowFor(*list, QStringLiteral("跨界面验证")) >= 0);
+        selectRow(*list, QStringLiteral("跨界面验证"));
+        auto *tabs = restored.findChild<DetailPanel *>()->findChild<QTabBar *>();
+        QVERIFY(tabs);
+        QTest::mouseClick(tabs, Qt::LeftButton, Qt::NoModifier, tabs->tabRect(2).center());
+        QApplication::processEvents();
+        bool found = false;
+        for (auto *label : restored.findChild<DetailPanel *>()->findChildren<QLabel *>())
+            if (label->isVisible() && label->text().contains(QStringLiteral("确认已到达"))) found = true;
+        QVERIFY(found);
+        QVERIFY(restored.close());
+    }
+
     void savesVersionTwoAndRejectsOtherVersions() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const QString path = temp.filePath("canvas.json");
-        Project project(Project::InitialContent::Sample);
+        WorkbenchPresenter project(WorkbenchPresenter::InitialContent::Sample);
         QString error;
-        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        QVERIFY2(project.save(path, true, {}, {}, &error), qPrintable(error));
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         auto root = QJsonDocument::fromJson(file.readAll()).object();
@@ -315,7 +392,7 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write(QJsonDocument(root).toJson());
             file.close();
-            QVERIFY(!CanvasFile::open(path, &error).project);
+            QVERIFY(!openSaved(path, &error).project);
             QVERIFY(error.contains(QStringLiteral("版本")));
         }
     }
@@ -355,7 +432,7 @@ private slots:
         QCOMPARE(title->text(), QStringLiteral("Keep this draft"));
         triggerCommand(window, QKeySequence::Save);
         QString error;
-        const auto saved = CanvasFile::open(path, &error);
+        const auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
         QCOMPARE(saved.project->node("M-RELEASE")->title, title->text());
         QVERIFY(bad.open(QIODevice::ReadOnly));
@@ -364,10 +441,10 @@ private slots:
     }
 
     void movingANodeAlonePromptsOnClose() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
-        Project sample(Project::InitialContent::Sample);
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
         auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
         QTest::mousePress(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         QTest::mouseRelease(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point + QPoint(0, 60));
@@ -380,11 +457,11 @@ private slots:
     }
 
     void enterAndReturnWithMouse() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
         QVERIFY(graph);
-        Project sample(Project::InitialContent::Sample);
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
         const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
         QVERIFY(graph->viewport()->rect().contains(point));
         QTest::mouseDClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
@@ -408,7 +485,7 @@ private slots:
         const auto path = directory.filePath(QStringLiteral("empty.json"));
         canvasFileDialog(window, true, path);
         QString error;
-        const auto saved = CanvasFile::open(path, &error);
+        const auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
         QVERIFY(saved.project->plans().isEmpty());
         QVERIFY(saved.project->listIds(QStringLiteral("all")).isEmpty());
@@ -430,7 +507,7 @@ private slots:
     }
 
     void createFromCanvasContextMenu() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *canvas = window.findChild<QGraphicsView *>();
         QVERIFY(canvas && canvas->isVisible());
@@ -450,7 +527,7 @@ private slots:
     }
 
     void createEditUndoAndRedoTask() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         const auto task = QStringLiteral("Release checklist");
         const auto renamed = QStringLiteral("Updated checklist");
@@ -477,10 +554,10 @@ private slots:
     }
 
     void inspectAnotherLayerWithoutNavigatingOrLosingMultiSelection() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
-        Project sample(Project::InitialContent::Sample);
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
         const auto card = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
         QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::ControlModifier, card);
         QCOMPARE(graph->selectionCount(), 2);
@@ -523,7 +600,7 @@ private slots:
         tasks.populate();
         QTemporaryDir directory;
         const auto path = directory.filePath("release.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -582,7 +659,7 @@ private slots:
         project.setCanvas(tasks.frontend);
         QTemporaryDir directory;
         const auto path = directory.filePath("scroll.json");
-        QVERIFY2(CanvasFile::save(path, project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         window.resize(1024, 680);
         show(window);
@@ -615,7 +692,7 @@ private slots:
         tasks.project.setCanvas(tasks.frontend);
         QTemporaryDir directory;
         const auto path = directory.filePath("filtered.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -681,17 +758,17 @@ private slots:
     }
 
     void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
-        Project project(Project::InitialContent::Sample);
+        WorkbenchPresenter project(WorkbenchPresenter::InitialContent::Sample);
         const auto child = QStringLiteral("核对交付清单");
-        const auto childId = project.search(child, project.scope()).value(0);
+        const auto childId = project.search(child).value(0);
         const auto parentId = project.canvasOf(childId);
         QVERIFY(!childId.isEmpty() && !parentId.isEmpty());
-        project.setPosition(project.scope(), parentId, {79, 165});
-        project.setPosition(parentId, childId, {36, 121});
+        project.moveNodes(project.scope(), {{parentId, {79, 165}}}, roadmap::LayoutAction::Move);
+        project.moveNodes(parentId, {{childId, {36, 121}}}, roadmap::LayoutAction::Move);
         QTemporaryDir directory;
         const auto path = directory.filePath("positions.json");
         QString error;
-        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        QVERIFY2(project.save(path, true, {}, {}, &error), qPrintable(error));
         MainWindow window;
         window.resize(1024, 680);
         show(window);
@@ -720,7 +797,7 @@ private slots:
         QVERIFY(table->isVisible() && title->isEnabled());
         QCOMPARE(table->currentIndex().row(), rowFor(*table, parent));
         triggerCommand(window, QKeySequence::Save);
-        auto saved = CanvasFile::open(path, &error);
+        auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
         QCOMPARE(saved.project->position(project.scope(), parentId), QPointF(79, 165));
         QCOMPARE(saved.project->position(parentId, childId), QPointF(36, 121));
@@ -735,7 +812,7 @@ private slots:
     }
 
     void protectDraftWhenLocatingTheSameTaskFromDetails() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *detail = window.findChild<DetailPanel *>();
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -773,7 +850,7 @@ private slots:
     }
 
     void browseParentsOutsideTheCurrentBranchAndInReadOnlyGantt() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
         const auto root = project.createNode("Development", "task", plan, {}, plan, {}, &error);
@@ -784,7 +861,7 @@ private slots:
         project.setCanvas(front);
         QTemporaryDir directory;
         const auto path = directory.filePath("branch.json");
-        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        QVERIFY2(project.save(path, true, {}, {}, &error), qPrintable(error));
 
         MainWindow window;
         window.resize(1024, 680);
@@ -822,7 +899,7 @@ private slots:
     }
 
     void resolveDraftBeforeBrowsingParent() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -857,7 +934,7 @@ private slots:
     }
 
     void dependenciesAndSearchStayInPlan() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         const auto rollback = QStringLiteral("验证回滚步骤");
         const auto milestone = QStringLiteral("发布验收");
@@ -903,7 +980,7 @@ private slots:
         const auto milestone = QStringLiteral("Saved milestone");
 
         {
-            MainWindow window(Project::InitialContent::Sample);
+            MainWindow window(WorkbenchPresenter::InitialContent::Sample);
             show(window);
             createFromToolbar(window, QStringLiteral("任务"), "Saved task");
             createFromToolbar(window, QStringLiteral("里程碑"), "Saved milestone");
@@ -938,7 +1015,7 @@ private slots:
         tasks.populate();
         QTemporaryDir dir;
         const auto path = dir.filePath("branch.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -962,7 +1039,7 @@ private slots:
     }
 
     void listMenuTargetsTheClickedRowWithoutDiscardingAnotherDraft() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         window.setPage(1);
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -1004,7 +1081,7 @@ private slots:
     }
 
     void markingFromMenuSavesMatchingDraftOnlyOnce() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -1027,7 +1104,7 @@ private slots:
     }
 
     void listMenuMarksFollowsAndLocatesTheClickedTask() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -1076,7 +1153,7 @@ private slots:
     }
 
     void creatingFromHiddenDetailsRevealsOnlySuccessfulTasks() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -1121,7 +1198,7 @@ private slots:
     }
 
     void taskCreationUsesListScopeAndPreservesTheOpenCanvas() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -1179,7 +1256,7 @@ private slots:
         const QString path = directory.filePath("empty-layer.json");
         canvasFileDialog(window, true, path);
         QString error;
-        const auto saved = CanvasFile::open(path, &error);
+        const auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
         QCOMPARE(saved.project->path(saved.project->canvas()), QStringLiteral("Roadmap / Development / Frontend / Integration"));
         QCOMPARE(saved.project->metrics("all").completeTotal, 1);
@@ -1192,12 +1269,12 @@ private slots:
     }
 
     void protectDraftBeforeLeavingAndSaveWithShortcuts() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
         auto *detail = window.findChild<DetailPanel *>();
         QVERIFY(graph && detail && !detail->isVisible());
-        Project sample(Project::InitialContent::Sample);
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
         const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
         const auto camera = graph->cameraCenter();
         QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
@@ -1236,10 +1313,10 @@ private slots:
         title->setText("Published");
         saveAs(path, Qt::ControlModifier);
         QString error;
-        auto first = CanvasFile::open(path, &error);
+        auto first = openSaved(path, &error);
         QVERIFY2(first.project, qPrintable(error));
         QCOMPARE(first.project->node("T-PACK")->title, QStringLiteral("Published"));
-        const int count = first.project->node("T-PACK")->history.size();
+        const int count = int(first.project->history("T-PACK").size());
         window.activateWindow();
         QTRY_VERIFY(window.isActiveWindow());
         title->clear();
@@ -1247,18 +1324,18 @@ private slots:
         QVERIFY(detail->hasDraft() && title->text().isEmpty());
         title->setText("Revised");
         saveAs(second, Qt::ControlModifier | Qt::ShiftModifier);
-        auto copy = CanvasFile::open(second, &error);
+        auto copy = openSaved(second, &error);
         QVERIFY2(copy.project, qPrintable(error));
         QCOMPARE(copy.project->node("T-PACK")->title, QStringLiteral("Revised"));
-        QCOMPARE(copy.project->node("T-PACK")->history.size(), count + 1);
-        auto original = CanvasFile::open(path, &error);
+        QCOMPARE(int(copy.project->history("T-PACK").size()), count + 1);
+        auto original = openSaved(path, &error);
         QVERIFY2(original.project, qPrintable(error));
         QCOMPARE(original.project->node("T-PACK")->title, QStringLiteral("Published"));
         QVERIFY(window.close());
     }
 
     void cancellingDockResetKeepsFloatingDraftVisible() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *dock = window.findChild<QDockWidget *>(QStringLiteral("detailDock"));
         QVERIFY(dock && QApplication::focusWidget());
@@ -1284,7 +1361,7 @@ private slots:
     }
 
     void retryAfterWriteFailureAndExplicitlySaveView() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         QTemporaryDir dir;
         QDir root(dir.path());
@@ -1301,20 +1378,20 @@ private slots:
                    [](QDialog &dialog) { dialog.accept(); });
         QVERIFY(root.rename("unavailable", "target"));
         QString error;
-        auto before = CanvasFile::open(path, &error);
+        auto before = openSaved(path, &error);
         QVERIFY2(before.project, qPrintable(error));
         const auto *task = before.project->node("M-RELEASE");
         QVERIFY(task && task->title != title->text());
-        const int count = task->history.size();
+        const int count = int(before.project->history("M-RELEASE").size());
         withDialog(QStringLiteral("保存画布"), [&] { window.close(); }, [](QDialog &dialog) {
             click(dialog, QStringLiteral("取消"));
         });
         QVERIFY(window.isVisible());
         triggerCommand(window, QKeySequence::Save);
-        auto retried = CanvasFile::open(path, &error);
+        auto retried = openSaved(path, &error);
         QVERIFY2(retried.project, qPrintable(error));
         QCOMPARE(retried.project->node("M-RELEASE")->title, title->text());
-        QCOMPARE(retried.project->node("M-RELEASE")->history.size(), count + 1);
+        QCOMPARE(int(retried.project->history("M-RELEASE").size()), count + 1);
         const auto read = [&] {
             QFile file(path);
             return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -1334,7 +1411,7 @@ private slots:
         click(restored, QStringLiteral("进入子任务"));
         graph->zoomBy(1.12);
         triggerCommand(restored, QKeySequence::Save);
-        auto saved = CanvasFile::open(path, &error);
+        auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
         QCOMPARE(saved.project->canvas(), QStringLiteral("M-RELEASE"));
         QCOMPARE(saved.cameras.value("M-RELEASE").scale, graph->transform().m11());
@@ -1347,7 +1424,7 @@ private slots:
         tasks.project.setCanvas(tasks.testing);
         QTemporaryDir dir;
         const auto path = dir.filePath("promote.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -1396,13 +1473,13 @@ private slots:
         tasks.populate();
         const auto validation = QStringLiteral("系统验证");
         const auto testing = QStringLiteral("软件测试");
-        Project::Edit marker;
+        WorkbenchPresenter::Edit marker;
         marker.title = validation;
         marker.milestone = true;
         QVERIFY(tasks.project.editNode(tasks.validation, marker, &tasks.error));
         QTemporaryDir dir;
         const auto path = dir.filePath("last-child.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -1431,7 +1508,7 @@ private slots:
         tasks.populate();
         QTemporaryDir dir;
         const auto path = dir.filePath("cancel-move.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -1466,7 +1543,7 @@ private slots:
         tasks.populate();
         QTemporaryDir dir;
         const auto path = dir.filePath("filtered-move.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -1499,7 +1576,7 @@ private slots:
         QVERIFY(!filter->isChecked());
         QCOMPARE(rowFor(*table, QStringLiteral("后端开发")), -1);
         triggerCommand(window, QKeySequence::Save);
-        auto saved = CanvasFile::open(path, &tasks.error);
+        auto saved = openSaved(path, &tasks.error);
         QVERIFY2(saved.project, qPrintable(tasks.error));
         QCOMPARE(saved.listFolds.value(tasks.plan), QSet<QString>{tasks.development});
 
@@ -1520,7 +1597,7 @@ private slots:
         tasks.project.setCanvas(tasks.backend);
         QTemporaryDir dir;
         const auto path = dir.filePath("move.json");
-        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        QVERIFY(tasks.project.save(path, true, {}, {}, &tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -1566,12 +1643,12 @@ private slots:
     }
 
     void moveBranchFromContextMenuAndUndoAcrossHistory() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         createFromToolbar(window, QStringLiteral("任务"), "Group");
         auto *graph = window.findChild<GraphView *>();
         graph->centerOnId("T-PACK");
-        Project sample(Project::InitialContent::Sample);
+        WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
         const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
         QTest::mouseClick(graph->viewport(), Qt::RightButton, Qt::NoModifier, point);
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
@@ -1602,7 +1679,7 @@ private slots:
     }
 
     void movingIntoCompletedLeafShowsSplitImpactBeforeChangingTheBranch() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         addDependency(window, QStringLiteral("验证回滚步骤"), QStringLiteral("客户签收"));
         auto *graph = window.findChild<GraphView *>();
@@ -1612,7 +1689,7 @@ private slots:
         choose(*status, QStringLiteral("进行中"));
         click(window, QStringLiteral("保存修改"));
         const auto move = [&](const QString &answer) {
-            Project sample(Project::InitialContent::Sample);
+            WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
             graph->centerOnId("M-RELEASE");
             const auto point = graph->mapFromScene(sample.position("release", "M-RELEASE") + QPointF(60, 40));
             QTest::mouseClick(graph->viewport(), Qt::RightButton, Qt::NoModifier, point);
@@ -1641,7 +1718,7 @@ private slots:
     }
 
     void ganttDisablesEditingWithoutLosingUndoOrRedo() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         createFromToolbar(window, QStringLiteral("任务"), "First");
         createFromToolbar(window, QStringLiteral("任务"), "Second");
@@ -1672,7 +1749,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath(QStringLiteral("plans.json"));
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         auto *bar = window.menuBar();
         QVERIFY(bar->isVisible());
@@ -1748,17 +1825,17 @@ private slots:
         const auto group = project.createNode("Build", "task", tasks.plan, tasks.development, tasks.development, {}, nullptr);
         const auto work = project.createNode("Compile", "task", tasks.plan, group, group, {}, nullptr);
         QVERIFY(!work.isEmpty());
-        const Project::ListFolds folds{{tasks.plan, {tasks.development, group}}, {tasks.platform, {tasks.platformDevelopment}}};
+        const WorkbenchPresenter::ListFolds folds{{tasks.plan, {tasks.development, group}}, {tasks.platform, {tasks.platformDevelopment}}};
         QTemporaryDir dir;
         const auto path = dir.filePath("list.json");
         QString error;
-        QVERIFY2(CanvasFile::save(path, project, {}, &error, CanvasFile::SaveMode::Save, folds), qPrintable(error));
-        auto file = CanvasFile::open(path, &error);
+        QVERIFY2(project.save(path, true, {}, folds, &error), qPrintable(error));
+        auto file = openSaved(path, &error);
         QVERIFY2(file.project, qPrintable(error));
         QCOMPARE(file.listFolds, folds);
         QVERIFY(project.moveBranch(work, tasks.plan, {}, &error));
-        QVERIFY2(CanvasFile::save(path, project, {}, &error, CanvasFile::SaveMode::Save, folds), qPrintable(error));
-        file = CanvasFile::open(path, &error);
+        QVERIFY2(project.save(path, true, {}, folds, &error), qPrintable(error));
+        file = openSaved(path, &error);
         QVERIFY2(file.project, qPrintable(error));
         QCOMPARE(file.listFolds.value(tasks.plan), QSet<QString>{tasks.development});
         QCOMPARE(file.listFolds.value(tasks.platform), QSet<QString>{tasks.platformDevelopment});
@@ -1771,7 +1848,7 @@ private slots:
         QTemporaryDir dir;
         const auto path = dir.filePath("list.json");
         QString error;
-        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        QVERIFY2(project.save(path, true, {}, {}, &error), qPrintable(error));
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         auto root = QJsonDocument::fromJson(file.readAll()).object();
@@ -1790,7 +1867,7 @@ private slots:
             QCOMPARE(file.write(bytes), qint64(bytes.size()));
             file.close();
             error.clear();
-            QVERIFY(!CanvasFile::open(path, &error).project);
+            QVERIFY(!openSaved(path, &error).project);
             QVERIFY2(error.contains(QStringLiteral("折叠")), qPrintable(error));
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), bytes);
@@ -1799,31 +1876,32 @@ private slots:
     }
 
     void saveLayerViewsAndRejectBrokenReferences() {
-        Project project(Project::InitialContent::Sample);
+        WorkbenchPresenter project(WorkbenchPresenter::InitialContent::Sample);
         project.setSelectedId("T-PACK");
         project.setCanvas("T-PACK");
         project.setSelectedId("T-CHECK");
-        project.setPosition("T-PACK", "T-CHECK", {33, 44});
+        project.moveNodes("T-PACK", {{"T-CHECK", {33, 44}}}, roadmap::LayoutAction::Move);
         QVERIFY(project.recordFollowUp("T-CHECK", "Follow-up record", project.today().addDays(2),
                                        false, project.today(), 0.5, nullptr));
         const auto archived = project.createNode("Archive me", "task", "release", "T-PACK", "T-PACK", {64, 93}, nullptr);
         QVERIFY(!archived.isEmpty());
         QVERIFY(project.undo(nullptr));
         project.setSelectedId("T-CHECK");
-        auto data = CanvasFile::encodeProject(project);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("views.json");
+        QString error;
+        QVERIFY(project.save(path, true, {}, {}, &error));
+        QVERIFY(!project.dirty());
         project.setScope("platform");
         project.setScope("release");
         QCOMPARE(project.canvas(), QStringLiteral("T-PACK"));
         QCOMPARE(project.selectedId(), QStringLiteral("T-CHECK"));
-        QCOMPARE(CanvasFile::encodeProject(project), data); // Browsing must not dirty the project.
-        QTemporaryDir dir;
-        const auto path = dir.filePath("views.json");
+        QVERIFY(!project.dirty());
         QHash<QString, GraphView::Camera> cameras{{"release", {0.74, {18, 42}}}, {"T-PACK", {1.15, {300, 217}}}};
-        QString error;
-        QVERIFY2(CanvasFile::save(path, project, cameras, &error), qPrintable(error));
-        auto loaded = CanvasFile::open(path, &error);
+        QVERIFY2(project.save(path, true, cameras, {}, &error), qPrintable(error));
+        auto loaded = openSaved(path, &error);
         QVERIFY2(loaded.project, qPrintable(error));
-        QCOMPARE(CanvasFile::encodeProject(*loaded.project), data);
+        QVERIFY(!loaded.project->dirty());
         QCOMPARE(loaded.project->metrics("release").effort, 0.5);
         QVERIFY(loaded.project->node(archived)->archived);
         QVERIFY(loaded.project->node("M-RELEASE")->milestone);
@@ -1855,8 +1933,9 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write(QJsonDocument(root).toJson());
             file.close();
-            QVERIFY(!CanvasFile::open(path, &error).project);
+            QVERIFY(!openSaved(path, &error).project);
         }
+        auto data = original.value("project").toObject();
         auto nodes = data.value("nodes").toArray();
         for (int i = 0; i < nodes.size(); ++i) {
             auto node = nodes.at(i).toObject();
@@ -1866,7 +1945,12 @@ private slots:
             }
         }
         data["nodes"] = nodes;
-        QVERIFY(!CanvasFile::decodeProject(data, &error));
+        auto broken = original;
+        broken["project"] = data;
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(broken).toJson());
+        file.close();
+        QVERIFY(!openSaved(path, &error).project);
     }
 
     void createFirstPlanInEmptyProject() {

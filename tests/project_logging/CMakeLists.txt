@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 
-if(TARGET roadmap-workbench-ui)
+if(TARGET roadmap-domain)
     add_executable(project-logging-test project_logging.cpp)
-    target_link_libraries(project-logging-test PRIVATE roadmap-workbench-ui ${QT_PACKAGE}::Test)
+    target_link_libraries(project-logging-test PRIVATE roadmap-domain roadmap-infrastructure ${QT_PACKAGE}::Test)
+    target_include_directories(project-logging-test PRIVATE ../../src/infrastructure ../../src/application)
     add_test(NAME project-logging COMMAND project-logging-test)
     set_tests_properties(project-logging PROPERTIES TIMEOUT 30)
     return()

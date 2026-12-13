@@ -1,5 +1,7 @@
 #pragma once
 
+#include "status.hpp"
+
 #include <QtNodes/AbstractGraphModel>
 
 #include <QHash>
@@ -9,7 +11,7 @@
 
 #include <unordered_map>
 
-class Project;
+class WorkbenchPresenter;
 
 class GraphModel final : public QtNodes::AbstractGraphModel {
 public:
@@ -20,7 +22,8 @@ public:
         QString id;
         QString title;
         QString kind;
-        QStringList badges;
+        QStringList badges, compactBadges;
+        StatusTone tone = StatusTone::Muted;
         QString dates;
         QString due;
         QString owner;
@@ -33,7 +36,7 @@ public:
         QSize size() const { return milestone ? milestoneSize : taskSize; }
     };
 
-    explicit GraphModel(Project &project);
+    explicit GraphModel(WorkbenchPresenter &project);
     void sync(const QString &canvas);
     QtNodes::NodeId nodeId(const QString &id) const;
     const Card &card(QtNodes::NodeId id) const;
@@ -69,7 +72,7 @@ private:
         std::unordered_set<QtNodes::ConnectionId> edges;
     };
 
-    Project &project_;
+    WorkbenchPresenter &project_;
     QString canvas_;
     QHash<QString, QtNodes::NodeId> ids_;
     std::unordered_map<QtNodes::NodeId, Node> nodes_;

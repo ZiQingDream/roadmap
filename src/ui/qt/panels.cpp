@@ -53,7 +53,7 @@ QString ratioText(int done, int total) {
 
 }  // namespace
 
-FollowPanel::FollowPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
+FollowPanel::FollowPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
     scroll_ = new QScrollArea(this);
     scroll_->setObjectName(QStringLiteral("inspectorScroll"));
     scroll_->setWidgetResizable(true);
@@ -200,8 +200,8 @@ public:
         field(QStringLiteral("备注"), notes);
     }
 
-    Project::Edit values() const {
-        Project::Edit edit;
+    WorkbenchPresenter::Edit values() const {
+        WorkbenchPresenter::Edit edit;
         edit.title = title->text().trimmed();
         edit.owner = owner->text().trimmed();
         edit.milestone = milestone->isChecked();
@@ -221,7 +221,7 @@ public:
                edit.originalDue != saved.originalDue || edit.followUp != saved.followUp || edit.notes != saved.notes;
     }
 
-    void load(const Project::Node &node, const Project::Analysis &info, bool reset) {
+    void load(const WorkbenchPresenter::Node &node, const WorkbenchPresenter::Analysis &info, bool reset) {
         // Refresh unchanged fields only. For example a follow-up can change its date while the name is being edited.
         const auto edit = values();
         if (reset || edit.title == saved.title) title->setText(node.title);
@@ -249,7 +249,7 @@ public:
     QLineEdit *title;
     DateField *start;
 private:
-    Project::Edit saved;
+    WorkbenchPresenter::Edit saved;
     QLineEdit *owner;
     QCheckBox *milestone;
     QComboBox *status;
@@ -292,7 +292,7 @@ private:
     QString title_;
 };
 
-DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
+DetailPanel::DetailPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(14, 4, 14, 8);
     outer->setSpacing(4);
@@ -416,17 +416,14 @@ bool DetailPanel::submit() {
     auto edit = form_->values();
     const auto info = project_->analysisOf(lastNode_);
     if (!info.leaf || edit.status == info.status) edit.status.clear();
-    if (edit.status == QLatin1String("done") && !info.blockers.isEmpty() && !edit.title.isEmpty() &&
-        !(edit.startDate.isValid() && edit.endDate.isValid() && edit.startDate > edit.endDate)) {
-        if (!riskDialog(this, project_, lastNode_, info.blockers)) return false;
-        edit.force = true;
-    }
-    QString message;
-    if (!project_->editNode(lastNode_, edit, &message)) {
+    QString message, invalidField;
+    const auto confirm = [this](const QStringList &blockers) { return riskDialog(this, project_, lastNode_, blockers); };
+    if (!project_->editNode(lastNode_, edit, &message, confirm, &invalidField)) {
+        if (message.isEmpty()) return false;
         tabs_->setCurrentIndex(0);
         error_->setText(message);
         error_->show();
-        QWidget *field = edit.title.isEmpty() ? static_cast<QWidget *>(form_->title) : form_->start;
+        QWidget *field = invalidField == QLatin1String("title") ? static_cast<QWidget *>(form_->title) : form_->start;
         field->setFocus();
         scroll_->ensureWidgetVisible(field);
         return false;
@@ -464,7 +461,7 @@ void DetailPanel::sync(bool resetScroll) {
         return;
     }
     const QString id = node->id;
-    const Project::Analysis info = project_->analysisOf(id);
+    const WorkbenchPresenter::Analysis info = project_->analysisOf(id);
     form_->load(*node, info, switched);
     QStringList labels;
     if (node->milestone) labels << QStringLiteral("◇ 里程碑");
@@ -484,10 +481,10 @@ void DetailPanel::sync(bool resetScroll) {
     const auto statuses = project_->statusBadges(id);
     QStringList rich;
     QStringList statusLabels;
-    for (const auto &badge : statuses) {
-        const QString display = badge.startsWith(QStringLiteral("等待")) ? QStringLiteral("等待") : badge;
+    for (const auto &badge : project_->statusBadges(id, true)) {
+        const QString display = badge;
         statusLabels << display;
-        const QColor ink = statusInk(badge, theme_);
+        const QColor ink = statusInk(statusLabels.size() == 1 ? project_->tone(id) : StatusTone::Danger, theme_);
         const QColor fill = ink == theme_.danger ? theme_.dangerSoft : ink == theme_.warning ? theme_.warningSoft
                             : ink == theme_.success ? theme_.successSoft : ink == theme_.interactive ? theme_.soft : theme_.surface;
         rich << QStringLiteral("<span style='color:%1; background-color:%2'>&nbsp;◦ %3&nbsp;</span>")
@@ -500,10 +497,10 @@ void DetailPanel::sync(bool resetScroll) {
     if (tabs_->currentIndex() == 2) showHistory(page_, *node);
 }
 
-void DetailPanel::showHistory(QVBoxLayout *layout, const Project::Node &node) {
-    auto records = node.history;
+void DetailPanel::showHistory(QVBoxLayout *layout, const WorkbenchPresenter::Node &node) {
+    auto records = project_->history(node.id);
     std::stable_sort(records.begin(), records.end(), [](const auto &a, const auto &b) { return a.at > b.at; });
-    if (records.isEmpty()) layout->addWidget(textLabel(QStringLiteral("暂无历史记录。"), 10, QFont::Normal, QStringLiteral("muted")));
+    if (records.empty()) layout->addWidget(textLabel(QStringLiteral("暂无历史记录。"), 10, QFont::Normal, QStringLiteral("muted")));
     for (const auto &record : records) {
         layout->addWidget(textLabel(historyText(record), 10.5, QFont::Normal));
         const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(record.at.time_since_epoch()).count();
@@ -511,7 +508,7 @@ void DetailPanel::showHistory(QVBoxLayout *layout, const Project::Node &node) {
     }
 }
 
-void DetailPanel::showRelations(QVBoxLayout *layout, const Project::Analysis &info) {
+void DetailPanel::showRelations(QVBoxLayout *layout, const WorkbenchPresenter::Analysis &info) {
     const auto id = lastNode_;
     if (!readOnly_) {
         auto *add = makeButton(QStringLiteral("添加前置"), QStringLiteral("secondary"), this);
@@ -581,7 +578,7 @@ void DetailPanel::showRelations(QVBoxLayout *layout, const Project::Analysis &in
     }
 }
 
-MetricsPanel::MetricsPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
+MetricsPanel::MetricsPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(16, 12, 16, 16);
     range_ = new QComboBox(this);
@@ -616,7 +613,7 @@ void MetricsPanel::sync() {
         delete item->widget();
         delete item;
     }
-    const Project::Metrics metrics = project_->metrics(scope_);
+    const WorkbenchPresenter::Metrics metrics = project_->metrics(scope_);
     body_->addWidget(textLabel(QStringLiteral("%1 · %2").arg(metrics.scopeTitle, dateText(metrics.observed)), 10.5, QFont::Normal, QStringLiteral("muted")));
     auto card = [&](const QString &label, const QString &value, const QString &note) {
         auto *row = new QWidget;
@@ -639,7 +636,7 @@ void MetricsPanel::sync() {
 
 class TaskFilter : public QWidget {
 public:
-    TaskFilter(Project *project, const QString &label, QWidget *parent, std::function<void()> refresh)
+    TaskFilter(WorkbenchPresenter *project, const QString &label, QWidget *parent, std::function<void()> refresh)
         : QWidget(parent), project_(project) {
         auto *row = new QHBoxLayout(this);
         row->setContentsMargins(0, 0, 0, 0);
@@ -691,12 +688,12 @@ public:
         if (!matchesMilestones) milestones_->setChecked(false);
     }
 
-    bool accepts(const Project::Node &node) const {
+    bool accepts(const WorkbenchPresenter::Node &node) const {
         return !milestonesOnly() || node.milestone;
     }
 
 private:
-    Project *project_;
+    WorkbenchPresenter *project_;
     QComboBox *scope_;
     QCheckBox *milestones_;
     quint64 filterSession_ = 0;
@@ -787,10 +784,10 @@ private:
 
 }  // namespace
 
-TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
+TaskListPanel::TaskListPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
-    connect(project_, &Project::listMoveReplayed, this, [this](const Project::ListFoldState &folds) {
+    connect(project_, &WorkbenchPresenter::listMoveReplayed, this, [this](const WorkbenchPresenter::ListFoldState &folds) {
         collapsedByPlan_[project_->scope()] = folds.collapsed;
         // Temporary folds belong only to the uninterrupted filter session that made the move.
         if (folds.filterSession && folds.filterSession == filter_->filterSession())
@@ -864,8 +861,8 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
 }
 
-Project::ListMoveState TaskListPanel::moveState(const QString &id, const QString &target) const {
-    Project::ListFoldState before{collapsedByPlan_.value(project_->scope()), filteredCollapsed_, filter_->filterSession()};
+WorkbenchPresenter::ListMoveState TaskListPanel::moveState(const QString &id, const QString &target) const {
+    WorkbenchPresenter::ListFoldState before{collapsedByPlan_.value(project_->scope()), filteredCollapsed_, filter_->filterSession()};
     auto after = before;
     auto &folds = after.filterSession ? after.filteredCollapsed : after.collapsed;
     folds.subtract(ancestorsInScope(id, target));
@@ -874,7 +871,7 @@ Project::ListMoveState TaskListPanel::moveState(const QString &id, const QString
 
 QString TaskListPanel::scope() const { return filter_->scope(); }
 
-void TaskListPanel::restoreListFolds(Project::ListFolds folds) {
+void TaskListPanel::restoreListFolds(WorkbenchPresenter::ListFolds folds) {
     collapsedByPlan_ = std::move(folds);
     filter_->reset();
 }
@@ -887,7 +884,7 @@ bool TaskListPanel::matchesMilestoneFilter(const QString &id) const {
     return !filter_->milestonesOnly() || milestonePathIds_.contains(id);
 }
 
-QStringList TaskListPanel::matchingChildren(const Project::Analysis &info) const {
+QStringList TaskListPanel::matchingChildren(const WorkbenchPresenter::Analysis &info) const {
     if (!filter_->milestonesOnly()) return info.children;
     QStringList children;
     for (const auto &child : info.children)
@@ -991,6 +988,7 @@ void TaskListPanel::setTheme(const Theme &theme) {
 
 void TaskListPanel::sync() {
     filter_->sync();
+    project_->prepareList(project_->scope());
     // A filtered move can remove the last child of a normally collapsed parent.
     for (auto *folds : {&collapsedByPlan_[project_->scope()], &filteredCollapsed_}) {
         QMutableSetIterator<QString> it(*folds);
@@ -1055,11 +1053,9 @@ void TaskListPanel::sync() {
         table_->setItem(row, 1, new QTableWidgetItem(project_->planName(node->planId)));
         auto badges = project_->statusBadges(id);
         const QString fullBadges = badges.join(QStringLiteral(" · "));
-        for (auto &badge : badges) {
-            if (badge.startsWith(QStringLiteral("等待"))) badge = QStringLiteral("等待");
-        }
+        badges = project_->statusBadges(id, true);
         auto *status = new QTableWidgetItem(badges.join(QStringLiteral(" · ")));
-        if (!badges.isEmpty()) status->setForeground(statusInk(badges.first(), theme_));
+        if (!badges.isEmpty()) status->setForeground(statusInk(project_->tone(id), theme_));
         table_->setItem(row, 2, status);
         table_->setItem(row, 3, new QTableWidgetItem(node->owner.isEmpty() ? QStringLiteral("—") : node->owner));
         table_->setItem(row, 4, new QTableWidgetItem(shortDateRangeText(node->startDate, node->endDate)));
@@ -1168,7 +1164,7 @@ void drawGanttLegend(QPainter &painter, const QRect &bounds, const Theme &theme)
 
 }  // namespace
 
-TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
+TimelinePanel::TimelinePanel(WorkbenchPresenter *project, QWidget *parent)
     : QWidget(parent), project_(project), theme_(Theme::light()) {
     setAccessibleName(QStringLiteral("甘特图"));
     setAccessibleDescription(QStringLiteral("方向键选择节点，滚轮滚动，Ctrl+滚轮缩放日期轴。"));
@@ -1241,10 +1237,10 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     QDate minDate;
     QDate maxDate;
     struct Mark {
-        const Project::Node *node;
+        const WorkbenchPresenter::Node *node;
         QDate start;
         QDate end;
-        Project::Analysis info;
+        WorkbenchPresenter::Analysis info;
         QRectF shape;
         QPointF startPoint;
         QPointF endPoint;
@@ -1254,7 +1250,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     QVector<Mark> marks;
     marks.reserve(ids.size());
     for (const QString &id : ids) {
-        const Project::Node *node = project_->node(id);
+        const WorkbenchPresenter::Node *node = project_->node(id);
         if (!filter_->accepts(*node)) continue;
         const QDate start = original_ ? QDate() : node->startDate;
         const QDate end = original_ ? node->originalDue : node->endDate;

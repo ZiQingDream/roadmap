@@ -1,9 +1,8 @@
 #pragma once
 
-#include "project.hpp"
+#include "presenter.hpp"
 #include "theme.hpp"
 
-#include <QJsonObject>
 #include <QMainWindow>
 #include <QTransform>
 
@@ -36,7 +35,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(Project::InitialContent content = Project::InitialContent::Empty, QWidget *parent = nullptr);
+    explicit MainWindow(WorkbenchPresenter::InitialContent content = WorkbenchPresenter::InitialContent::Empty, QWidget *parent = nullptr);
     void setPage(int index);
     void openScope(const QString &scope);
 
@@ -79,7 +78,7 @@ private:
     struct CanvasLocation {
         QString canvas;
         int page;
-        Project::Selection selection;
+        WorkbenchPresenter::Selection selection;
         QTransform transform;
         QPointF center;
         QStringList highlight;
@@ -93,9 +92,7 @@ private:
     QPushButton *upButton_ = nullptr;
     QPushButton *addChild_ = nullptr;
 
-    Project project_;
-    QString canvasPath_;
-    QJsonObject savedProject_;
+    WorkbenchPresenter project_;
     Theme theme_ = Theme::light();
     GraphView *graph_ = nullptr;
     FollowPanel *follow_ = nullptr;

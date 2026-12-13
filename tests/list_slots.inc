@@ -1,5 +1,5 @@
     struct ReleaseTasks {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         QString plan, development, testing, frontend, backend, design, frontMilestone, frontIntegration;
         QString backIntegration, api, backMilestone, validation, platform, platformDevelopment, platformIntegration;
@@ -22,7 +22,7 @@
             backMilestone = add(QStringLiteral("后端验收"), backend, true);
             validation = add(QStringLiteral("系统验证"), testing);
             for (const auto &id : {design, frontMilestone, backIntegration})
-                QCOMPARE(project.setStatus(id, "done", false, nullptr, &error), Project::StatusResult::Ok);
+                QVERIFY(updateStatus(project, id, "done"));
             platform = project.createPlan(QStringLiteral("平台计划"), &error);
             platformDevelopment = project.createNode(QStringLiteral("软件开发"), "task", platform, {}, platform, {}, &error);
             platformIntegration = project.createNode(QStringLiteral("联调"), "task", platform, platformDevelopment,
@@ -51,7 +51,7 @@
         QCOMPARE(table->model()->rowCount(), expected.size());
         for (int i = 0; i < expected.size(); ++i)
             QCOMPARE(table->model()->index(i, 0).data().toString(), expected.at(i));
-        connect(&list, &TaskListPanel::openRequested, &tasks.project, &Project::inspectTask);
+        connect(&list, &TaskListPanel::openRequested, &tasks.project, &WorkbenchPresenter::inspectTask);
         selectRow(*table, QStringLiteral("发布计划 / 软件开发 / 前端开发 / 联调"));
         QCOMPARE(tasks.project.inspectedId(), tasks.frontIntegration);
         selectRow(*table, QStringLiteral("发布计划 / 软件开发 / 后端开发 / 联调"));
@@ -65,7 +65,7 @@
     Q_SLOT void taskListShowsLeafProgressEvenForMilestoneParents() {
         ReleaseTasks tasks;
         tasks.populate();
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = QStringLiteral("软件开发");
         edit.milestone = true;
         auto &project = tasks.project;
@@ -73,7 +73,7 @@
         QVERIFY2(project.editNode(tasks.development, edit, &error), qPrintable(error));
         project.setCanvas(tasks.frontend);
         TaskListPanel list(&project);
-        connect(&project, &Project::changed, &list, &TaskListPanel::sync);
+        connect(&project, &WorkbenchPresenter::changed, &list, &TaskListPanel::sync);
         list.sync();
         list.show();
         auto *table = list.findChild<QAbstractItemView *>();
@@ -82,9 +82,9 @@
             return table->model()->index(rowFor(*table, title), 0).data(Qt::AccessibleDescriptionRole).toString();
         };
         QCOMPARE(progress(edit.title), QStringLiteral("3/6"));
-        QCOMPARE(project.setStatus(tasks.design, "todo", false, nullptr, &error), Project::StatusResult::Ok);
+        QVERIFY(updateStatus(project, tasks.design, "todo"));
         QCOMPARE(progress(edit.title), QStringLiteral("2/6"));
-        QCOMPARE(project.setStatus(tasks.design, "done", false, nullptr, &error), Project::StatusResult::Ok);
+        QVERIFY(updateStatus(project, tasks.design, "done"));
         QCOMPARE(progress(edit.title), QStringLiteral("3/6"));
         QVERIFY(!project.createNode("New", "task", tasks.plan, tasks.frontend, tasks.frontend, {}, &error).isEmpty());
         QCOMPARE(progress(edit.title), QStringLiteral("3/7"));
@@ -103,7 +103,7 @@
     }
 
     Q_SLOT void deepTaskListAllowsColumnResizingAndScrolling() {
-        Project project;
+        WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan(QStringLiteral("发布计划"), &error);
         QString parent, branch;
@@ -185,7 +185,7 @@
         ReleaseTasks tasks;
         tasks.populate();
         TaskListPanel list(&tasks.project);
-        connect(&list, &TaskListPanel::openRequested, &tasks.project, &Project::inspectTask);
+        connect(&list, &TaskListPanel::openRequested, &tasks.project, &WorkbenchPresenter::inspectTask);
         list.sync();
         list.show();
         auto *table = list.findChild<QAbstractItemView *>();
@@ -213,7 +213,7 @@
         auto &project = tasks.project;
         project.setCanvas(tasks.development);
         TaskListPanel list(&project);
-        connect(&project, &Project::changed, &list, &TaskListPanel::sync);
+        connect(&project, &WorkbenchPresenter::changed, &list, &TaskListPanel::sync);
         list.sync();
         list.show();
         auto *table = list.findChild<QAbstractItemView *>();
@@ -237,7 +237,7 @@
         QCOMPARE(rowFor(*table, QStringLiteral("平台计划 / 软件开发 / 联调")), 1);
         project.setScope(tasks.plan);
         QCOMPARE(table->model()->rowCount(), 2);
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = QStringLiteral("重命名的开发");
         QString error;
         QVERIFY(project.editNode(tasks.development, edit, &error));
@@ -252,7 +252,7 @@
     }
 
     Q_SLOT void listArrowKeysNavigateOnlyWithinScopeAndEditingKeepsFolds() {
-        MainWindow window(Project::InitialContent::Sample);
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
         auto *list = window.findChild<TaskListPanel *>();
@@ -297,7 +297,7 @@
         tasks.project.setCanvas(tasks.frontend);
         QTemporaryDir directory;
         const auto path = directory.filePath("list.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -345,7 +345,7 @@
         tasks.populate();
         QTemporaryDir directory;
         const auto path = directory.filePath("leaf.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         show(window);
         canvasFileDialog(window, false, path);
@@ -395,8 +395,8 @@
         auto &project = tasks.project;
         project.setCanvas(tasks.testing);
         TaskListPanel list(&project);
-        connect(&project, &Project::changed, &list, &TaskListPanel::sync);
-        connect(&list, &TaskListPanel::openRequested, &project, &Project::inspectTask);
+        connect(&project, &WorkbenchPresenter::changed, &list, &TaskListPanel::sync);
+        connect(&list, &TaskListPanel::openRequested, &project, &WorkbenchPresenter::inspectTask);
         list.sync();
         list.show();
         auto *table = list.findChild<QAbstractItemView *>();
@@ -435,7 +435,7 @@
         tasks.populate();
         QTemporaryDir directory;
         const auto path = directory.filePath("milestones.json");
-        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        QVERIFY2(tasks.project.save(path, true, {}, {}, &tasks.error), qPrintable(tasks.error));
         MainWindow window;
         window.resize(1024, 680);
         show(window);

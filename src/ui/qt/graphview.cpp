@@ -2,7 +2,7 @@
 
 #include "compat.hpp"
 #include "graphmodel.hpp"
-#include "project.hpp"
+#include "presenter.hpp"
 
 #include <QtNodes/AbstractConnectionPainter>
 #include <QtNodes/AbstractNodePainter>
@@ -145,7 +145,7 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
         const QFont statusFont = appFont(qMin<qreal>(16, 6 / lod));
         const QString status = card.badges.value(0);
         painter->setFont(statusFont);
-        painter->setPen(statusInk(status, theme_));
+        painter->setPen(statusInk(card.tone, theme_));
         painter->drawText(QRectF(inset + 29, 6, width - 73, 34), Qt::AlignVCenter,
                           QFontMetrics(statusFont).elidedText(status, Qt::ElideRight, width - 73));
         QFont compact = titleFont;
@@ -179,11 +179,10 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
         const int statusEnd = width - inset - (cross.isEmpty() ? 0 : crossWidth + 3);
         qreal x = inset;
         for (int i = 0; i < qMin<int>(2, card.badges.size()); ++i) {
-            const QString badge = card.badges.at(i);
-            const QString label = badge.startsWith(QStringLiteral("等待")) ? QStringLiteral("等待") : badge;
+            const QString label = card.compactBadges.at(i);
             const int labelWidth = captionMetrics.horizontalAdvance(label) + 2;
             if (i && x + 10 + labelWidth > statusEnd) break;
-            const QColor ink = statusInk(badge, theme_);
+            const QColor ink = statusInk(i == 0 ? card.tone : StatusTone::Danger, theme_);
             painter->setPen(QPen(ink, 1));
             painter->setBrush(i == 0 && ink == theme_.success ? QBrush(ink) : Qt::NoBrush);
             painter->drawEllipse(QPointF(x + 3, 67), i == 0 ? 2.8 : 1.4, i == 0 ? 2.8 : 1.4);
@@ -225,7 +224,7 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
 
 class EdgePainter final : public AbstractConnectionPainter {
 public:
-    EdgePainter(const Project &project, const GraphModel &model, const Theme &theme,
+    EdgePainter(const WorkbenchPresenter &project, const GraphModel &model, const Theme &theme,
                 const QStringList &highlight, const QString &selected, const bool &renderingImage)
         : project_(project), model_(model), theme_(theme), highlight_(highlight), selected_(selected),
           renderingImage_(renderingImage) {}
@@ -292,7 +291,7 @@ private:
         return path;
     }
 
-    const Project &project_;
+    const WorkbenchPresenter &project_;
     const GraphModel &model_;
     const Theme &theme_;
     const QStringList &highlight_;
@@ -302,7 +301,7 @@ private:
 
 }  // namespace
 
-GraphView::GraphView(Project *project, QWidget *parent)
+GraphView::GraphView(WorkbenchPresenter *project, QWidget *parent)
     : QGraphicsView(parent), project_(project), theme_(Theme::light()), model_(std::make_unique<GraphModel>(*project)),
       graphScene_(std::make_unique<BasicGraphicsScene>(*model_)) {
     graphScene_->setNodeGeometry(std::make_unique<CardGeometry>(*model_));
@@ -624,7 +623,7 @@ void GraphView::arrangeSelection(Qt::Orientation axis, bool distribute) {
         if (axis == Qt::Horizontal) point.setX(first + step * i);
         else point.setY(first + step * i);
     }
-    project_->moveNodes(canvas_, positions, distribute ? QStringLiteral("等距分布") : QStringLiteral("对齐节点"));
+    project_->moveNodes(canvas_, positions, distribute ? roadmap::LayoutAction::Distribute : roadmap::LayoutAction::Align);
 }
 
 void GraphView::relayout() {
@@ -646,7 +645,7 @@ void GraphView::relayout() {
         const int row = rows[column]++;
         positions.insert(id, {48 + column * (kCardWidth + 72), 72 + row * (kCardHeight + 32)});
     }
-    project_->moveNodes(canvas_, positions, QStringLiteral("重新布局"));
+    project_->moveNodes(canvas_, positions, roadmap::LayoutAction::Reflow);
 }
 
 bool GraphView::hasSampleLayout() const {
@@ -679,7 +678,7 @@ void GraphView::restoreSampleLayout() {
         occupied.append(QRectF(point, size));
         positions.insert(id, point);
     }
-    project_->moveNodes(canvas_, positions, QStringLiteral("恢复示例布局"));
+    project_->moveNodes(canvas_, positions, roadmap::LayoutAction::RestoreSample);
     fitAll();
 }
 
@@ -726,7 +725,7 @@ void GraphView::updateConnectionDrag(const QPoint &pos) {
     const QString candidate = target ? model_->card(target->nodeId()).id : QString();
     if (candidate != connectionCandidate_) {
         connectionCandidate_ = candidate;
-        connectionIssue_ = target ? project_->checkDependency(pressedNode_, candidate) : Project::DependencyRejection{};
+        connectionIssue_ = target ? project_->checkDependency(pressedNode_, candidate) : WorkbenchPresenter::DependencyRejection{};
         if (target) {
             const QString direction = QStringLiteral("%1 → %2").arg(model_->card(source->nodeId()).title,
                                                                    model_->card(target->nodeId()).title);
@@ -1144,7 +1143,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
                 if (issue) {
                     qCWarning(graphLog).noquote()
                         << QStringLiteral("operation=dependency.add result=rejected from_id=%1 to_id=%2 reason=%3")
-                               .arg(from, to, QLatin1String(issue.reason));
+                               .arg(from, to, QLatin1String(issue.reason.constData()));
                     emit interactionMessage(issue.message);
                 } else {
                     emit dependencyAddRequested(from, to);
@@ -1175,7 +1174,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
             cancelGesture();
             if (moved) {
                 for (QPointF &point : positions) point += delta;
-                project_->moveNodes(canvas_, positions, QStringLiteral("移动节点"));
+                project_->moveNodes(canvas_, positions, roadmap::LayoutAction::Move);
             } else {
                 pendingClick_ = id;
                 clickDelay_.start(QApplication::doubleClickInterval());
