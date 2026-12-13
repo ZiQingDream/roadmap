@@ -67,7 +67,7 @@ void scopedSnapshots(IRoadmapApplication &app, const std::string &path) {
 }
 
 void typedFollowUpOverridesMessageLanguage(const std::filesystem::path &file) {
-    std::ofstream(file) << R"({
+    const std::string fixture = R"({
         "format":"roadmap-canvas","version":2,
         "project":{"title":"Project","plans":[{"id":"p","name":"Plan"}],
             "nodes":[
@@ -85,6 +85,24 @@ void typedFollowUpOverridesMessageLanguage(const std::filesystem::path &file) {
         "view":{"activeScope":"p","lastCanvas":{"p":"p"},"selections":{},"listFolds":{},"cameras":{}}
     })";
     auto app = makeApplication();
+    const auto rejects = [&](const std::string &field, const std::string &malformed) {
+        auto candidate = fixture;
+        candidate.replace(candidate.find(field), field.size(), malformed);
+        std::ofstream(file) << candidate;
+        CHECK(app->openProject(file.u8string()).error.code == ErrorCode::InvalidDocument);
+    };
+    rejects("2021-01-10T05:00:00.000Z", "invalid");
+    rejects(R"("followUp":"2021-01-10")", R"("followUp":"2021-01-10T05:00:00.000Z")");
+    rejects(R"("followUp":"2021-01-10")", R"("followUp":"0000-01-01")");
+    rejects("2021-01-10T05:00:00.000Z", "2021-01-10T24:00:00.000Z");
+    // Nanosecond system_clock implementations end well before 9999.
+    constexpr auto year9999 = std::chrono::milliseconds(253370764800000LL);
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::duration::max()) < year9999)
+        rejects("2021-01-10T05:00:00.000Z", "9999-01-01T00:00:00.000Z");
+    rejects("follow_up_recorded", "unknown");
+    rejects(R"("recordedOn":"2021-01-10")", R"("recordedOn":"2021-02-30")");
+    rejects(R"("efforts":[])", R"("efforts":[{"nodeId":"a","date":"2021-01-10","days":0.25}])");
+    std::ofstream(file) << fixture;
     for (int pass = 0; pass < 2; ++pass) {
         auto opened = app->openProject(file.u8string());
         CHECK(opened);
