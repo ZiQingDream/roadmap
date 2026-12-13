@@ -109,3 +109,8 @@ target_compile_definitions(roadmap-workbench PRIVATE ROADMAP_VERSION="${PROJECT_
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+option(ROADMAP_BUILD_BENCHMARKS "Build the optional workbench performance probe" OFF)
+if(ROADMAP_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
+endif()
