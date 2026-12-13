@@ -43,6 +43,7 @@ void twoPlansAndTwoSessions(IRoadmapApplication &app, const std::string &path) {
     auto view = first->view().state();
     view.activePlan = release;
     view.lastCanvas[release] = front;
+    view.lastCanvas[platform] = outside;  // A leaf has a valid, empty subtask canvas.
     view.listFolds[release] = {back};
     view.listFolds[platform] = {platformFront};
     view.selections[front] = {joint, {joint}};
@@ -51,6 +52,9 @@ void twoPlansAndTwoSessions(IRoadmapApplication &app, const std::string &path) {
     CHECK(first->saveAs(path));
     auto second = app.openProject(path).value;
     CHECK(second);
+    CHECK(second->view().state().lastCanvas.at(platform) == Canvas{outside});
+    const auto empty = second->query().list(Scope::children(outside));
+    CHECK(empty && empty.value.empty());
     const auto &query = first->query();
     const auto &analysis = first->analysis();
     auto copy = query.task(joint).value;
