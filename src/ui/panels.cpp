@@ -3,6 +3,7 @@
 #include "compat.hpp"
 #include "dialogs.hpp"
 
+#include <QBitArray>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -24,6 +25,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QShortcut>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -649,11 +651,86 @@ private:
     QString canvas_;
 };
 
+namespace {
+
+constexpr int taskIndent = 20;
+constexpr int branchLinesRole = Qt::UserRole + 1;
+
+QRect taskArrowRect(const QRect &cell, int depth) {
+    return {cell.left() + 4 + depth * taskIndent, cell.center().y() - 10, 20, 20};
+}
+
+void drawTaskBranch(QPainter &painter, const QRect &cell, const QBitArray &lines, bool parent, const Theme &theme) {
+    const int depth = lines.size();
+    const auto arrow = taskArrowRect(cell, depth);
+    const qreal y = cell.center().y();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(theme.hairline, 1, Qt::SolidLine, Qt::RoundCap));
+    for (int level = 0; level < depth; ++level) {
+        const qreal x = taskArrowRect(cell, level).center().x() + .5;
+        if (lines.testBit(level))
+            painter.drawLine(QPointF(x, cell.top()), QPointF(x + .3, cell.bottom() + 1));
+        if (level == depth - 1) {
+            QPainterPath joint(QPointF(x, lines.testBit(level) ? y - 3 : cell.top()));
+            joint.lineTo(x, y - 3);
+            joint.quadTo(x, y, x + 3, y);
+            joint.lineTo(parent ? arrow.left() : arrow.right(), y + .4);
+            painter.drawPath(joint);
+        }
+    }
+    if (parent) {
+        const qreal x = arrow.center().x() + .5;
+        painter.drawLine(QPointF(x, y + 6), QPointF(x + .3, cell.bottom() + 1));
+        drawSketchIcon(painter, SketchIcon::Fold, arrow, theme.interactive);
+    }
+}
+
+class TaskNameDelegate : public QStyledItemDelegate {
+public:
+    TaskNameDelegate(const Theme &theme, QObject *parent) : QStyledItemDelegate(parent), theme_(theme) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        QStyleOptionViewItem cell(option);
+        initStyleOption(&cell, index);
+        const auto title = cell.text;
+        const auto icon = cell.icon;
+        cell.text.clear();
+        cell.icon = {};
+        option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &cell, painter, option.widget);
+
+        painter->save();
+        painter->setClipRect(cell.rect, Qt::IntersectClip);
+        const auto progress = index.data(Qt::AccessibleDescriptionRole).toString();
+        const auto lines = index.data(branchLinesRole).toBitArray();
+        drawTaskBranch(*painter, cell.rect, lines, !progress.isEmpty(), theme_);
+        const auto marker = taskArrowRect(cell.rect, lines.size()).translated(taskIndent, 0);
+        icon.paint(painter, marker);
+        painter->setFont(cell.font);
+        const int progressWidth = progress.isEmpty() ? 0 : cell.fontMetrics.horizontalAdvance(progress) + 10;
+        const auto text = cell.rect.adjusted(marker.right() + 6 - cell.rect.left(), 0, -8, 0);
+        const QString visible = cell.fontMetrics.elidedText(title, Qt::ElideRight, text.width() - progressWidth);
+        painter->setPen(theme_.text);
+        painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter, visible);
+        if (!progress.isEmpty()) {
+            painter->setPen(theme_.muted);
+            painter->drawText(text.adjusted(cell.fontMetrics.horizontalAdvance(visible) + 10, 0, 0, 0),
+                              Qt::AlignLeft | Qt::AlignVCenter, progress);
+        }
+        painter->restore();
+    }
+
+private:
+    const Theme &theme_;
+};
+
+}  // namespace
+
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
     setFocusProxy(table_);
     table_->setColumnCount(6);
+    table_->setItemDelegateForColumn(0, new TaskNameDelegate(theme_, table_));
     table_->setHorizontalHeaderLabels({QStringLiteral("任务名称"), QStringLiteral("计划"), QStringLiteral("状态"),
                                        QStringLiteral("跟进人"), QStringLiteral("当前日期区间"), QStringLiteral("原定截止日")});
     table_->verticalHeader()->setVisible(false);
@@ -662,10 +739,15 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setShowGrid(false);
     table_->setTextElideMode(Qt::ElideRight);
+    table_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     auto *header = table_->horizontalHeader();
     header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header->setMinimumSectionSize(65);
-    header->setSectionResizeMode(0, QHeaderView::Stretch);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    connect(header, &QHeaderView::sectionResized, this, [this](int column, int, int width) {
+        if (column == 0 && width < minimumNameWidth_) table_->setColumnWidth(0, minimumNameWidth_);
+    });
+    table_->setColumnWidth(0, 320);
     table_->setColumnWidth(1, 87);
     table_->setColumnWidth(2, 121);
     table_->setColumnWidth(3, 69);
@@ -711,15 +793,38 @@ void TaskListPanel::sync() {
     guard_ = true;
     table_->setRowCount(0);
     int row = 0;
-    for (const QString &id : project_->listIds(filter_->scope())) {
+    int maxDepth = 0;
+    // A bit at each ancestor level indicates the branch continues below this subtree.
+    struct Entry { QString id; QBitArray lines; };
+    QVector<Entry> pending;
+    const auto scope = filter_->scope();
+    const auto roots = project_->node(scope) ? QVector<QString>{scope} : project_->canvasIds(scope);
+    for (auto it = roots.crbegin(); it != roots.crend(); ++it) pending.append(Entry{*it, {}});
+    while (!pending.isEmpty()) {
+        const auto entry = pending.takeLast();
+        const auto &id = entry.id;
         const auto *node = project_->node(id);
-        if (!filter_->accepts(*node)) continue;
         const auto info = project_->analysisOf(id);
+        const bool visible = filter_->accepts(*node);
+        const int depth = entry.lines.size();
+        for (int i = info.children.size() - 1; i >= 0; --i) {
+            QBitArray lines;
+            if (visible) {
+                lines = entry.lines;
+                lines.resize(depth + 1);
+                lines.setBit(depth, i + 1 < info.children.size());
+            }
+            pending.append(Entry{info.children.at(i), lines});
+        }
+        if (!visible) continue;
+        maxDepth = std::max(maxDepth, depth);
         const auto icon = node->milestone ? SketchIcon::Diamond
                         : info.leaf ? SketchIcon::Task : SketchIcon::Folder;
         table_->insertRow(row);
         table_->setRowHeight(row, 45);
         auto *name = new QTableWidgetItem(sketchIcon(icon, theme_.interactive), node->title);
+        name->setData(branchLinesRole, entry.lines);
+        if (!info.leaf) name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
         name->setFont(appFont(10, QFont::Medium));
         table_->setItem(row, 0, name);
         table_->setItem(row, 1, new QTableWidgetItem(project_->planName(node->planId)));
@@ -745,12 +850,16 @@ void TaskListPanel::sync() {
         table_->item(row, 5)->setToolTip(dateText(node->originalDue));
         ++row;
     }
+    minimumNameWidth_ = 180 + taskIndent * maxDepth;
+    if (table_->columnWidth(0) < minimumNameWidth_) table_->setColumnWidth(0, minimumNameWidth_);
     guard_ = false;
     updateSelection();
 }
 
 void TaskListPanel::updateSelection() {
     guard_ = true;
+    // Inspector navigation follows the selection without seeking to that row.
+    table_->setAutoScroll(false);
     table_->clearSelection();
     for (int row = 0; row < table_->rowCount(); ++row) {
         if (table_->item(row, 0)->data(Qt::UserRole).toString() == project_->inspectedId()) {
@@ -758,6 +867,7 @@ void TaskListPanel::updateSelection() {
             break;
         }
     }
+    table_->setAutoScroll(true);
     guard_ = false;
 }
 
