@@ -26,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QShortcut>
 #include <QStyledItemDelegate>
+#include <QStyleOptionButton>
 #include <QTableWidget>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -257,6 +258,39 @@ private:
     QPlainTextEdit *notes;
 };
 
+class ParentTaskLink final : public QPushButton {
+public:
+    explicit ParentTaskLink(QWidget *parent) : QPushButton(parent) {
+        setProperty("role", QStringLiteral("link"));
+        setCursor(Qt::PointingHandCursor);
+        setFont(appFont(10.5, QFont::Medium));
+        setMinimumHeight(24);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+
+    void setTitle(const QString &title) {
+        title_ = title;
+        setAccessibleName(QStringLiteral("父任务，%1").arg(title));
+        refreshText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QPushButton::resizeEvent(event);
+        refreshText();
+    }
+
+private:
+    void refreshText() {
+        QStyleOptionButton option;
+        initStyleOption(&option);
+        const int available = style()->subElementRect(QStyle::SE_PushButtonContents, &option, this).width();
+        setText(fontMetrics().elidedText(title_, Qt::ElideRight, available).replace('&', "&&"));
+    }
+
+    QString title_;
+};
+
 DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(14, 4, 14, 8);
@@ -275,9 +309,7 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     auto *caption = textLabel(QStringLiteral("父任务"), 10, QFont::Normal, QStringLiteral("muted"));
     caption->setWordWrap(false);
     parentLayout->addWidget(caption);
-    parentLink_ = makeButton({}, QStringLiteral("link"), parentRow_);
-    parentLink_->setMinimumHeight(24);
-    parentLink_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    parentLink_ = new ParentTaskLink(parentRow_);
     parentLayout->addWidget(parentLink_, 1);
     connect(parentLink_, &QPushButton::clicked, this, &DetailPanel::parentRequested);
     badges_ = new QLabel(this);
@@ -445,8 +477,7 @@ void DetailPanel::sync(bool resetScroll) {
     plan_->setText(QStringLiteral("所属计划　%1").arg(project_->planName(node->planId)));
     plan_->setToolTip(path);
     if (parent) {
-        parentLink_->setText(QString(parent->title).replace('&', "&&"));
-        parentLink_->setAccessibleName(QStringLiteral("父任务，%1").arg(parent->title));
+        parentLink_->setTitle(parent->title);
         parentLink_->setToolTip(path);
     }
     const auto statuses = project_->statusBadges(id);

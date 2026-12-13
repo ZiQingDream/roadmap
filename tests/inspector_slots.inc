@@ -41,6 +41,29 @@
         checkHeader(root, {}, {});
     }
 
+    Q_SLOT void longParentLinkFitsTheInspectorWithoutLosingItsNameOrPath() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Release", &error);
+        const auto name = QStringLiteral("Development and integration testing for the next release");
+        const auto parent = project.createNode(name, "task", plan, {}, plan, {}, &error);
+        const auto child = project.createNode("Review", "task", plan, parent, parent, {}, &error);
+        project.inspectTask(child);
+        DetailPanel panel(&project);
+        panel.resize(280, 400);
+        panel.sync(true);
+        panel.show();
+        auto *link = button(panel, QStringLiteral("父任务"));
+        QVERIFY(link);
+        QVERIFY(link->text().endsWith(QStringLiteral("…")));
+        QVERIFY(link->accessibleName().contains(name));
+        QCOMPARE(link->toolTip(), QStringLiteral("Release / %1 / Review").arg(name));
+        panel.resize(900, 400);
+        QTRY_COMPARE(link->text(), name);
+        panel.resize(280, 400);
+        QTRY_VERIFY(link->text().endsWith(QStringLiteral("…")));
+    }
+
     Q_SLOT void parentDetailsFollowRenameMoveAndReplay() {
         Project project;
         QString error;

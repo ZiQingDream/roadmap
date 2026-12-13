@@ -62,7 +62,7 @@ private:
     class QLabel *title_ = nullptr;
     class QLabel *plan_ = nullptr;
     class QWidget *parentRow_ = nullptr;
-    QPushButton *parentLink_ = nullptr;
+    class ParentTaskLink *parentLink_ = nullptr;
     class QLabel *badges_ = nullptr;
     class QTabBar *tabs_ = nullptr;
     class TaskForm *form_ = nullptr;
