@@ -565,7 +565,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     connect(forwardShortcut, &QShortcut::activated, this, [this] { visitHistory(true); });
     auto *locateShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this);
     connect(locateShortcut, &QShortcut::activated, this, [this] {
-        if (!project_.selectedId().isEmpty()) locate(project_.selectedId());
+        if (!project_.inspectedId().isEmpty()) locate(project_.inspectedId());
     });
     auto *fitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
     connect(fitShortcut, &QShortcut::activated, graph_, &GraphView::fitAll);
@@ -1000,7 +1000,7 @@ void MainWindow::refreshChrome() {
 }
 
 void MainWindow::refreshDetailActions() {
-    if (project_.selectedId().isEmpty()) detailDock_->hide();
+    if (project_.inspectedId().isEmpty()) detailDock_->hide();
 }
 
 void MainWindow::refreshStatus() {
@@ -1156,12 +1156,12 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     if (page_ == 0) graph_->centerOnId(id);
 }
 
-void MainWindow::moveTask(const QString &id, const QString &action) {
+void MainWindow::moveTask(const QString &id, MoveTarget action) {
     if (!resolveDraft()) return;
     QString target;
-    if (action == QLatin1String("choose")) target = chooseMoveTarget(this, &project_, id);
-    else if (action == QLatin1String("up")) target = project_.canvasOf(project_.canvas());
-    else if (action == QLatin1String("root")) target = project_.scope();
+    if (action == MoveTarget::Choose) target = chooseMoveTarget(this, &project_, id);
+    else if (action == MoveTarget::Up) target = project_.canvasOf(project_.canvas());
+    else if (action == MoveTarget::Root) target = project_.scope();
     if (target.isEmpty()) return;
     const auto original = currentLocation();
     QString error;
@@ -1179,16 +1179,12 @@ void MainWindow::moveTask(const QString &id, const QString &action) {
 }
 
 void MainWindow::inspect(const QString &id, bool focusName) {
-    if (id != project_.selectedId() && !resolveDraft()) {
+    if (id != project_.inspectedId() && !resolveDraft()) {
         list_->updateSelection();
         follow_->updateSelection();
         return;
     }
-    if (!id.isEmpty() && project_.canvasOf(id) != project_.canvas()) {
-        rememberLocation();
-        project_.setCanvas(project_.canvasOf(id));
-    }
-    project_.setSelectedId(id);
+    project_.inspectTask(id);
     if (id.isEmpty()) {
         detailDock_->hide();
         return;
@@ -1202,7 +1198,7 @@ void MainWindow::inspect(const QString &id, bool focusName) {
 }
 
 MainWindow::CanvasLocation MainWindow::currentLocation() const {
-    return {project_.canvas(), page_, project_.selectedId(), graph_->transform(),
+    return {project_.canvas(), page_, project_.selection(), graph_->transform(),
             graph_->cameraCenter(), graph_->highlightedIds()};
 }
 
@@ -1283,9 +1279,7 @@ void MainWindow::visitHistory(bool forward) {
         destination.append(currentLocation());
         detailDock_->hide();
         project_.setCanvas(location.canvas);
-        const auto *node = project_.node(location.id);
-        project_.setSelectedId(node && !node->archived && project_.canvasOf(location.id) == location.canvas
-                               ? location.id : QString());
+        project_.setSelection(location.selection);
         setPage(location.page);
         graph_->setSelected(project_.selectedId());
         graph_->setHighlight(location.highlight);

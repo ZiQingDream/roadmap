@@ -461,6 +461,41 @@ private slots:
         QCOMPARE(cellFor(*table, QStringLiteral("Platform checklist"), 1), QStringLiteral("平台计划"));
     }
 
+    void inspectAnotherLayerWithoutNavigatingOrLosingMultiSelection() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *graph = window.findChild<GraphView *>();
+        Project sample(Project::InitialContent::Sample);
+        const auto card = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::ControlModifier, card);
+        QCOMPARE(graph->selectionCount(), 2);
+        click(window, QStringLiteral("任务清单"));
+        auto *table = window.findChild<QTableWidget *>();
+        selectRow(*table, QStringLiteral("核对交付清单"));
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title && title->isVisible());
+        QCOMPARE(title->text(), QStringLiteral("核对交付清单"));
+        click(window, QStringLiteral("画布"));
+        QCOMPARE(graph->nodeCount(), 4);
+        QCOMPARE(graph->selectionCount(), 2);
+        QVERIFY(!button(window, QStringLiteral("后退")));
+        click(window, QStringLiteral("在图中定位"));
+        QCOMPARE(graph->nodeCount(), 3);
+        click(window, QStringLiteral("后退"));
+        QCOMPARE(graph->selectionCount(), 2);
+        click(window, QStringLiteral("平台计划"));
+        click(window, QStringLiteral("发布计划"));
+        QCOMPARE(graph->selectionCount(), 2);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("selection.json");
+        canvasFileDialog(window, true, path);
+        QVERIFY(window.close());
+        MainWindow reopened;
+        show(reopened);
+        canvasFileDialog(reopened, false, path);
+        QCOMPARE(reopened.findChild<GraphView *>()->selectionCount(), 2);
+    }
+
     void dependenciesAndSearchStayInPlan() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);

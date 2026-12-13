@@ -75,7 +75,7 @@ void FollowPanel::setReadOnly(bool readOnly) {
 void FollowPanel::updateSelection() {
     for (auto *button : findChildren<QPushButton *>()) {
         if (button->property("followId").isValid())
-            button->setChecked(button->property("followId").toString() == project_->selectedId());
+            button->setChecked(button->property("followId").toString() == project_->inspectedId());
     }
 }
 
@@ -144,7 +144,7 @@ void FollowPanel::sync() {
                 rowLayout->addWidget(record, 0, Qt::AlignTop);
                 connect(record, &QPushButton::clicked, this, [this, id = row.id] {
                     emit openRequested(id);
-                    if (project_->selectedId() == id) emit recordRequested(id);
+                    if (project_->inspectedId() == id) emit recordRequested(id);
                 });
             }
             layout_->addWidget(line);
@@ -383,10 +383,10 @@ bool DetailPanel::submit() {
 }
 
 void DetailPanel::sync(bool resetScroll) {
-    const auto *node = project_->node(project_->selectedId());
-    const bool switched = lastNode_ != project_->selectedId();
+    const auto *node = project_->node(project_->inspectedId());
+    const bool switched = lastNode_ != project_->inspectedId();
     if (switched) {
-        lastNode_ = project_->selectedId();
+        lastNode_ = project_->inspectedId();
         error_->hide();
         QSignalBlocker blocker(tabs_);
         tabs_->setCurrentIndex(0);
@@ -657,14 +657,14 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
         const auto selected = table_->selectedItems();
         if (selected.isEmpty()) return;
         const auto id = selected.first()->data(Qt::UserRole).toString();
-        if (id != project_->selectedId()) emit openRequested(id);
-        if (id != project_->selectedId()) updateSelection();
+        if (id != project_->inspectedId()) emit openRequested(id);
+        if (id != project_->inspectedId()) updateSelection();
     });
     // Clicking an already selected row should reopen the inspector after undo, navigation or file load.
     connect(table_, &QTableWidget::cellClicked, this, [this](int row, int) {
         const auto *item = table_->item(row, 0);
-        if (item && item->isSelected() && item->data(Qt::UserRole).toString() == project_->selectedId())
-            emit openRequested(project_->selectedId());
+        if (item && item->isSelected() && item->data(Qt::UserRole).toString() == project_->inspectedId())
+            emit openRequested(project_->inspectedId());
     });
     const auto edit = [this](int row, int) {
         if (const auto *item = table_->item(row, 0)) emit editRequested(item->data(Qt::UserRole).toString());
@@ -727,7 +727,7 @@ void TaskListPanel::updateSelection() {
     guard_ = true;
     table_->clearSelection();
     for (int row = 0; row < table_->rowCount(); ++row) {
-        if (table_->item(row, 0)->data(Qt::UserRole).toString() == project_->selectedId()) {
+        if (table_->item(row, 0)->data(Qt::UserRole).toString() == project_->inspectedId()) {
             table_->selectRow(row);
             break;
         }
@@ -954,7 +954,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         byId.insert(mark.node->id, index);
         if (!label.intersects(body)) continue;
 
-        if (mark.node->id == project_->selectedId()) {
+        if (mark.node->id == project_->inspectedId()) {
             painter.fillRect(QRectF(0, top, width(), ganttRowHeight), theme_.soft);
             painter.fillRect(QRectF(0, top, 3, ganttRowHeight), theme_.interactive);
         }
@@ -1087,7 +1087,7 @@ void TimelinePanel::keyPressEvent(QKeyEvent *event) {
         return;
     }
     const auto selected = std::find_if(rows_.cbegin(), rows_.cend(), [this](const Row &row) {
-        return row.id == project_->selectedId();
+        return row.id == project_->inspectedId();
     });
     const int last = int(rows_.size()) - 1;
     int index = 0;

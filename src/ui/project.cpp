@@ -96,8 +96,9 @@ void Project::loadSample() {
               {QStringLiteral("T-CHECK"), QStringLiteral("M-RELEASE")},
               {QStringLiteral("M-RELEASE"), QStringLiteral("T-LAUNCH")},
               {QStringLiteral("T-LAUNCH"), QStringLiteral("M-SIGN")}};
-    selectedId_ = QStringLiteral("M-RELEASE");
-    selections_.insert(scope_, selectedId_);
+    inspectedId_.clear();
+    const auto selected = QStringLiteral("M-RELEASE");
+    selections_.insert(scope_, {selected, {selected}});
     rebuild();
 }
 
@@ -108,7 +109,7 @@ void Project::reset() {
     loadSample();
     qCInfo(projectLog) << "operation=project.reset result=success";
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
 }
 
 QString Project::scopeTitle() const {
@@ -131,9 +132,9 @@ void Project::setCanvas(const QString &target) {
     if (owner ? owner->archived : !hasScope(target)) return;
     scope_ = owner ? owner->planId : target;
     lastCanvas_.insert(scope_, target);
-    selectedId_ = selections_.value(target);
+    inspectedId_.clear();
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
 }
 
 QString Project::canvasOf(const QString &id) const {
@@ -180,7 +181,7 @@ void Project::replaceWith(Project &&project) {
     title_ = std::move(project.title_);
     today_ = project.today_;
     scope_ = std::move(project.scope_);
-    selectedId_ = std::move(project.selectedId_);
+    inspectedId_.clear();
     plans_ = std::move(project.plans_);
     nodes_ = std::move(project.nodes_);
     edges_ = std::move(project.edges_);
@@ -194,15 +195,49 @@ void Project::replaceWith(Project &&project) {
     commandIndex_ = 0;
     emit undoStateChanged();
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
+}
+
+void Project::inspectTask(const QString &id) {
+    if (id.isEmpty() || visibleOnCanvas(canvas(), id)) {
+        setSelectedId(id);
+        return;
+    }
+    // Lists and follow-ups span the whole plan. Previewing a task from another
+    // layer must not change the canvas, its selection or the new-task parent.
+    const auto *task = node(id);
+    if (!task || task->archived || task->planId != scope_ || inspectedId_ == id) return;
+    inspectedId_ = id;
+    emit selectionChanged(selectedId());
 }
 
 void Project::setSelectedId(const QString &id) {
-    if (selectedId_ == id || (!id.isEmpty() && !visibleOnCanvas(canvas(), id))) return;
-    if (id.isEmpty()) selections_.remove(canvas());
-    else selections_.insert(canvas(), id);
-    selectedId_ = id;
-    emit selectionChanged(selectedId_);
+    if (!id.isEmpty() && !visibleOnCanvas(canvas(), id)) return;
+    setSelection(id.isEmpty() ? Selection{} : Selection{id, {id}});
+}
+
+void Project::setSelection(Selection next) {
+    const auto layer = canvas();
+    for (auto it = next.ids.begin(); it != next.ids.end();) {
+        if (visibleOnCanvas(layer, *it)) ++it;
+        else it = next.ids.erase(it);
+    }
+    if (!next.ids.contains(next.primary))
+        next.primary = next.ids.isEmpty() ? QString() : *std::min_element(next.ids.cbegin(), next.ids.cend());
+    const auto current = selection();
+    if (inspectedId_.isEmpty() && current.primary == next.primary && current.ids == next.ids) return;
+    inspectedId_.clear();
+    if (next.ids.isEmpty()) selections_.remove(layer);
+    else selections_.insert(layer, std::move(next));
+    emit selectionChanged(selectedId());
+}
+
+void Project::forgetSelection(const QString &layer, const QString &id) {
+    if (inspectedId_ == id) inspectedId_.clear();
+    auto it = selections_.find(layer);
+    if (it == selections_.end() || !it->ids.remove(id)) return;
+    if (it->ids.isEmpty()) selections_.erase(it);
+    else if (it->primary == id) it->primary = *std::min_element(it->ids.cbegin(), it->ids.cend());
 }
 
 const Project::Node *Project::node(const QString &id) const {
@@ -347,7 +382,8 @@ bool Project::replayCommand(bool undoing, QString *error) {
     if (index < 0 || index >= commands_.size()) return false;
     auto &command = commands_[index];
     const QString previousCanvas = canvas();
-    const QString previousSelection = selectedId_;
+    const auto previousSelection = selection();
+    const auto previousInspection = inspectedId();
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command.operation);
     const QString context = command.context;
@@ -361,7 +397,8 @@ bool Project::replayCommand(bool undoing, QString *error) {
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
     emit changed();
-    if (canvas() != previousCanvas || selectedId_ != previousSelection) emit selectionChanged(selectedId_);
+    if (canvas() != previousCanvas || inspectedId() != previousInspection || selection().ids != previousSelection.ids)
+        emit selectionChanged(selectedId());
     emit undoStateChanged();
     return true;
 }
@@ -403,11 +440,11 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         setPosition(target, id, point);
         remember(id, prefix + QStringLiteral("从「%1」移至「%2」").arg(path(previous), path(target)));
         normalizeCommand(changes, prefix);
-        if (selections_.value(previous) == id) selections_.remove(previous);
+        forgetSelection(previous, id);
         scope_ = item->planId;
         lastCanvas_.insert(scope_, target);
-        selectedId_ = id;
-        selections_.insert(target, id);
+        inspectedId_.clear();
+        selections_.insert(target, {id, {id}});
         return nullptr;
     };
     if (const char *reason = apply(destinationCanvas, targetPosition, {}, error)) {
@@ -423,7 +460,7 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
     });
     qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);
     emit changed();
-    emit selectionChanged(selectedId_);
+    emit selectionChanged(selectedId());
     return true;
 }
 
@@ -868,14 +905,13 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         normalizeCommand(changes, prefix);
         const QString container = canvasOf(id);
         if (undoing) {
-            if (selectedId_ == id) setSelectedId({});
-            if (selections_.value(container) == id) selections_.remove(container);
+            forgetSelection(container, id);
             if (this->canvas() == id) setCanvas(container);
             if (lastCanvas_.value(item->planId) == id) lastCanvas_.insert(item->planId, container);
         } else if (this->canvas() == container) {
             setSelectedId(id);
         } else {
-            selections_.insert(container, id);
+            selections_.insert(container, {id, {id}});
         }
         return nullptr;
     });
@@ -883,7 +919,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
     emit changed();
     if (canvas == this->canvas()) setSelectedId(id);
-    else selections_.insert(canvas, id);
+    else selections_.insert(canvas, {id, {id}});
     return id;
 }
 

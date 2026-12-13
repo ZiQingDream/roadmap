@@ -8,6 +8,7 @@
 #include <QLoggingCategory>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -18,7 +19,6 @@ Q_LOGGING_CATEGORY(canvasLog, "roadmap.canvas")
 
 constexpr auto format = "roadmap-canvas";
 constexpr int version = 2;
-
 
 constexpr struct {
     const char *key;
@@ -281,13 +281,20 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
         project.lastCanvas_.insert(it.key(), canvas);
     }
     for (auto it = selections.begin(); it != selections.end(); ++it) {
-        const QString id = it.value().toString();
-        if (!validSelection(project, it.key(), id))
-            return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的选中任务无效。").arg(it.key()));
-        project.selections_.insert(it.key(), id);
+        const auto stored = it.value().toObject();
+        Project::Selection selected;
+        selected.primary = stored.value("primary").toString();
+        for (const auto &value : stored.value("ids").toArray()) {
+            const auto id = value.toString();
+            if (!validSelection(project, it.key(), id) || selected.ids.contains(id))
+                return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的选中任务无效。").arg(it.key()));
+            selected.ids.insert(id);
+        }
+        if (!selected.ids.contains(selected.primary))
+            return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的主选任务无效。").arg(it.key()));
+        project.selections_.insert(it.key(), selected);
     }
     project.scope_ = scope;
-    project.selectedId_ = project.selections_.value(project.canvas());
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
         const auto camera = it.value().toObject();
@@ -319,7 +326,9 @@ bool CanvasFile::save(const QString &path, const Project &project,
         lastCanvas.insert(plan.first, canvasPlan(project, canvas) == plan.first ? canvas : plan.first);
     }
     for (auto it = project.selections_.cbegin(); it != project.selections_.cend(); ++it) {
-        if (validSelection(project, it.key(), it.value())) selections.insert(it.key(), it.value());
+        auto ids = it->ids.values();
+        std::sort(ids.begin(), ids.end());
+        selections.insert(it.key(), QJsonObject{{"primary", it->primary}, {"ids", QJsonArray::fromStringList(ids)}});
     }
     const QJsonObject view{{"activeScope", project.scope()}, {"lastCanvas", lastCanvas},
                            {"selections", selections}, {"cameras", byScope}};
