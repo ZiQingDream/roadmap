@@ -1152,7 +1152,7 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     const auto id = createNodeDialog(this, &project_, kind, parent, point);
     if (id.isEmpty()) return;
     if (page_ == 1) {
-        inspect(id);
+        locateInList(id);
         return;
     }
     const QString canvas = project_.canvasOf(id);

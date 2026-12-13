@@ -1034,6 +1034,51 @@ private slots:
         QFAIL("Follow-up missing from the clicked task's history");
     }
 
+    void creatingFromHiddenDetailsRevealsOnlySuccessfulTasks() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        click(window, QStringLiteral("任务清单"));
+        auto *table = window.findChild<QTableWidget *>();
+        auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
+        auto *detail = window.findChild<DetailPanel *>();
+        const auto parent = QStringLiteral("核对交付清单");
+        const auto root = QStringLiteral("发布准备");
+        selectRow(*table, parent);
+        auto *menu = taskMenu(*table, parent);
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("标记为里程碑"));
+        QApplication::processEvents();
+        clickListArrow(*table, root);
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, root);
+        const auto split = [&](bool accept) {
+            withDialog(QStringLiteral("新建子任务"), [&] { click(*detail, QStringLiteral("新建子任务")); },
+                       [&](QDialog &dialog) {
+                QVERIFY(button(dialog, QStringLiteral("确认拆分")));
+                QCOMPARE(field<QLineEdit>(dialog, QStringLiteral("跟进人"))->text(), QStringLiteral("陈晨"));
+                typeName(dialog, "Approval");
+                QTest::keyClick(dialog.findChild<QCheckBox *>(), Qt::Key_Space);
+                click(dialog, accept ? QStringLiteral("确认拆分") : QStringLiteral("取消"));
+            });
+        };
+        split(false);
+        QVERIFY(filter->isChecked());
+        QCOMPARE(table->rowCount(), 3);
+        QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), parent);
+        split(true);
+        QVERIFY(table->isVisible() && filter->isChecked());
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(),
+                 QStringLiteral("发布计划 / 发布准备 / 核对交付清单 / Approval"));
+        QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), QStringLiteral("Approval"));
+        triggerCommand(window, QKeySequence(QKeySequence::Undo));
+        QCOMPARE(table->rowCount(), 4);
+        QCOMPARE(rowFor(*table, "Approval"), -1);
+        createFromToolbar(window, QStringLiteral("任务"), "Ordinary");
+        QVERIFY(table->isVisible() && !filter->isChecked());
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), QStringLiteral("发布计划 / Ordinary"));
+        QCOMPARE(rowFor(*table, parent), -1);
+    }
+
     void taskCreationUsesListScopeAndPreservesTheOpenCanvas() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);
