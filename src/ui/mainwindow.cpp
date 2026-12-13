@@ -1210,21 +1210,27 @@ void MainWindow::moveTask(const QString &id, MoveTarget action) {
     if (!resolveDraft()) return;
     QString target;
     if (action == MoveTarget::Choose) target = chooseMoveTarget(this, &project_, id);
-    else if (action == MoveTarget::Up) target = project_.canvasOf(project_.canvas());
+    else if (action == MoveTarget::Up) target = project_.canvasOf(project_.canvasOf(id));
     else if (action == MoveTarget::Root) target = project_.scope();
     if (target.isEmpty()) return;
     const auto original = currentLocation();
     QString error;
-    if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error)) {
+    const auto listState = page_ == 1 ? std::make_optional(list_->moveState()) : std::nullopt;
+    if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error, listState)) {
         prompt(this, QStringLiteral("无法移动任务"), error);
         return;
     }
-    canvasHistory_.append(original);
-    forwardHistory_.clear();
-    project_.setCanvas(target);
-    inspect(id);
-    graph_->centerOnId(id);
-    refreshPath();
+    if (listState) {
+        inspect(id);
+        list_->reveal(id);
+    } else {
+        canvasHistory_.append(original);
+        forwardHistory_.clear();
+        project_.setCanvas(target);
+        inspect(id);
+        graph_->centerOnId(id);
+        refreshPath();
+    }
     status_->showMessage(QStringLiteral("已移动到 %1，可撤销").arg(project_.path(target)), 5000);
 }
 

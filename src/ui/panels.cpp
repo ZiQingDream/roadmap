@@ -783,6 +783,12 @@ private:
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
+    connect(project_, &Project::listMoveReplayed, this,
+            [this](const QString &id, const Project::ListMoveState &before, bool undoing) {
+        collapsedByPlan_[project_->scope()] = before.collapsed;
+        filteredCollapsed_ = before.filteredCollapsed;
+        if (!undoing) reveal(id);
+    });
     table_->installEventFilter(this);
     table_->viewport()->installEventFilter(this);
     setFocusProxy(table_);
@@ -848,6 +854,10 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
     editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+Project::ListMoveState TaskListPanel::moveState() const {
+    return {collapsedByPlan_.value(project_->scope()), filteredCollapsed_};
 }
 
 QString TaskListPanel::scope() const { return filter_->scope(); }
@@ -962,6 +972,12 @@ void TaskListPanel::setTheme(const Theme &theme) {
 
 void TaskListPanel::sync() {
     filter_->sync();
+    // A filtered move can remove the last child of a normally collapsed parent.
+    for (auto *folds : {&collapsedByPlan_[project_->scope()], &filteredCollapsed_}) {
+        QMutableSetIterator<QString> it(*folds);
+        while (it.hasNext())
+            if (project_->analysisOf(it.next()).leaf) it.remove();
+    }
     // Match across the plan so a task can be located even outside the visible branch.
     milestonePathIds_.clear();
     if (!filter_->milestonesOnly()) {

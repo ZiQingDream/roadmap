@@ -98,6 +98,7 @@ public:
 
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
     QString scope() const;
+    Project::ListMoveState moveState() const;
     const ListFolds &listFolds() const { return collapsedByPlan_; }
     void restoreListFolds(ListFolds folds);
     void setTheme(const Theme &theme);

@@ -156,7 +156,12 @@ public:
         QStringList completed;
     };
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
-    bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error);
+    struct ListMoveState {
+        QSet<QString> collapsed;
+        QSet<QString> filteredCollapsed;
+    };
+    bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
+                    QString *error, std::optional<ListMoveState> listState = std::nullopt);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
     QVector<FollowRow> followUps(const QString &scope) const;
@@ -186,6 +191,7 @@ signals:
     void changed();
     void selectionChanged(const QString &id);
     void undoStateChanged();
+    void listMoveReplayed(const QString &id, const ListMoveState &before, bool undoing);
 
 private:
     friend struct CanvasFile;

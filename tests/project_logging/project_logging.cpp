@@ -456,6 +456,31 @@ private slots:
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("前端")));
     }
 
+    void movingFromTheListKeepsTheCanvasAcrossUndoAndRedo() {
+        Project project(Project::InitialContent::Sample);
+        const auto plan = project.scope();
+        const auto selection = project.selectedId();
+        const auto source = QStringLiteral("T-PACK");
+        const auto task = QStringLiteral("T-NOTE");
+        const auto target = QStringLiteral("T-LAUNCH");
+        const auto original = project.position(source, task);
+        const QPointF destination(93, 52);
+        QString error;
+        QVERIFY2(project.moveBranch(task, target, destination, &error, Project::ListMoveState{}), qPrintable(error));
+        const auto check = [&](const QString &parent, const QPointF &position) {
+            QCOMPARE(project.canvas(), plan);
+            QCOMPARE(project.selectedId(), selection);
+            QCOMPARE(project.inspectedId(), task);
+            QCOMPARE(project.canvasOf(task), parent);
+            QCOMPARE(project.position(parent, task), position);
+        };
+        check(target, destination);
+        QVERIFY(project.undo(&error));
+        check(source, original);
+        QVERIFY(project.redo(&error));
+        check(target, destination);
+    }
+
     void invalidBranchMovesLeaveTheProjectUntouched() {
         Project project(Project::InitialContent::Sample);
         const auto pack = QStringLiteral("T-PACK");

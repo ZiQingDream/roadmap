@@ -1313,6 +1313,210 @@ private slots:
         QVERIFY(restored.close());
     }
 
+    void promoteAndMoveToPlanUseTheListTaskEvenWithAnotherCanvasOpen() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        tasks.project.setCanvas(tasks.testing);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("promote.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QTableWidget *>();
+        auto *scope = list->findChild<QComboBox *>();
+        QVERIFY(table && scope);
+        auto *menu = taskMenu(*table, QStringLiteral("页面设计"));
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("提升到上一级"));
+        QTRY_COMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(),
+                     QStringLiteral("发布计划 / 软件开发 / 页面设计"));
+        auto *parent = button(window, QStringLiteral("父任务"));
+        QVERIFY(parent);
+        QCOMPARE(parent->text(), QStringLiteral("软件开发"));
+
+        menu = taskMenu(*table, QStringLiteral("页面设计"));
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("移动到计划顶层"));
+        QTRY_COMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), QStringLiteral("发布计划 / 页面设计"));
+
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(table->rowCount(), 2);
+        menu = taskMenu(*table, QStringLiteral("系统验证"));
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("移动到计划顶层"));
+        QTRY_COMPARE_WITH_TIMEOUT(scope->currentText(), QStringLiteral("整个计划"), 500);
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), QStringLiteral("发布计划 / 系统验证"));
+        QVERIFY(!button(window, QStringLiteral("父任务")));
+        const auto testing = QStringLiteral("软件测试");
+        const auto progress = [&] {
+            return table->model()->index(rowFor(*table, testing), 0).data(Qt::AccessibleDescriptionRole).toString();
+        };
+        QVERIFY(progress().isEmpty());
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(progress(), QStringLiteral("0/1"));
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), tasks.project.path(tasks.validation));
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), QStringLiteral("发布计划 / 系统验证"));
+        QVERIFY(progress().isEmpty());
+    }
+
+    void aFormerLeafDoesNotRecoverItsOldFoldWhenItGetsAChildAgain() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        const auto validation = QStringLiteral("系统验证");
+        const auto testing = QStringLiteral("软件测试");
+        Project::Edit marker;
+        marker.title = validation;
+        marker.milestone = true;
+        QVERIFY(tasks.project.editNode(tasks.validation, marker, &tasks.error));
+        QTemporaryDir dir;
+        const auto path = dir.filePath("last-child.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
+        clickListArrow(*table, testing);
+        QTest::keyClick(filter, Qt::Key_Space);
+        auto *menu = taskMenu(*table, validation);
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("移动到计划顶层"));
+        QTRY_COMPARE_WITH_TIMEOUT(rowFor(*table, testing), -1, 500);
+        menu = taskMenu(*table, validation);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), testing);
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        QVERIFY(filter->isChecked());
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.validation)), rowFor(*table, testing) + 1);
+    }
+
+    void cancelledListMoveKeepsTheBranchAndItsFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir dir;
+        const auto path = dir.filePath("cancel-move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        const auto testing = QStringLiteral("软件测试");
+        selectRow(*table, QStringLiteral("前端开发"));
+        clickListArrow(*table, testing);
+        auto *menu = taskMenu(*table, testing);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &picker) {
+            auto *tree = picker.findChild<QTreeWidget *>();
+            const auto match = Qt::MatchExactly | Qt::MatchRecursive;
+            const auto children = tree->findItems(QStringLiteral("系统验证"), match);
+            QCOMPARE(children.size(), 1);
+            QVERIFY(children.first()->isDisabled());
+            QCOMPARE(tree->findItems(QStringLiteral("软件开发"), match).size(), 1);
+            selectTask(tree, QStringLiteral("页面设计"));
+            withDialog(QStringLiteral("确认拆分"), [&] { click(picker, QStringLiteral("确认移动")); },
+                       [](QDialog &warning) { click(warning, QStringLiteral("取消")); });
+        });
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), tasks.project.path(tasks.frontend));
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.testing)), 9);
+        QCOMPARE(rowFor(*table, QStringLiteral("系统验证")), -1);
+        for (auto *action : window.actions())
+            if (action->shortcuts().contains(QKeySequence::Undo)) QVERIFY(!action->isEnabled());
+        QVERIFY(window.close());
+    }
+
+    void undoListMoveRestoresTemporaryFoldsWithoutChangingNormalFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir dir;
+        const auto path = dir.filePath("filtered-move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
+        clickListArrow(*table, QStringLiteral("软件开发"));
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, QStringLiteral("后端开发"), 1);
+        QCOMPARE(table->rowCount(), 4);
+        auto *menu = taskMenu(*table, QStringLiteral("前端开发"));
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), QStringLiteral("后端开发"));
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        QCOMPARE(table->rowCount(), 5);
+        QVERIFY(filter->isChecked());
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(rowFor(*table, QStringLiteral("后端验收")), -1);
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.frontend)), 1);
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QCOMPARE(table->rowCount(), 5);
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(rowFor(*table, QStringLiteral("后端开发")), -1);
+    }
+
+    void listMovesRestoreTheBranchAndItsFoldsOnReplay() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        tasks.project.setCanvas(tasks.backend);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        const auto branch = QStringLiteral("前端开发");
+        const auto target = QStringLiteral("软件测试");
+        const auto child = QStringLiteral("页面设计");
+        const auto sibling = QStringLiteral("系统验证");
+        const auto originalPath = tasks.project.path(tasks.frontend);
+        const auto movedPath = QStringLiteral("发布计划 / 软件测试 / 前端开发");
+        clickListArrow(*table, branch, 1);
+        clickListArrow(*table, target);
+        QCOMPARE(rowFor(*table, sibling), -1);
+        auto *menu = taskMenu(*table, branch);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), target);
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        const auto verifyMoved = [&] {
+            QVERIFY(table->isVisible());
+            QVERIFY(rowFor(*table, movedPath) >= 0);
+            QCOMPARE(table->currentRow(), rowFor(*table, movedPath));
+            QCOMPARE(rowFor(*table, child), -1);
+            QVERIFY(rowFor(*table, sibling) >= 0);
+            auto *parent = button(window, QStringLiteral("父任务"));
+            QVERIFY(parent);
+            QCOMPARE(parent->text(), target);
+            QCOMPARE(parent->toolTip(), movedPath);
+            QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("1/3"));
+        };
+        verifyMoved();
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(rowFor(*table, originalPath), 1);
+        QCOMPARE(rowFor(*table, child), -1);
+        QCOMPARE(rowFor(*table, sibling), -1);
+        QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("3/6"));
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        verifyMoved();
+        window.setPage(0);
+        QCOMPARE(window.findChild<GraphView *>()->nodeCount(), 3);
+    }
+
     void moveBranchFromContextMenuAndUndoAcrossHistory() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);
