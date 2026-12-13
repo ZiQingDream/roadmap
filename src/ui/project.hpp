@@ -170,6 +170,7 @@ public:
     QVector<QString> timelineIds(const QString &scope) const;
     QString focusMilestone(const QString &planId) const;
 
+    bool setMilestone(const QString &id, bool marked, QString *error);
     bool editNode(const QString &id, const Edit &edit, QString *error);
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
                        const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr);

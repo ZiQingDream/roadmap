@@ -492,7 +492,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     connect(graph_, &GraphView::nodeSelected, this, [this](const QString &id) { inspect(id); });
     connect(graph_, &GraphView::enterRequested, this, &MainWindow::navigate);
     connect(graph_, &GraphView::moveRequested, this, &MainWindow::moveTask);
-    connect(graph_, &GraphView::milestoneRequested, this, &MainWindow::toggleMilestone);
+    connect(graph_, &GraphView::milestoneRequested, this, &MainWindow::setMilestone);
     connect(graph_, &GraphView::selectionCountChanged, this, [this, fitSelection] {
         fitSelection->setEnabled(graph_->selectionCount() > 0);
         refreshStatus();
@@ -1161,14 +1161,10 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     if (page_ == 0) graph_->centerOnId(id);
 }
 
-void MainWindow::toggleMilestone(const QString &id) {
+void MainWindow::setMilestone(const QString &id, bool marked) {
     if (!resolveDraft()) return;
-    const auto *task = project_.node(id);
-    if (!task) return;
-    Project::Edit edit{task->title, task->owner, task->notes, task->originalDue, task->startDate,
-                       task->endDate, task->followUp, !task->milestone};
     QString error;
-    if (!project_.editNode(id, edit, &error)) status_->showMessage(error, 5000);
+    if (!project_.setMilestone(id, marked, &error)) status_->showMessage(error, 5000);
 }
 
 void MainWindow::recordFollow(const QString &id) {
@@ -1201,7 +1197,7 @@ void MainWindow::showListMenu(const QString &id, const QPoint &position) {
     add(QStringLiteral("移动到计划顶层"), [this, id] { moveTask(id, MoveTarget::Root); })->setEnabled(nested);
     menu->addSeparator();
     add(task->milestone ? QStringLiteral("取消里程碑标记") : QStringLiteral("标记为里程碑"),
-        [this, id] { toggleMilestone(id); });
+        [this, id, marked = !task->milestone] { setMilestone(id, marked); });
     add(QStringLiteral("记录跟进"), [this, id] { recordFollow(id); });
     menu->popup(position);
 }

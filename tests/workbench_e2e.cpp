@@ -236,11 +236,11 @@ void selectTask(QTreeWidget *tree, const QString &title) {
     QCOMPARE(tree->currentItem(), found.first());
 }
 
-QMenu *taskMenu(QTableWidget &table, const QString &name) {
-    const auto *item = table.item(rowFor(table, name), 0);
-    if (!item) return nullptr;
-    table.scrollToItem(item);
-    QTest::mouseClick(table.viewport(), Qt::RightButton, Qt::NoModifier, table.visualItemRect(item).center());
+QMenu *taskMenu(QAbstractItemView &table, const QString &name) {
+    const auto index = table.model()->index(rowFor(table, name), 0);
+    if (!index.isValid()) return nullptr;
+    table.scrollTo(index);
+    QTest::mouseClick(table.viewport(), Qt::RightButton, Qt::NoModifier, table.visualRect(index).center());
     return qobject_cast<QMenu *>(QApplication::activePopupWidget());
 }
 
@@ -996,6 +996,29 @@ private slots:
         auto *graph = window.findChild<GraphView *>();
         QTRY_VERIFY(graph->isVisible());
         QCOMPARE(graph->nodeCount(), 1);
+    }
+
+    void markingFromMenuSavesMatchingDraftOnlyOnce() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        click(window, QStringLiteral("任务清单"));
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+        const auto name = QStringLiteral("上线准备");
+        selectRow(*table, name);
+        auto *marker = window.findChild<DetailPanel *>()->findChild<QCheckBox *>();
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(marker && title && !marker->isChecked());
+        title->setText("Launch");
+        QTest::keyClick(marker, Qt::Key_Space);
+        auto *menu = taskMenu(*table, name);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("未保存的属性"), [&] { clickMenuAction(*menu, QStringLiteral("标记为里程碑")); },
+                   [](QDialog &dialog) { click(dialog, QStringLiteral("保存")); });
+        QVERIFY(marker->isChecked());
+        QVERIFY(rowFor(*table, "Launch") >= 0);
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(!marker->isChecked());
+        QVERIFY(rowFor(*table, name) >= 0);
     }
 
     void listMenuMarksFollowsAndLocatesTheClickedTask() {

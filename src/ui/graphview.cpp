@@ -859,7 +859,7 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
             emit nodeCreateRequested(QStringLiteral("task"), id, newNodePosition(id));
         });
         addDialogAction(menu, card.milestone ? QStringLiteral("取消里程碑标记") : QStringLiteral("标记为里程碑"),
-                        [this, id = card.id] { emit milestoneRequested(id); });
+                        [this, id = card.id, marked = !card.milestone] { emit milestoneRequested(id, marked); });
         addDialogAction(menu, QStringLiteral("记录跟进…"), [this, id = card.id] { emit followRequested(id); });
         menu->addSeparator();
         addDialogAction(menu, QStringLiteral("移动到…"), [this, id = card.id] {

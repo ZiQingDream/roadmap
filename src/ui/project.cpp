@@ -798,6 +798,17 @@ bool Project::introducesCycle(const QVector<QPair<QString, QString>> &edges, QSt
     return false;
 }
 
+bool Project::setMilestone(const QString &id, bool marked, QString *error) {
+    const auto *task = node(id);
+    if (!task || task->archived) {
+        if (error) *error = QStringLiteral("任务不存在或已归档。");
+        return false;
+    }
+    if (task->milestone == marked) return true;
+    return editNode(id, {task->title, task->owner, task->notes, task->originalDue, task->startDate,
+                         task->endDate, task->followUp, marked}, error);
+}
+
 bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     const auto reject = [&](QLatin1String reason, const QString &message = {}) {
         if (error && !message.isEmpty()) *error = message;

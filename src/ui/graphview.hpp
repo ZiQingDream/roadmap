@@ -72,7 +72,7 @@ signals:
     void nodeEditRequested(const QString &id);
     void enterRequested(const QString &id);
     void moveRequested(const QString &id, MoveTarget action);
-    void milestoneRequested(const QString &id);
+    void milestoneRequested(const QString &id, bool marked);
     void dependencyAddRequested(const QString &from, const QString &to);
     void dependencyRemoveRequested(const QString &from, const QString &to);
     void zoomChanged(qreal scale);
