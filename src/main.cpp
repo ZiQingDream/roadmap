@@ -65,6 +65,9 @@ int main(int argc, char *argv[]) {
                      follows.isEmpty() ? "" : follows.first().reasons.join(QStringLiteral(",")).toUtf8().constData());
         const auto canvas = project.canvasIds(QStringLiteral("release"));
         std::fprintf(stdout, "release-canvas %d\n", int(canvas.size()));
+        const auto preparation = project.analysisOf(QStringLiteral("T-PACK"));
+        std::fprintf(stdout, "release-subtasks %d complete %d/%d\n",
+                     int(project.canvasIds(QStringLiteral("T-PACK")).size()), preparation.done, preparation.total);
         qCInfo(appLog, "operation=app.check result=success");
         qCInfo(appLog, "operation=app.exit result=success code=0");
         return 0;

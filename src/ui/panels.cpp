@@ -591,13 +591,10 @@ public:
     }
 
     void sync() {
-        // Selecting a row can change the backing canvas. Keep the open view's branch while inspecting its rows.
-        const auto *branch = project_->node(canvas_);
-        if (isVisible() && branch && !branch->archived && branch->planId == project_->scope()) {
+        if (canvas_ == project_->canvas()) {
             scope_->setToolTip(project_->path(canvas_));
             return;
         }
-        if (canvas_ == project_->canvas()) return;
         canvas_ = project_->canvas();
         QSignalBlocker scopeBlocker(scope_);
         QSignalBlocker markerBlocker(milestones_);

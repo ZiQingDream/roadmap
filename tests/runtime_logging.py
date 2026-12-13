@@ -74,6 +74,7 @@ class RuntimeLoggingTest(unittest.TestCase):
                 "focus M-RELEASE",
                 "platform-follow 1 截止逾期,漏跟进",
                 "release-canvas 4",
+                "release-subtasks 3 complete 3/3",
             ],
         )
         self.assertIn("INFO [roadmap.app] operation=app.start result=success", check.stderr)

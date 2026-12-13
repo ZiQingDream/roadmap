@@ -845,6 +845,12 @@ private slots:
         project.setCanvas("T-PACK");
         project.setSelectedId("T-CHECK");
         project.setPosition("T-PACK", "T-CHECK", {33, 44});
+        QVERIFY(project.recordFollowUp("T-CHECK", "Follow-up record", project.today().addDays(2),
+                                       false, project.today(), 0.5, nullptr));
+        const auto archived = project.createNode("Archive me", "task", "release", "T-PACK", "T-PACK", {64, 93}, nullptr);
+        QVERIFY(!archived.isEmpty());
+        QVERIFY(project.undo(nullptr));
+        project.setSelectedId("T-CHECK");
         auto data = project.toJson();
         project.setScope("platform");
         project.setScope("release");
@@ -859,6 +865,10 @@ private slots:
         auto loaded = CanvasFile::open(path, &error);
         QVERIFY2(loaded.project, qPrintable(error));
         QCOMPARE(loaded.project->toJson(), data);
+        QCOMPARE(loaded.project->metrics("release").effort, 0.5);
+        QVERIFY(loaded.project->node(archived)->archived);
+        QVERIFY(loaded.project->node("M-RELEASE")->milestone);
+        QCOMPARE(loaded.project->predecessors("M-RELEASE"), QStringList{"T-CHECK"});
         QCOMPARE(loaded.project->canvas(), QStringLiteral("T-PACK"));
         QCOMPARE(loaded.project->selectedId(), QStringLiteral("T-CHECK"));
         QCOMPARE(loaded.project->position("T-PACK", "T-CHECK"), QPointF(33, 44));
