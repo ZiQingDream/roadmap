@@ -998,17 +998,20 @@ void TaskListPanel::sync() {
     int row = 0;
     int maxDepth = 0;
     // A bit at each ancestor level indicates the branch continues below this subtree.
-    struct Entry { QString id; QBitArray lines; };
+    struct Entry { QString id; QBitArray lines; QString parentPath; };
     QVector<Entry> pending;
     const auto scope = filter_->scope();
     const auto roots = project_->node(scope) ? QVector<QString>{scope} : project_->canvasIds(scope);
     for (auto it = roots.crbegin(); it != roots.crend(); ++it)
-        if (matchesMilestoneFilter(*it)) pending.append(Entry{*it, {}});
+        if (matchesMilestoneFilter(*it)) pending.append(Entry{*it, {}, {}});
     while (!pending.isEmpty()) {
         const auto entry = pending.takeLast();
         const auto &id = entry.id;
         const auto *node = project_->node(id);
         const auto info = project_->analysisOf(id);
+        // Resolve the true root path once, even when the list starts inside a branch.
+        const auto path = entry.parentPath.isEmpty() ? project_->path(id)
+                                                     : entry.parentPath + QStringLiteral(" / ") + node->title;
         const auto children = matchingChildren(info);
         const bool collapsed = !children.isEmpty() && collapsedTasks().contains(id);
         const int depth = entry.lines.size();
@@ -1016,7 +1019,7 @@ void TaskListPanel::sync() {
             auto lines = entry.lines;
             lines.resize(depth + 1);
             lines.setBit(depth, i + 1 < children.size());
-            pending.append(Entry{children.at(i), lines});
+            pending.append(Entry{children.at(i), lines, path});
         }
         maxDepth = std::max(maxDepth, depth);
         const bool ancestor = filter_->milestonesOnly() && !node->milestone;
@@ -1049,7 +1052,7 @@ void TaskListPanel::sync() {
             item->setToolTip(item->text());
         }
         status->setToolTip(fullBadges);
-        name->setToolTip(project_->path(id));
+        name->setToolTip(path);
         table_->item(row, 4)->setToolTip(dateRangeText(node->startDate, node->endDate));
         table_->item(row, 5)->setToolTip(dateText(node->originalDue));
         ++row;
