@@ -672,9 +672,17 @@ private slots:
     }
 
     void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
-        MainWindow window(Project::InitialContent::Sample);
+        Project project(Project::InitialContent::Sample);
+        project.setPosition("release", "T-PACK", {79, 165});
+        project.setPosition("T-PACK", "T-CHECK", {36, 121});
+        QTemporaryDir directory;
+        const auto path = directory.filePath("positions.json");
+        QString error;
+        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        MainWindow window;
         window.resize(1024, 680);
         show(window);
+        canvasFileDialog(window, false, path);
         auto *detail = window.findChild<DetailPanel *>();
         auto *graph = window.findChild<GraphView *>();
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
@@ -698,6 +706,11 @@ private slots:
         click(*detail, QStringLiteral("在清单中定位"));
         QVERIFY(table->isVisible() && title->isEnabled());
         QCOMPARE(table->currentIndex().row(), rowFor(*table, parent));
+        triggerCommand(window, QKeySequence::Save);
+        auto saved = CanvasFile::open(path, &error);
+        QVERIFY2(saved.project, qPrintable(error));
+        QCOMPARE(saved.project->position("release", "T-PACK"), QPointF(79, 165));
+        QCOMPARE(saved.project->position("T-PACK", "T-CHECK"), QPointF(36, 121));
         click(window, QStringLiteral("甘特图"));
         click(*detail, QStringLiteral("在图中定位"));
         QVERIFY(graph->isVisible() && title->isEnabled());

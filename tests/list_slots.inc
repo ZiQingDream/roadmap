@@ -340,6 +340,55 @@
         QCOMPARE(table->currentIndex().row(), 0);
     }
 
+    Q_SLOT void editHiddenLeafAndFilteredAncestorWithoutChangingProgressScope() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir directory;
+        const auto path = directory.filePath("leaf.json");
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *marker = detail->findChild<QCheckBox *>();
+        auto *status = propertyField<QComboBox>(window, QStringLiteral("状态"));
+        const auto development = QStringLiteral("软件开发");
+        const auto design = QStringLiteral("页面设计");
+        const auto progress = [&] {
+            return table->model()->index(rowFor(*table, development), 0).data(Qt::AccessibleDescriptionRole).toString();
+        };
+        const auto toggleMilestone = [&] {
+            selectRow(*table, development);
+            QTest::keyClick(marker, Qt::Key_Space);
+            click(*detail, QStringLiteral("保存修改"));
+        };
+        toggleMilestone();
+        QVERIFY(marker->isChecked());
+        selectRow(*table, design);
+        clickListArrow(*table, development);
+        QCOMPARE(progress(), QStringLiteral("3/6"));
+        choose(*status, QStringLiteral("未开始"));
+        click(*detail, QStringLiteral("保存修改"));
+        QCOMPARE(rowFor(*table, design), -1);
+        QCOMPARE(progress(), QStringLiteral("2/6"));
+        choose(*status, QStringLiteral("已完成"));
+        click(*detail, QStringLiteral("保存修改"));
+        QCOMPARE(progress(), QStringLiteral("3/6"));
+        toggleMilestone();
+        QVERIFY(!marker->isChecked());
+        QTest::keyClick(list->findChild<QCheckBox *>(), Qt::Key_Space);
+        const auto frontend = QStringLiteral("前端开发");
+        selectRow(*table, frontend);
+        propertyField<QLineEdit>(window, QStringLiteral("跟进人"))->setText("Alex");
+        click(*detail, QStringLiteral("保存修改"));
+        QCOMPARE(cellFor(*table, frontend, 3), QStringLiteral("Alex"));
+        QCOMPARE(table->model()->rowCount(), 5);
+        QCOMPARE(progress(), QStringLiteral("3/6"));
+    }
+
     Q_SLOT void milestonePathsUseTemporaryFoldsAndFullProgress() {
         ReleaseTasks tasks;
         tasks.populate();
