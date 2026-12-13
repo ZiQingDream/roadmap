@@ -1,6 +1,7 @@
 #pragma once
 
 #include "project.hpp"
+#include "repository.hpp"
 #include "theme.hpp"
 
 #include <QtNodes/Definitions>
@@ -30,10 +31,7 @@ class GraphView : public QGraphicsView {
     Q_OBJECT
 
 public:
-    struct Camera {
-        qreal scale = 1;
-        QPointF center;
-    };
+    using Camera = roadmap::detail::CanvasCamera;
 
     explicit GraphView(Project *project, QWidget *parent = nullptr);
     ~GraphView() override;
