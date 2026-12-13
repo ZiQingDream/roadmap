@@ -94,7 +94,11 @@ private:
 class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
+    using ListFolds = QHash<QString, QSet<QString>>;
+
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    const ListFolds &listFolds() const { return collapsedByPlan_; }
+    void restoreListFolds(ListFolds folds);
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
@@ -118,7 +122,7 @@ private:
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
-    QHash<QString, QSet<QString>> collapsedByPlan_;
+    ListFolds collapsedByPlan_;
     QSet<QString> filteredCollapsed_;
     QSet<QString> milestonePathIds_;
     int minimumNameWidth_ = 0;

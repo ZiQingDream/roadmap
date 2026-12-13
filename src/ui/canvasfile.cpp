@@ -127,6 +127,11 @@ QString canvasPlan(const Project &project, const QString &canvas) {
     return parent && !parent->archived ? parent->planId : QString{};
 }
 
+bool foldableInPlan(const Project &project, const QString &plan, const QString &id) {
+    const auto *node = project.node(id);
+    return node && !node->archived && node->planId == plan && !project.analysisOf(id).leaf;
+}
+
 bool validSelection(const Project &project, const QString &canvas, const QString &id) {
     const auto *node = project.node(id);
     return node && !node->archived && project.canvasOf(id) == canvas;
@@ -294,6 +299,21 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
             return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的主选任务无效。").arg(it.key()));
         project.selections_.insert(it.key(), selected);
     }
+    if (!view.value("listFolds").isObject())
+        return invalid("validate", "invalid_list_folds", QStringLiteral("任务清单折叠状态格式无效。"));
+    const auto folds = view.value("listFolds").toObject();
+    for (auto it = folds.begin(); it != folds.end(); ++it) {
+        if (!project.hasScope(it.key()) || !it.value().isArray())
+            return invalid("validate", "invalid_list_folds", QStringLiteral("计划 %1 的清单折叠状态无效。").arg(it.key()));
+        auto &parents = result.listFolds[it.key()];
+        for (const auto &value : it.value().toArray()) {
+            const auto id = value.toString();
+            if (parents.contains(id) || !foldableInPlan(project, it.key(), id))
+                return invalid("validate", "invalid_list_parent",
+                               QStringLiteral("计划 %1 的折叠任务 %2 无效或重复。").arg(it.key(), id));
+            parents.insert(id);
+        }
+    }
     project.scope_ = scope;
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
@@ -312,7 +332,8 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
 }
 
 bool CanvasFile::save(const QString &path, const Project &project,
-                      const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode) {
+                      const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode,
+                      const ListFolds &listFolds) {
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;
@@ -320,10 +341,17 @@ bool CanvasFile::save(const QString &path, const Project &project,
         if (!canvasPlan(project, it.key()).isEmpty())
             byScope.insert(it.key(), QJsonObject{{"scale", it->scale}, {"center", writePoint(it->center)}});
     }
-    QJsonObject lastCanvas, selections;
+    QJsonObject lastCanvas, selections, folds;
     for (const auto &plan : project.plans_) {
         const QString canvas = project.lastCanvas_.value(plan.first, plan.first);
         lastCanvas.insert(plan.first, canvasPlan(project, canvas) == plan.first ? canvas : plan.first);
+        QStringList parents;
+        for (const auto &id : listFolds.value(plan.first))
+            if (foldableInPlan(project, plan.first, id)) parents.append(id);
+        if (!parents.isEmpty()) {
+            std::sort(parents.begin(), parents.end());
+            folds.insert(plan.first, QJsonArray::fromStringList(parents));
+        }
     }
     for (auto it = project.selections_.cbegin(); it != project.selections_.cend(); ++it) {
         auto ids = it->ids.values();
@@ -331,7 +359,7 @@ bool CanvasFile::save(const QString &path, const Project &project,
         selections.insert(it.key(), QJsonObject{{"primary", it->primary}, {"ids", QJsonArray::fromStringList(ids)}});
     }
     const QJsonObject view{{"activeScope", project.scope()}, {"lastCanvas", lastCanvas},
-                           {"selections", selections}, {"cameras", byScope}};
+                           {"selections", selections}, {"cameras", byScope}, {"listFolds", folds}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
                            {"project", project.toJson()}, {"view", view}};
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
