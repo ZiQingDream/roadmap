@@ -26,6 +26,27 @@ QString logStatus(const QString &status) {
     return QStringLiteral("other");
 }
 
+using Edge = QPair<QString, QString>;
+
+// Expand only for analysis and validation. The stored edges remain the user's explicit dependencies.
+QVector<Edge> waitingEdges(const QVector<Project::Node> &tasks, const QVector<Edge> &edges) {
+    QHash<QString, QStringList> children;
+    for (const auto &item : tasks)
+        if (!item.archived && !item.parentId.isEmpty()) children[item.parentId].append(item.id);
+    QVector<Edge> result = edges;
+    QSet<Edge> seen(edges.cbegin(), edges.cend());
+    for (int i = 0; i < result.size(); ++i) {
+        const auto edge = result.at(i);
+        for (const auto &child : children.value(edge.second)) {
+            const Edge inherited{edge.first, child};
+            if (seen.contains(inherited)) continue;
+            seen.insert(inherited);
+            result.append(inherited);
+        }
+    }
+    return result;
+}
+
 }  // namespace
 
 Project::Project(InitialContent content, QObject *parent) : QObject(parent) {
@@ -328,7 +349,7 @@ bool Project::replayCommand(bool undoing, QString *error) {
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command.operation);
     const QString context = command.context;
-    if (const char *reason = command.replay(undoing, error)) {
+    if (const char *reason = validateRelations(error) ? command.replay(undoing, error) : "invalid_relations") {
         qCWarning(projectLog).noquote()
             << QStringLiteral("operation=%1 result=rejected command=%2 %3 reason=%4")
                    .arg(action, operation, context, QLatin1String(reason));
@@ -390,6 +411,16 @@ QStringList Project::predecessors(const QString &id) const {
     for (const auto &edge : edges_)
         if (edge.second == id) ids << edge.first;
     return ids;
+}
+
+QVector<QPair<QString, QString>> Project::inheritedPredecessors(const QString &id) const {
+    QVector<QPair<QString, QString>> sources;
+    const auto *task = node(id);
+    while (task && !task->parentId.isEmpty()) {
+        for (const auto &from : predecessors(task->parentId)) sources.append({from, task->parentId});
+        task = node(task->parentId);
+    }
+    return sources;
 }
 
 QStringList Project::successors(const QString &id) const {
@@ -547,71 +578,73 @@ Project::DependencyRejection Project::checkRelations(const QVector<QPair<QString
             return {"invalid_parent", QStringLiteral("「%1」的父任务不存在、已归档或属于其他计划。").arg(item.title)};
         constraints.append({item.id, item.parentId});
     }
-    QSet<QPair<QString, QString>> seen;
-    for (const auto &edge : edges) {
-        const auto *from = index.value(edge.first);
-        const auto *to = index.value(edge.second);
-        if (!from || !to || from->archived || to->archived)
-            return {"invalid_endpoint", QStringLiteral("依赖引用了不存在或已归档的任务。")};
-        if (from == to) return {"self_dependency", QStringLiteral("「%1」不能依赖自己。").arg(from->title)};
-        if (from->planId != to->planId)
-            return {"cross_plan", QStringLiteral("「%1」和「%2」属于不同的计划。").arg(from->title, to->title)};
-        if (seen.contains(edge))
-            return {"duplicate", QStringLiteral("依赖「%1 → %2」已存在。").arg(from->title, to->title)};
-        seen.insert(edge);
-        constraints.append(edge);
-    }
     QStringList cycle;
     if (introducesCycle(constraints, &cycle)) {
         QStringList names;
         for (const auto &id : cycle) names << index.value(id)->title;
-        return {"cycle", QStringLiteral("任务层级或依赖形成循环：%1。").arg(names.join(QStringLiteral(" → ")))};
+        return {"cycle", QStringLiteral("任务层级形成循环：%1。").arg(names.join(QStringLiteral(" → ")))};
+    }
+    const auto isAncestor = [&index](const Node *ancestor, const Node *task) {
+        for (auto *parent = index.value(task->parentId); parent; parent = index.value(parent->parentId))
+            if (parent == ancestor) return true;
+        return false;
+    };
+    QSet<Edge> seen;
+    for (const auto &edge : edges) {
+        const auto *from = index.value(edge.first);
+        const auto *to = index.value(edge.second);
+        if (!from || !to || from->archived || to->archived)
+            return {"invalid_endpoint", QStringLiteral("依赖引用了不存在或已归档的任务（%1 → %2）。")
+                                            .arg(from ? path(edge.first) : edge.first, to ? path(edge.second) : edge.second)};
+        if (from == to) return {"self_dependency", QStringLiteral("「%1」不能依赖自己。").arg(path(edge.first))};
+        if (from->planId != to->planId)
+            return {"cross_plan", QStringLiteral("「%1」和「%2」属于不同的计划。").arg(path(edge.first), path(edge.second))};
+        if (seen.contains(edge))
+            return {"duplicate", QStringLiteral("依赖「%1 → %2」已存在。").arg(path(edge.first), path(edge.second))};
+        if (isAncestor(from, to) || isAncestor(to, from))
+            return {"ancestor", QStringLiteral("祖先与后代之间不能建立依赖：%1 → %2。").arg(path(edge.first), path(edge.second))};
+        seen.insert(edge);
+    }
+    constraints += waitingEdges(nodes_, edges);
+    if (introducesCycle(constraints, &cycle)) {
+        QStringList names;
+        for (const auto &id : cycle) names << path(id);
+        return {"cycle", QStringLiteral("依赖与继承的前置约束形成循环：%1。").arg(names.join(QStringLiteral(" → ")))};
     }
     return {};
 }
 
 bool Project::introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const {
     QHash<QString, QStringList> outgoing;
-    QSet<QString> nodes;
+    for (const auto &edge : edges) outgoing[edge.first].append(edge.second);
+    QSet<QString> finished;
+    QSet<QString> visiting;
+    QStringList stack;
+    // Iterative DFS keeps both file loading and dependency previews independent of call-stack depth.
     for (const auto &edge : edges) {
-        outgoing[edge.first].push_back(edge.second);
-        nodes.insert(edge.first);
-        nodes.insert(edge.second);
-    }
-    QHash<QString, int> color;
-    QHash<QString, QString> previous;
-    QString closedFrom;
-    QString closedTo;
-    std::function<bool(const QString &)> visit = [&](const QString &id) {
-        color[id] = 1;
-        for (const QString &next : outgoing.value(id)) {
-            if (color.value(next) == 0) {
-                previous.insert(next, id);
-                if (visit(next)) return true;
-            } else if (color.value(next) == 1) {
-                closedFrom = id;
-                closedTo = next;
+        if (finished.contains(edge.first)) continue;
+        stack.append(edge.first);
+        visiting.insert(edge.first);
+        while (!stack.isEmpty()) {
+            const QString id = stack.last();
+            auto &next = outgoing[id];
+            if (next.isEmpty()) {
+                stack.removeLast();
+                visiting.remove(id);
+                finished.insert(id);
+                continue;
+            }
+            const QString child = next.takeLast();
+            if (finished.contains(child)) continue;
+            if (visiting.contains(child)) {
+                if (path) {
+                    *path = stack.mid(stack.indexOf(child));
+                    path->append(child);
+                }
                 return true;
             }
-        }
-        color[id] = 2;
-        return false;
-    };
-    for (const QString &id : nodes) {
-        if (color.value(id) == 0 && visit(id)) {
-            if (path) {
-                QStringList chain;
-                chain << closedTo;
-                QString cursor = closedFrom;
-                chain.push_front(cursor);
-                while (cursor != closedTo && previous.contains(cursor)) {
-                    cursor = previous.value(cursor);
-                    chain.push_front(cursor);
-                    if (chain.size() > nodes.size() + 1) break;
-                }
-                *path = chain;
-            }
-            return true;
+            visiting.insert(child);
+            stack.append(child);
         }
     }
     return false;
@@ -743,6 +776,11 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     setPosition(canvas, item.id, point);
     const QString id = item.id;
     nodes_.append(std::move(item));
+    if (!validateRelations(error)) {
+        nodes_.removeLast();
+        positions_.remove(layoutKey(canvas, id));
+        return {};
+    }
     remember(id, QStringLiteral("新建节点"));
     StateChanges changes;
     normalizeCommand(changes);
@@ -810,8 +848,12 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
         DependencyRejection rejection;
         if (add) {
             rejection = checkDependency(from, to);
-        } else if (!edges_.contains(edge)) {
-            rejection = {"dependency_not_found", QStringLiteral("这条依赖已不存在。")};
+        } else {
+            auto candidate = edges_;
+            if (!candidate.removeOne(edge))
+                rejection = {"dependency_not_found", QStringLiteral("这条依赖已不存在。")};
+            else
+                rejection = checkRelations(candidate);
         }
         if (rejection) {
             if (failure) *failure = rejection.message;
@@ -1025,7 +1067,8 @@ void Project::rebuild() {
     for (const auto &item : nodes_) {
         if (!item.archived && !item.parentId.isEmpty()) children[item.parentId].push_back(item.id);
     }
-    for (const auto &edge : edges_) incoming[edge.second].push_back(edge.first);
+    const auto waits = waitingEdges(nodes_, edges_);
+    for (const auto &edge : waits) incoming[edge.second].push_back(edge.first);
 
     for (const auto &edge : edges_) {
         const Node *from = node(edge.first);
@@ -1081,7 +1124,7 @@ void Project::rebuild() {
 
     QHash<QString, QStringList> sources;
     for (int pass = 0; pass < nodes_.size(); ++pass) {
-        for (const auto &edge : edges_) {
+        for (const auto &edge : waits) {
             if (analysis_.value(edge.first).risk && !sources[edge.second].contains(edge.first))
                 sources[edge.second].push_back(edge.first);
             for (const QString &source : sources.value(edge.first))
