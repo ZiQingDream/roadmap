@@ -101,6 +101,7 @@ public:
     void sync();
     void updateSelection();
     void setBranchCollapsed(const QString &id, bool collapsed);
+    bool matchesMilestoneFilter(const QString &id) const;
 
 signals:
     void openRequested(const QString &id);
@@ -112,6 +113,7 @@ protected:
 
 private:
     QSet<QString> &collapsedTasks();
+    QStringList matchingChildren(const Project::Analysis &info) const;
     void toggleTask(const QString &id);
 
     Project *project_;
@@ -119,6 +121,8 @@ private:
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
     QHash<QString, QSet<QString>> collapsedByPlan_;
+    QSet<QString> filteredCollapsed_;
+    QSet<QString> milestonePathIds_;
     int minimumNameWidth_ = 0;
     bool guard_ = false;
 };
