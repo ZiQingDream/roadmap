@@ -115,7 +115,6 @@ void FollowPanel::sync() {
             contents->addWidget(date, 0, 2, Qt::AlignRight | Qt::AlignTop);
             QStringList meta;
             meta << (node->owner.isEmpty() ? QStringLiteral("未分配") : node->owner);
-            if (project_->scope() == QLatin1String("all")) meta << project_->planName(node->planId);
             meta << row.reasons;
             contents->addWidget(textLabel(meta.join(QStringLiteral(" · ")), 8.5, QFont::Normal, QStringLiteral("muted")), 1, 1, 1, 2);
             contents->setColumnStretch(1, 1);

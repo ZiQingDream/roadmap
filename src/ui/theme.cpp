@@ -38,7 +38,6 @@ Theme Theme::light() {
     theme.focus = QColor("#646da0");
     theme.conflict = QColor("#8e4e43");
     theme.reference = QColor("#8e4e43");
-    theme.zone = QColor("#f9f5eb");
     theme.dot = QColor("#d8cfbe");
     theme.disabledBg = QColor("#f9f5eb");
     theme.disabledText = QColor("#685e51");
@@ -70,7 +69,6 @@ Theme Theme::darkTheme() {
     theme.focus = QColor("#a9b0ee");
     theme.conflict = QColor("#f0b2a6");
     theme.reference = QColor("#f0b2a6");
-    theme.zone = QColor("#2c2824");
     theme.dot = QColor("#51483c");
     theme.disabledBg = QColor("#2c2824");
     theme.disabledText = QColor("#a59481");
@@ -81,8 +79,12 @@ Theme Theme::darkTheme() {
 QString Theme::styleSheet() const {
     QString sheet = QStringLiteral(R"(
 QMainWindow, QDialog { background-color: @sidebar; background-image: url(:/roadmap/paper-grain.png); color: @text; }
+QMenuBar { background: @sidebar; color: @text; border-bottom: 1px solid @hairline; padding: 2px 16px; }
+QMenuBar::item { background: transparent; padding: 5px 9px; }
+QMenuBar::item:selected, QMenuBar::item:pressed { background: @soft; color: @interactive; }
 QMenu { background: @surface; color: @text; border: 1px solid @outline; }
 QMenu::item:selected { background: @soft; color: @interactive; }
+QToolBar#workbenchToolbar { background: transparent; border: none; padding: 0; spacing: 0; }
 QFrame#topBar { border-bottom: 1px solid @hairline; }
 QStatusBar { background: transparent; color: @muted; }
 QDockWidget { color: @text; }
@@ -92,7 +94,7 @@ QFrame#dockHeading { border-bottom: 1px dashed @hairline; }
 QFrame#board { background: @surface; border: 1px solid @outline; border-radius: 6px; }
 QWidget#legendBar { border-top: 1px dashed @hairline; }
 QFrame#blockerNote { background: @dangerSoft; border: 1px dashed @danger; border-radius: 5px; }
-QFrame#planRule, QFrame#planFooter { border-top: 1px dashed @hairline; }
+QFrame#planFooter { border-top: 1px dashed @hairline; }
 QLabel { color: @text; }
 QLabel[role="muted"] { color: @muted; }
 QLabel[role="accent"] { color: @interactive; }
@@ -224,9 +226,6 @@ void drawSketchIcon(QPainter &painter, SketchIcon icon, const QRectF &rect, cons
         line({{5,3.8},{14,3.6},{19.5,9},{19.2,20},{4.7,20.5},{5,3.8}});
         line({{14,3.8},{14.1,9},{19,8.8}}); line({{8.5,13},{16,12.8}}); line({{8.5,17},{14.5,17.1}});
         break;
-    case SketchIcon::Grid:
-        for (int x : {4,14}) for (int y : {4,14}) painter.drawRoundedRect(QRectF(x,y,6,6), .5, .5);
-        break;
     case SketchIcon::Moon: {
         QPainterPath moon(QPointF(20,14));
         moon.cubicTo(12,17,7,10,10,4); moon.cubicTo(2,6,2,15,7,19);
@@ -293,10 +292,6 @@ void drawSketchIcon(QPainter &painter, SketchIcon icon, const QRectF &rect, cons
     case SketchIcon::Reset:
         painter.drawArc(QRectF(4,4,16,16), -134 * 16, 296 * 16);
         line({{4.2,4.8},{4.5,10.6},{9.9,10.2}});
-        break;
-    case SketchIcon::More:
-        painter.setPen(QPen(color, 2.8, Qt::SolidLine, Qt::RoundCap));
-        for (int x : {5,12,19}) painter.drawPoint(QPointF(x,12));
         break;
     }
     painter.restore();

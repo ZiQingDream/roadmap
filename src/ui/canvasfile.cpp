@@ -18,6 +18,7 @@ Q_LOGGING_CATEGORY(canvasLog, "roadmap.canvas")
 
 constexpr auto format = "roadmap-canvas";
 constexpr int version = 1;
+const QLatin1String legacyOverview("all");
 
 constexpr struct {
     const char *key;
@@ -75,7 +76,7 @@ bool readPoint(const QJsonValue &value, QPointF &point) {
 }
 
 bool validId(const QString &id) {
-    return !id.trimmed().isEmpty() && !id.contains(QLatin1Char('|')) && !id.contains(QLatin1Char('>'));
+    return !id.trimmed().isEmpty() && id != legacyOverview && !id.contains(QLatin1Char('|')) && !id.contains(QLatin1Char('>'));
 }
 
 QJsonObject writeNode(const Project::Node &node) {
@@ -129,11 +130,9 @@ QJsonObject Project::toJson() const {
 
     QJsonArray nodes;
     QHash<QString, QJsonObject> positions;
-    const QString all = QStringLiteral("all");
     for (const auto &node : nodes_) {
         nodes.append(writeNode(node));
         positions[node.planId].insert(node.id, writePoint(position(node.planId, node.id)));
-        positions[all].insert(node.id, writePoint(position(all, node.id)));
     }
     QJsonObject layouts;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) layouts.insert(it.key(), it.value());
@@ -169,11 +168,12 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
         const auto object = value.toObject();
         const QString id = object.value("id").toString();
         const QString name = object.value("name").toString();
-        if (!validId(id) || id == QLatin1String("all") || planIds.contains(id) || name.trimmed().isEmpty())
+        if (!validId(id) || planIds.contains(id) || name.trimmed().isEmpty())
             return invalid(QStringLiteral("项目包含无效或重复的计划：%1。").arg(id));
         planIds.insert(id);
         project->plans_.append({id, name});
     }
+    if (!project->plans_.isEmpty()) project->scope_ = project->plans_.first().first;
 
     QSet<QString> nodeIds;
     const auto nodes = json.value("nodes").toArray();
@@ -236,6 +236,7 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
     }
     const auto positions = json.value("positions").toObject();
     for (auto scope = positions.begin(); scope != positions.end(); ++scope) {
+        if (scope.key() == legacyOverview) continue;
         if (!project->hasScope(scope.key()) || !scope.value().isObject())
             return invalid(QStringLiteral("画布 %1 的坐标格式不正确。").arg(scope.key()));
         const auto points = scope.value().toObject();
@@ -286,20 +287,23 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     const auto activeScope = view.value("activeScope");
     const auto selectedId = view.value("selectedId");
     const auto cameras = view.value("cameras");
-    const QString scope = activeScope.toString();
-    const bool validScope = activeScope.isString() && (result.project->hasScope(scope)
-        || (scope.isEmpty() && result.project->plans().isEmpty()));
+    QString scope = activeScope.toString();
+    const bool validScope = activeScope.isString() && (scope == legacyOverview
+        || result.project->hasScope(scope) || (scope.isEmpty() && result.project->scope().isEmpty()));
     if (!validScope || !selectedId.isString() || !cameras.isObject())
         return invalid("validate", "invalid_view", QStringLiteral("当前画布或视角数据无效。"));
+    const Project::Node *selected = nullptr;
     if (!selectedId.toString().isEmpty()) {
-        const auto *node = result.project->node(selectedId.toString());
-        if (!node || node->archived)
+        selected = result.project->node(selectedId.toString());
+        if (!selected || selected->archived)
             return invalid("validate", "invalid_selection", QStringLiteral("当前选中的节点无效。"));
     }
+    if (scope == legacyOverview) scope = selected ? selected->planId : result.project->scope();
     result.project->setScope(scope);
     result.project->setSelectedId(selectedId.toString());
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
+        if (it.key() == legacyOverview) continue;
         const auto camera = it.value().toObject();
         GraphView::Camera state;
         state.scale = camera.value("scale").toDouble();

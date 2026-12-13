@@ -22,6 +22,7 @@
 #include <QLabel>
 #include <QLoggingCategory>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
@@ -35,6 +36,7 @@
 #include <QStatusBar>
 #include <QStyleOptionButton>
 #include <QTimer>
+#include <QToolBar>
 #include <QVBoxLayout>
 
 #include <optional>
@@ -536,7 +538,8 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
 }
 
 void MainWindow::buildToolbar() {
-    auto *menu = new QMenu(this);
+    auto *menu = menuBar();
+    menu->setNativeMenuBar(false);
     auto *file = menu->addMenu(QStringLiteral("文件"));
     createPlanAction_ = file->addAction(QStringLiteral("新建计划…"), this, &MainWindow::createPlan);
     file->addSeparator();
@@ -631,15 +634,21 @@ void MainWindow::buildToolbar() {
                                  QStringLiteral("当前项目为「%1」。").arg(project_.title()));
     });
 
-    auto *top = new QFrame(this);
+    auto *toolbar = new QToolBar(QStringLiteral("工作台工具栏"), this);
+    toolbar->setObjectName(QStringLiteral("workbenchToolbar"));
+    toolbar->setMovable(false);
+    toolbar->setFloatable(false);
+    auto *top = new QFrame(toolbar);
     top->setObjectName(QStringLiteral("topBar"));
     top->setMinimumHeight(82);
+    top->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto *topLayout = new QGridLayout(top);
     topLayout->setContentsMargins(23, 10, 21, 10);
     topLayout->setHorizontalSpacing(10);
     topLayout->setColumnStretch(0, 1);
     topLayout->setColumnStretch(2, 1);
-    setMenuWidget(top);
+    toolbar->addWidget(top);
+    addToolBar(Qt::TopToolBarArea, toolbar);
 
     auto *identity = new QWidget(top);
     auto *identityLayout = new QHBoxLayout(identity);
@@ -698,9 +707,6 @@ void MainWindow::buildToolbar() {
     createButton_ = makeButton(QStringLiteral("新建"), QStringLiteral("primary"), actions);
     bindIcon(createButton_, SketchIcon::Plus);
     buttons->addWidget(createButton_);
-    auto *more = iconButton(QStringLiteral("工作台菜单"), SketchIcon::More, actions);
-    more->setMenu(menu);
-    buttons->addWidget(more);
     topLayout->addWidget(actions, 0, 2);
     for (auto *submenu : {file, edit, view, help}) addActions(submenu->actions());
 }
@@ -849,28 +855,27 @@ void MainWindow::rebuildPlanButtons() {
         delete item->widget();
         delete item;
     }
-    const auto add = [this](const QString &id, const QString &name, SketchIcon icon) {
-        auto *button = new PlanButton(name, planDock_);
+    PlanButton *active = nullptr;
+    for (const auto &plan : project_.plans()) {
+        const QString &id = plan.first;
+        auto *button = new PlanButton(plan.second, planDock_);
         button->setProperty("scope", id);
-        bindIcon(button, icon);
-        button->setIcon(sketchIcon(icon, theme_.interactive));
+        bindIcon(button, SketchIcon::Page);
+        button->setIcon(sketchIcon(SketchIcon::Page, theme_.interactive));
         button->setCount(project_.listIds(id).size());
         plans_->addButton(button);
         planLayout_->addWidget(button);
+        // Include the button in the layout size hint before resizing the scroll area.
         button->show();
-        button->setChecked(id == project_.scope());
+        if (id == project_.scope()) {
+            button->setChecked(true);
+            active = button;
+        }
         connect(button, &QPushButton::clicked, this, [this, id] { openScope(id); });
-    };
-    for (const auto &plan : project_.plans()) add(plan.first, plan.second, SketchIcon::Page);
-    if (!project_.plans().isEmpty()) {
-        auto *rule = new QFrame;
-        rule->setObjectName(QStringLiteral("planRule"));
-        rule->setFixedHeight(1);
-        planLayout_->addWidget(rule);
-        add(QStringLiteral("all"), QStringLiteral("总图"), SketchIcon::Grid);
     }
     auto *scroll = planDock_->findChild<QScrollArea *>(QStringLiteral("planScroll"));
     scroll->setFixedHeight(qMin(210, planLayout_->sizeHint().height()));
+    if (active) QTimer::singleShot(0, active, [scroll, active] { scroll->ensureWidgetVisible(active, 0, 0); });
 }
 
 void MainWindow::showMetrics() {
@@ -925,10 +930,9 @@ void MainWindow::refreshChrome() {
     const bool hasPlan = !project_.scope().isEmpty();
     projectTitle_->setText(project_.title());
     projectTitle_->setToolTip(project_.title());
-    const bool all = project_.scope() == QLatin1String("all");
-    pageTitle_->setText(hasPlan && !all ? scope : project_.title());
+    pageTitle_->setText(hasPlan ? scope : project_.title());
     pageLabel_->setText(page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
-                         : all ? QStringLiteral("项目总图") : QStringLiteral("计划图"));
+                         : QStringLiteral("计划图"));
     setWindowTitle(QStringLiteral("%1 — 项目路线图工作台")
                        .arg(hasPlan ? project_.title() + QStringLiteral(" — ") + scope : project_.title()));
     for (auto *button : plans_->buttons()) {
@@ -943,7 +947,7 @@ void MainWindow::refreshChrome() {
     exportAction_->setEnabled(hasPlan);
     graphActions_->setVisible(page_ == 0 && hasPlan);
     const auto summary = project_.metrics(project_.scope());
-    progressTitle_->setText(all ? QStringLiteral("项目进度") : QStringLiteral("计划进度"));
+    progressTitle_->setText(QStringLiteral("计划进度"));
     progressValue_->setText(summary.completeTotal
         ? QStringLiteral("%1 / %2").arg(summary.completeDone).arg(summary.completeTotal) : QStringLiteral("—"));
     progressBar_->setVisible(summary.completeTotal > 0);

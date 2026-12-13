@@ -31,7 +31,6 @@ struct Theme {
     QColor focus;
     QColor conflict;
     QColor reference;
-    QColor zone;
     QColor dot;
     QColor disabledBg;
     QColor disabledText;
@@ -45,9 +44,9 @@ struct Theme {
 };
 
 enum class SketchIcon {
-    Brand, Canvas, List, Gantt, Search, Plus, Minus, Folder, Page, Grid, Moon, Sun,
+    Brand, Canvas, List, Gantt, Search, Plus, Minus, Folder, Page, Moon, Sun,
     Link, Align, Diamond, Task, Arrow, Back, External, Fold, Focus, Fit, Edit, Alert,
-    Clock, Close, Reset, More
+    Clock, Close, Reset
 };
 
 class QPainter;

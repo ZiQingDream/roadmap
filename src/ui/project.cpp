@@ -89,12 +89,11 @@ void Project::reset() {
 }
 
 QString Project::scopeTitle() const {
-    if (scope_ == QLatin1String("all")) return QStringLiteral("总图");
     return planName(scope_);
 }
 
 bool Project::hasScope(const QString &scope) const {
-    return scope == QLatin1String("all") || std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &plan) {
+    return std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &plan) {
         return plan.first == scope;
     });
 }
@@ -217,13 +216,6 @@ QString Project::layoutKey(const QString &scope, const QString &id) const {
 }
 
 QVector<QString> Project::canvasIds(const QString &scope) const {
-    QVector<QString> ids;
-    if (scope == QLatin1String("all")) {
-        for (const auto &item : nodes_)
-            if (!item.archived) ids.push_back(item.id);
-        return ids;
-    }
-
     const QString focus = focusMilestone(scope);
     QSet<QString> blockingChildren;
     if (!focus.isEmpty()) {
@@ -245,7 +237,7 @@ QVector<QString> Project::canvasIds(const QString &scope) const {
         if (hidden && !blockingChildren.contains(item.id)) continue;
         local.push_back(item.id);
     }
-    ids = local;
+    QVector<QString> ids = local;
     QSet<QString> seen(local.begin(), local.end());
     for (const QString &id : local) {
         for (const QString &neighbor : explicitNeighbors(id)) {
@@ -260,7 +252,7 @@ QVector<QString> Project::canvasIds(const QString &scope) const {
 
 bool Project::isExternal(const QString &scope, const QString &id) const {
     const Node *item = node(id);
-    return item && scope != QLatin1String("all") && item->planId != scope;
+    return item && item->planId != scope;
 }
 
 bool Project::visibleOnCanvas(const QString &scope, const QString &id) const {
@@ -273,19 +265,11 @@ QPointF Project::position(const QString &scope, const QString &id) const {
 }
 
 QPointF Project::defaultPosition(const QString &scope, const QString &id) const {
-    const QPointF fallback = scope == QLatin1String("all") ? QPointF(48, 72)
-                             : scope == QLatin1String("release") ? QPointF(36, 220) : QPointF(48, 160);
+    const QPointF fallback = scope == QLatin1String("release") ? QPointF(36, 220) : QPointF(48, 160);
     return samplePosition(scope, id).value_or(fallback);
 }
 
 std::optional<QPointF> Project::samplePosition(const QString &scope, const QString &id) const {
-    static const QHash<QString, QPointF> overview = {
-        {QStringLiteral("T-PACK"), {40, 90}}, {QStringLiteral("T-CHECK"), {249, 90}},
-        {QStringLiteral("T-ROLL"), {457, 90}}, {QStringLiteral("T-NOTE"), {666, 90}},
-        {QStringLiteral("M-RELEASE"), {242, 238}}, {QStringLiteral("T-LAUNCH"), {457, 238}},
-        {QStringLiteral("M-SIGN"), {660, 238}}, {QStringLiteral("T-MATERIAL"), {40, 449}},
-        {QStringLiteral("T-SEC"), {249, 449}},
-    };
     static const QHash<QString, QPointF> release = {
         {QStringLiteral("T-SEC"), {51, 132}}, {QStringLiteral("M-RELEASE"), {325, 122}},
         {QStringLiteral("T-LAUNCH"), {573, 269}}, {QStringLiteral("M-SIGN"), {561, 431}},
@@ -296,7 +280,7 @@ std::optional<QPointF> Project::samplePosition(const QString &scope, const QStri
         {QStringLiteral("T-MATERIAL"), {56, 192}}, {QStringLiteral("T-SEC"), {309, 181}},
         {QStringLiteral("M-RELEASE"), {568, 260}},
     };
-    const auto *positions = scope == QLatin1String("all") ? &overview : scope == QLatin1String("release") ? &release
+    const auto *positions = scope == QLatin1String("release") ? &release
                             : scope == QLatin1String("platform") ? &platform : nullptr;
     if (!positions) return std::nullopt;
     const auto position = positions->constFind(id);
@@ -693,31 +677,13 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     return true;
 }
 
-QPointF Project::freePosition(const QString &scope, const QString &plan, const QPointF &start) const {
-    constexpr qreal width = 232;
-    constexpr qreal height = 156;
-    QVector<QRectF> occupied;
-    for (const auto &item : nodes_) {
-        if (item.archived || (scope != QLatin1String("all") && item.planId != plan)) continue;
-        occupied.append(QRectF(position(scope, item.id), QSizeF(width, height)));
-    }
-    QPointF position = start;
-    while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &area) {
-        return area.intersects(QRectF(position, QSizeF(width, height)));
-    })) position.ry() += height;
-    return position;
-}
-
 QString Project::createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
                             const QString &canvas, const QPointF &point, QString *error) {
     const Node *parentNode = node(parent);
-    const bool validPlan = std::any_of(plans_.cbegin(), plans_.cend(), [&](const auto &entry) {
-        return entry.first == plan;
-    });
     const char *reason = nullptr;
     if (title.trimmed().isEmpty()) reason = "empty_title";
-    else if (!validPlan) reason = "invalid_plan";
-    else if (canvas != QLatin1String("all") && canvas != plan) reason = "invalid_scope";
+    else if (!hasScope(plan)) reason = "invalid_plan";
+    else if (canvas != plan) reason = "invalid_scope";
     else if (kind != QLatin1String("task") && kind != QLatin1String("milestone")) reason = "invalid_node_kind";
     else if (!parent.isEmpty() && (!parentNode || parentNode->archived || parentNode->planId != plan ||
                                  parentNode->kind != QLatin1String("task") || kind != QLatin1String("task")))
@@ -736,22 +702,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     item.planId = plan;
     item.parentId = parent;
     item.status = kind == QLatin1String("milestone") ? QStringLiteral("pending") : QStringLiteral("todo");
-    auto initialPosition = [&](const QString &scope) {
-        if (scope == canvas) return point;
-        QPointF start = scope == QLatin1String("all") ? QPointF(48, 72) : QPointF(36, 28);
-        if (parentNode) start = position(scope, parent) + QPointF(280, 0);
-        else if (scope == QLatin1String("all")) {
-            for (const auto &other : nodes_) {
-                if (!other.archived && other.planId == plan) {
-                    start = position(scope, other.id) + QPointF(0, 156);
-                    break;
-                }
-            }
-        }
-        return freePosition(scope, plan, start);
-    };
-    setPosition(plan, item.id, initialPosition(plan));
-    setPosition(QStringLiteral("all"), item.id, initialPosition(QStringLiteral("all")));
+    setPosition(plan, item.id, point);
     const QString id = item.id;
     nodes_.append(std::move(item));
     for (const Node *ancestor = node(parent); ancestor; ancestor = node(ancestor->parentId)) expanded_.insert(ancestor->id);
@@ -778,7 +729,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         remember(id, prefix + (undoing ? QStringLiteral("归档新建节点") : QStringLiteral("恢复新建节点")));
         normalizeCommand(changes, prefix);
         if (undoing && selectedId_ == id) setSelectedId({});
-        if (!undoing && (scope_ == QLatin1String("all") || scope_ == item->planId)) setSelectedId(id);
+        if (!undoing && scope_ == item->planId) setSelectedId(id);
         return nullptr;
     });
     qCInfo(projectLog).noquote()

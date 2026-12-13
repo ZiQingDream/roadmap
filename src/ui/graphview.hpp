@@ -99,7 +99,6 @@ private:
     void showContextMenu(const QPoint &pos, bool keyboard = false);
     void updateConnectionDrag(const QPoint &pos);
     void cancelGesture();
-    void drawPlanZones();
     void drawReferenceNote();
     void applyDefaultView();
     void applyScopeCamera();

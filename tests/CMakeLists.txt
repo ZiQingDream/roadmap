@@ -15,4 +15,11 @@ if(WIN32)
         ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
 endif()
 
+option(ROADMAP_DESKTOP_TESTS "Run the workbench test on an interactive Linux X11 desktop" OFF)
+if(ROADMAP_DESKTOP_TESTS)
+    add_test(NAME workbench-desktop
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/desktop_workspace.py $<TARGET_FILE:roadmap-workbench>)
+    set_tests_properties(workbench-desktop PROPERTIES LABELS desktop RUN_SERIAL TRUE TIMEOUT 60)
+endif()
+
 add_subdirectory(project_logging)

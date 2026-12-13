@@ -7,20 +7,28 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDockWidget>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsView>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QStatusBar>
 #include <QTabBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QtTest>
+
+#include <memory>
 
 namespace {
 
@@ -67,6 +75,21 @@ void clickMenuAction(QMenu &menu, const QString &name) {
     QFAIL(qPrintable(name));
 }
 
+void clickFileAction(MainWindow &window, const QString &name) {
+    auto *bar = window.menuBar();
+    QVERIFY(bar->isVisible());
+    for (auto *action : bar->actions()) {
+        if (action->text() != QStringLiteral("文件")) continue;
+        auto *menu = action->menu();
+        QVERIFY(menu);
+        QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->actionGeometry(action).center());
+        QVERIFY(menu->isVisible());
+        clickMenuAction(*menu, name);
+        return;
+    }
+    QFAIL("File menu is missing");
+}
+
 template <class Dialog = QDialog, class Open, class Interact>
 void withDialog(const QString &title, Open open, Interact interact) {
     bool handled = false;
@@ -104,11 +127,11 @@ Field *field(QDialog &dialog, const QString &label) {
     return nullptr;
 }
 
-void typeName(QDialog &dialog, const char *name) {
+void typeName(QDialog &dialog, const QString &name) {
     auto *input = field<QLineEdit>(dialog, QStringLiteral("名称"));
     QVERIFY(input);
     QTest::keyClick(input, Qt::Key_A, Qt::ControlModifier);
-    QTest::keyClicks(input, QString::fromLatin1(name));
+    QTest::keyClicks(input, name);
 }
 
 void choose(QComboBox &combo, const QString &option) {
@@ -126,7 +149,7 @@ void show(MainWindow &window) {
     QApplication::processEvents();
 }
 
-void createFromToolbar(MainWindow &window, const QString &kind, const char *name, const QString &plan = {}) {
+void createFromToolbar(MainWindow &window, const QString &kind, const QString &name) {
     auto *create = button(window, QStringLiteral("新建"));
     QVERIFY(create && create->menu());
     auto *menu = create->menu();
@@ -136,8 +159,7 @@ void createFromToolbar(MainWindow &window, const QString &kind, const char *name
     }, [&](QDialog &dialog) {
         auto *planField = field<QComboBox>(dialog, QStringLiteral("所属计划"));
         QVERIFY(planField);
-        QCOMPARE(planField->isEnabled(), !plan.isEmpty());
-        if (!plan.isEmpty()) choose(*planField, plan);
+        QVERIFY(!planField->isEnabled());
         typeName(dialog, name);
         click(dialog, QStringLiteral("创建"));
     });
@@ -193,13 +215,25 @@ void addDependency(MainWindow &window, const QString &from, const QString &to, b
 
 void canvasFileDialog(MainWindow &window, bool save, const QString &path) {
     withDialog<QFileDialog>(save ? QStringLiteral("保存画布") : QStringLiteral("打开画布"), [&] {
-        triggerCommand(window, QKeySequence(save ? QKeySequence::Save : QKeySequence::Open));
+        clickFileAction(window, save ? QStringLiteral("保存画布") : QStringLiteral("打开画布…"));
     }, [&](QFileDialog &dialog) {
         auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
         QVERIFY(name);
         name->setText(path);
         QTest::keyClick(name, Qt::Key_Return);
     });
+}
+
+void writeEmptyCanvasFixture(const QString &path, const QString &activeScope) {
+    const QJsonObject project{{"title", "Empty"}, {"plans", QJsonArray{}}, {"nodes", QJsonArray{}},
+        {"dependencies", QJsonArray{}}, {"efforts", QJsonArray{}}, {"expanded", QJsonArray{}},
+        {"positions", QJsonObject{}}};
+    const QJsonObject root{{"format", "roadmap-canvas"}, {"version", 1}, {"project", project},
+        {"view", QJsonObject{{"activeScope", activeScope}, {"selectedId", ""}, {"cameras", QJsonObject{}}}}};
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto content = QJsonDocument(root).toJson();
+    QCOMPARE(file.write(content), qint64(content.size()));
 }
 
 }  // namespace
@@ -284,8 +318,8 @@ private slots:
         QCOMPARE(rowFor(*table, task), -1);
         QCOMPARE(cellFor(*table, renamed, 3), QStringLiteral("QA"));
 
-        click(window, QStringLiteral("总图"));
-        createFromToolbar(window, QStringLiteral("任务"), "Platform checklist", QStringLiteral("平台计划"));
+        click(window, QStringLiteral("平台计划"));
+        createFromToolbar(window, QStringLiteral("任务"), "Platform checklist");
         click(window, QStringLiteral("任务清单"));
         QCOMPARE(cellFor(*table, QStringLiteral("Platform checklist"), 1), QStringLiteral("平台计划"));
     }
@@ -301,7 +335,7 @@ private slots:
 
         addDependency(window, rollbackChoice, reviewChoice);
         addDependency(window, reviewChoice, rollbackChoice, true);
-        click(window, QStringLiteral("总图"));
+        click(window, QStringLiteral("平台计划"));
         click(window, QStringLiteral("任务清单"));
         auto *table = window.findChild<QTableWidget *>();
         auto *detail = window.findChild<QDockWidget *>(QStringLiteral("detailDock"));
@@ -314,21 +348,26 @@ private slots:
         QTest::mouseClick(tabs, Qt::LeftButton, Qt::NoModifier, tabs->tabRect(1).center());
         QVERIFY(button(*detail, QStringLiteral("验证回滚步骤")));
 
+        click(window, QStringLiteral("发布计划"));
         selectRow(*table, milestone);
         auto *confirm = button(*detail, QStringLiteral("确认里程碑"));
         QVERIFY(confirm && !confirm->isEnabled());
         QVERIFY(cellFor(*table, launch, 2).contains(QStringLiteral("等待")));
 
+        click(window, QStringLiteral("平台计划"));
         selectRow(*table, review);
         click(*detail, QStringLiteral("完成任务"));
         QVERIFY(cellFor(*table, review, 2).contains(QStringLiteral("已完成")));
+        click(window, QStringLiteral("发布计划"));
         selectRow(*table, milestone);
         click(*detail, QStringLiteral("确认里程碑"));
         QCOMPARE(cellFor(*table, milestone, 2), QStringLiteral("已确认"));
         QCOMPARE(cellFor(*table, launch, 2), QStringLiteral("可开始"));
 
+        click(window, QStringLiteral("平台计划"));
         selectRow(*table, review);
         click(*detail, QStringLiteral("重开任务"));
+        click(window, QStringLiteral("发布计划"));
         QVERIFY(cellFor(*table, milestone, 2).contains(QStringLiteral("待确认")));
         QVERIFY(cellFor(*table, launch, 2).contains(QStringLiteral("等待")));
     }
@@ -367,6 +406,244 @@ private slots:
         QVERIFY(detail);
         click(*detail, QStringLiteral("完成任务"));
         QVERIFY(!cellFor(*table, milestone, 2).contains(QStringLiteral("等待")));
+    }
+
+    void createPlansThroughBothMenus() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("plans.json"));
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *bar = window.menuBar();
+        QVERIFY(bar->isVisible());
+        QStringList menus;
+        for (const auto *action : bar->actions()) menus.append(action->text());
+        QCOMPARE(menus, (QStringList{QStringLiteral("文件"), QStringLiteral("编辑"),
+                                    QStringLiteral("视图"), QStringLiteral("帮助")}));
+        QVERIFY(!button(window, QStringLiteral("总图")));
+        QVERIFY(!button(window, QStringLiteral("工作台菜单")));
+        const auto newPlan = QStringLiteral("新建计划…");
+        auto *file = bar->actions().first()->menu();
+        QVERIFY(file);
+        withDialog(QStringLiteral("新建计划"), [&] {
+            QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->actionGeometry(file->menuAction()).center());
+            clickMenuAction(*file, newPlan);
+        }, [&](QDialog &dialog) {
+            const auto submit = QStringLiteral("创建");
+            auto *error = dialog.findChild<QLabel *>(QStringLiteral("formError"));
+            QVERIFY(error);
+            click(dialog, submit);
+            QCOMPARE(error->text(), QStringLiteral("请输入计划名称。"));
+            auto *input = field<QLineEdit>(dialog, QStringLiteral("名称"));
+            QVERIFY(input);
+            input->setText(QStringLiteral(" 发布计划 "));
+            click(dialog, submit);
+            QCOMPARE(error->text(), QStringLiteral("已有同名计划，请使用其他名称。"));
+            input->setText(QStringLiteral("  QA  "));
+            QTest::keyClick(input, Qt::Key_Return);
+        });
+        QTRY_VERIFY2(visiblePlan(window, QStringLiteral("QA")), "New plan QA is clipped in the sidebar");
+        auto *qa = visiblePlan(window, QStringLiteral("QA"));
+        QVERIFY(qa && qa->isChecked());
+        QCOMPARE(qa->accessibleName(), QStringLiteral("QA，0 个节点"));
+
+        click(window, QStringLiteral("甘特图"));
+        auto *create = button(window, QStringLiteral("新建"));
+        QVERIFY(create && create->menu());
+        auto *menu = create->menu();
+        withDialog(QStringLiteral("新建计划"), [&] {
+            QTimer::singleShot(0, menu, [=] { clickMenuAction(*menu, newPlan); });
+            QTest::mouseClick(create, Qt::LeftButton);
+        }, [](QDialog &dialog) {
+            typeName(dialog, "Support");
+            click(dialog, QStringLiteral("创建"));
+        });
+        QTRY_VERIFY2(visiblePlan(window, QStringLiteral("Support")), "New plan Support is clipped in the sidebar");
+        auto *support = visiblePlan(window, QStringLiteral("Support"));
+        QVERIFY(support && support->isChecked());
+        QVERIFY(button(window, QStringLiteral("画布"))->isChecked());
+        canvasFileDialog(window, true, path);
+        QVERIFY(window.close());
+
+        MainWindow restored;
+        show(restored);
+        canvasFileDialog(restored, false, path);
+        QTRY_VERIFY(button(restored, QStringLiteral("Support")));
+        support = button(restored, QStringLiteral("Support"));
+        QVERIFY(support && support->isChecked());
+        QCOMPARE(support->accessibleName(), QStringLiteral("Support，0 个节点"));
+        qa = button(restored, QStringLiteral("QA"));
+        QVERIFY(qa && qa->geometry().top() < support->geometry().top());
+        createFromToolbar(restored, QStringLiteral("任务"), "Support checklist");
+        click(restored, QStringLiteral("任务清单"));
+        auto *table = restored.findChild<QTableWidget *>();
+        QVERIFY(table);
+        QCOMPARE(cellFor(*table, QStringLiteral("Support checklist"), 1), QStringLiteral("Support"));
+    }
+
+    void openLegacyOverview() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("legacy.json"));
+        Project sample(Project::InitialContent::Sample);
+        sample.setPosition(QStringLiteral("platform"), QStringLiteral("T-SEC"), QPointF(123, 456));
+        auto project = sample.toJson();
+        auto positions = project.value("positions").toObject();
+        positions.insert("all", QJsonObject{{"T-SEC", QJsonObject{{"x", 9}, {"y", 8}}}});
+        project.insert("positions", positions);
+        const QJsonObject camera{{"scale", 1.1}, {"center", QJsonObject{{"x", 10}, {"y", 20}}}};
+        const auto write = [&](const QJsonObject &data, const QString &selection) {
+            const QJsonObject root{{"format", "roadmap-canvas"}, {"version", 1}, {"project", data},
+                {"view", QJsonObject{{"activeScope", "all"}, {"selectedId", selection},
+                    {"cameras", QJsonObject{{"all", camera}, {"platform", camera}}}}}};
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QJsonDocument(root).toJson()) > 0);
+        };
+        const auto security = QStringLiteral("T-SEC");
+        const auto platform = QStringLiteral("platform");
+        write(project, security);
+        QString error;
+        auto loaded = CanvasFile::open(path, &error);
+        QVERIFY2(loaded.project, qPrintable(error));
+        QCOMPARE(loaded.project->scope(), platform);
+        QCOMPARE(loaded.project->selectedId(), security);
+        QCOMPARE(loaded.project->toJson(), sample.toJson());
+        QCOMPARE(loaded.cameras.keys(), (QList<QString>{platform}));
+        QCOMPARE(loaded.cameras.value(platform).center, QPointF(10, 20));
+        const auto upgraded = directory.filePath(QStringLiteral("upgraded.json"));
+        QVERIFY2(CanvasFile::save(upgraded, *loaded.project, loaded.cameras, &error), qPrintable(error));
+        QFile file(upgraded);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+        QVERIFY(!saved.value("project").toObject().value("positions").toObject().contains("all"));
+        QVERIFY(!saved.value("view").toObject().value("cameras").toObject().contains("all"));
+
+        write(project, QString());
+        loaded = CanvasFile::open(path, &error);
+        QVERIFY2(loaded.project, qPrintable(error));
+        QCOMPARE(loaded.project->scope(), QStringLiteral("release"));
+    }
+
+    void createFirstPlanInLegacyEmptyProject() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("empty.json"));
+        writeEmptyCanvasFixture(path, QStringLiteral("all"));
+
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        const auto newPlan = QStringLiteral("新建计划");
+        QVERIFY(button(window, newPlan));
+        withDialog(newPlan, [&] { click(window, newPlan); }, [](QDialog &dialog) {
+            typeName(dialog, "First plan");
+            click(dialog, QStringLiteral("创建"));
+        });
+        QVERIFY(!button(window, newPlan));
+        QTRY_VERIFY2_WITH_TIMEOUT(visiblePlan(window, QStringLiteral("First plan")), "First plan is clipped in the sidebar", 1000);
+        auto *plan = visiblePlan(window, QStringLiteral("First plan"));
+        QVERIFY(plan && plan->isChecked());
+        QVERIFY(window.findChild<QGraphicsView *>()->isVisible());
+    }
+
+    void saveAndReloadFiveIndependentPlans() {
+        constexpr int planCount = 5;
+        constexpr int taskCount = 21;
+        constexpr int milestoneCount = 6;
+        constexpr int nodeCount = taskCount + milestoneCount;
+        const auto task = QStringLiteral("任务");
+        const auto milestone = QStringLiteral("里程碑");
+        const auto nodeTitle = [](int plan, const QString &kind, int index) {
+            return QStringLiteral("Plan %1 %2 %3").arg(plan).arg(kind).arg(index);
+        };
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto savedPath = directory.filePath(QStringLiteral("five-plans.json"));
+        writeEmptyCanvasFixture(savedPath, QString());
+        auto window = std::make_unique<MainWindow>();
+        show(*window);
+        canvasFileDialog(*window, false, savedPath);
+
+        QStringList plans;
+        for (int round = 1; round <= planCount; ++round) {
+            const auto name = QStringLiteral("Delivery plan %1").arg(round);
+            withDialog(QStringLiteral("新建计划"), [&] {
+                clickFileAction(*window, QStringLiteral("新建计划…"));
+            }, [&](QDialog &dialog) {
+                typeName(dialog, name);
+                click(dialog, QStringLiteral("创建"));
+            });
+            QTRY_VERIFY2(visiblePlan(*window, name), qPrintable(name + QStringLiteral(" is clipped after creation")));
+            QVERIFY(visiblePlan(*window, name)->isChecked());
+            const auto *canvasButton = button(*window, QStringLiteral("画布"));
+            QVERIFY(canvasButton && canvasButton->isChecked());
+            plans.append(name);
+
+            for (int index = 1; index <= taskCount; ++index)
+                createFromToolbar(*window, task, nodeTitle(round, QStringLiteral("task"), index));
+            for (int index = 1; index <= milestoneCount; ++index)
+                createFromToolbar(*window, milestone, nodeTitle(round, QStringLiteral("milestone"), index));
+
+            clickFileAction(*window, QStringLiteral("保存画布"));
+            auto *status = window->findChild<QStatusBar *>();
+            QVERIFY(status);
+            QCOMPARE(status->currentMessage(), QStringLiteral("已保存画布 five-plans.json"));
+            clickFileAction(*window, QStringLiteral("退出"));
+            QVERIFY(!window->isVisible());
+
+            window = std::make_unique<MainWindow>();
+            show(*window);
+            canvasFileDialog(*window, false, savedPath);
+            QTRY_VERIFY2(visiblePlan(*window, name), qPrintable(name + QStringLiteral(" is clipped after reopening")));
+            QVERIFY(visiblePlan(*window, name)->isChecked());
+            status = window->findChild<QStatusBar *>();
+            auto *sidebar = window->findChild<QScrollArea *>(QStringLiteral("planScroll"));
+            auto *canvas = window->findChild<QGraphicsView *>();
+            auto *table = window->findChild<QTableWidget *>();
+            QVERIFY(status && sidebar && canvas && table);
+            QCOMPARE(sidebar->widget()->findChildren<QPushButton *>().size(), round);
+            QApplication::processEvents();
+
+            for (int plan = 1; plan <= round; ++plan) {
+                const auto &planName = plans.at(plan - 1);
+                auto *target = button(*window, planName);
+                QVERIFY2(target, qPrintable(planName));
+                if (!visiblePlan(*window, planName)) {
+                    auto *viewport = sidebar->viewport();
+                    const QPoint center = viewport->rect().center();
+                    const QPoint buttonCenter = target->mapTo(viewport, target->rect().center());
+                    const int delta = buttonCenter.y() < 0 ? 120 : -120;
+                    QWheelEvent wheel(center, viewport->mapToGlobal(center), {}, {0, delta},
+                                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QApplication::sendEvent(viewport, &wheel);
+                }
+                QTRY_VERIFY2(visiblePlan(*window, planName), qPrintable(planName + QStringLiteral(" cannot be reached in the sidebar")));
+                QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                                  target->mapTo(window.get(), target->rect().center()));
+                QVERIFY(target->isChecked());
+
+                click(*window, QStringLiteral("画布"));
+                QVERIFY(canvas->isVisible());
+                const auto summary = QStringLiteral("%1 个可见节点 · 0 条依赖").arg(nodeCount);
+                QVERIFY2(status->currentMessage().startsWith(summary), qPrintable(planName));
+
+                click(*window, QStringLiteral("任务清单"));
+                QVERIFY(table->isVisible());
+                QCOMPARE(table->rowCount(), nodeCount);
+                for (int index = 1; index <= taskCount; ++index) {
+                    const auto title = nodeTitle(plan, QStringLiteral("task"), index);
+                    QCOMPARE(cellFor(*table, title, 1), planName);
+                    QCOMPARE(cellFor(*table, title, 2), QStringLiteral("可开始"));
+                }
+                for (int index = 1; index <= milestoneCount; ++index) {
+                    const auto title = nodeTitle(plan, QStringLiteral("milestone"), index);
+                    QCOMPARE(cellFor(*table, title, 1), planName);
+                    QCOMPARE(cellFor(*table, title, 2), QStringLiteral("待确认"));
+                }
+            }
+        }
     }
 };
 

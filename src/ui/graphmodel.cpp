@@ -33,7 +33,7 @@ void GraphModel::sync(const QString &scope) {
         card.milestone = item->kind == QLatin1String("milestone");
         card.external = project_.isExternal(scope_, id);
         card.parent = !info.leaf;
-        card.foldable = !card.external && card.parent && scope_ != QLatin1String("all");
+        card.foldable = !card.external && card.parent;
         card.folded = project_.folded(id);
         card.kind = card.milestone ? QStringLiteral("里程碑")
                                    : info.leaf ? QStringLiteral("任务") : QStringLiteral("父任务");
@@ -62,7 +62,7 @@ void GraphModel::sync(const QString &scope) {
         }
     }
 
-    if (scope_ != QLatin1String("all")) placeExternalNodes(ids);
+    placeExternalNodes(ids);
     emit modelReset();
 }
 

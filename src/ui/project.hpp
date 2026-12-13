@@ -185,7 +185,6 @@ private:
     void recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay);
     bool replayCommand(bool undoing, QString *error);
     bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
-    QPointF freePosition(const QString &scope, const QString &plan, const QPointF &start) const;
 
     QString title_ = QStringLiteral("未命名项目");
     QDate today_;

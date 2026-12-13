@@ -13,7 +13,6 @@
 #include <QContextMenuEvent>
 #include <QFontMetrics>
 #include <QGraphicsPathItem>
-#include <QGraphicsRectItem>
 #include <QHelpEvent>
 #include <QImage>
 #include <QKeyEvent>
@@ -372,7 +371,6 @@ void GraphView::sync() {
     scope_ = next;
     graphScene_->undoStack().clear();
     model_->sync(scope_);
-    drawPlanZones();
     drawReferenceNote();
     for (NodeId id : model_->allNodeIds()) {
         auto *node = graphScene_->nodeGraphicsObject(id);
@@ -609,33 +607,26 @@ void GraphView::arrangeSelection(Qt::Orientation axis, bool distribute) {
 }
 
 void GraphView::relayout() {
-    QHash<QString, QPointF> positions;
-    qreal left = 48;
     const auto ids = project_->canvasIds(scope_);
-    for (const auto &plan : project_->plans()) {
-        if (scope_ != QLatin1String("all") && scope_ != plan.first) continue;
-        QSet<QString> local;
-        for (const QString &id : ids)
-            if (project_->node(id)->planId == plan.first) local.insert(id);
-        QHash<QString, int> depths;
-        std::function<int(const QString &)> depth = [&](const QString &id) {
-            if (depths.contains(id)) return depths.value(id);
-            int column = 0;
-            for (const QString &before : project_->predecessors(id))
-                if (local.contains(before)) column = qMax(column, depth(before) + 1);
-            depths.insert(id, column);
-            return column;
-        };
-        QHash<int, int> rows;
-        int lastColumn = 0;
-        for (const QString &id : ids) {
-            if (!local.contains(id)) continue;
-            const int column = depth(id);
-            const int row = rows[column]++;
-            positions.insert(id, {left + column * (kCardWidth + 72), 72 + row * (kCardHeight + 32)});
-            lastColumn = qMax(lastColumn, column);
-        }
-        left += (lastColumn + 1) * (kCardWidth + 72) + 96;
+    QSet<QString> local;
+    for (const QString &id : ids)
+        if (!project_->isExternal(scope_, id)) local.insert(id);
+    QHash<QString, int> depths;
+    std::function<int(const QString &)> depth = [&](const QString &id) {
+        if (depths.contains(id)) return depths.value(id);
+        int column = 0;
+        for (const QString &before : project_->predecessors(id))
+            if (local.contains(before)) column = qMax(column, depth(before) + 1);
+        depths.insert(id, column);
+        return column;
+    };
+    QHash<int, int> rows;
+    QHash<QString, QPointF> positions;
+    for (const QString &id : ids) {
+        if (!local.contains(id)) continue;
+        const int column = depth(id);
+        const int row = rows[column]++;
+        positions.insert(id, {48 + column * (kCardWidth + 72), 72 + row * (kCardHeight + 32)});
     }
     project_->moveNodes(scope_, positions, QStringLiteral("重新布局"));
 }
@@ -672,32 +663,6 @@ void GraphView::restoreSampleLayout() {
     }
     project_->moveNodes(scope_, positions, QStringLiteral("恢复示例布局"));
     fitAll();
-}
-
-void GraphView::drawPlanZones() {
-    if (scope_ != QLatin1String("all")) return;
-
-    QHash<QString, QRectF> planBounds;
-    for (const NodeId id : model_->allNodeIds()) {
-        auto *node = graphScene_->nodeGraphicsObject(id);
-        const QString &planId = model_->card(id).planId;
-        planBounds[planId] |= QRectF(node->pos(), model_->card(id).size());
-    }
-
-    QColor fill = theme_.zone;
-    fill.setAlpha(170);
-    for (const auto &plan : project_->plans()) {
-        const QRectF bounds = planBounds.value(plan.first);
-        if (!bounds.isEmpty()) {
-            const QRectF area = bounds.adjusted(-22, -50, 22, 26);
-            auto *zone = graphScene_->addRect(area, QPen(theme_.outline, 1, Qt::DashLine), fill);
-            zone->setZValue(-3);
-            auto *label = graphScene_->addSimpleText(plan.second, displayFont(16, true));
-            label->setBrush(theme_.muted);
-            label->setPos(area.left() + 16, area.top() + 12);
-            label->setZValue(-2);
-        }
-    }
 }
 
 void GraphView::drawReferenceNote() {

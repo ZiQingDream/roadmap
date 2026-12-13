@@ -140,12 +140,10 @@ void createNodeDialog(QWidget *parent, Project *project, const QString &kind, co
     form->addWidget(name);
     form->addWidget(title);
     auto *plan = new QComboBox(body);
-    if (canvas == QLatin1String("all") && !parentNode)
-        plan->addItem(QStringLiteral("选择计划"), QString());
     for (const auto &item : project->plans()) plan->addItem(item.second, item.first);
     const QString planId = parentNode ? parentNode->planId : canvas;
-    plan->setCurrentIndex(qMax(0, plan->findData(planId)));
-    plan->setEnabled(canvas == QLatin1String("all") && !parentNode);
+    plan->setCurrentIndex(plan->findData(planId));
+    plan->setEnabled(false);
     auto *planLabel = new QLabel(QStringLiteral("所属计划"), body);
     planLabel->setBuddy(plan);
     form->addWidget(planLabel);
