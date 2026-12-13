@@ -103,6 +103,7 @@ private:
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
+    int minimumNameWidth_ = 0;
     bool guard_ = false;
 };
 

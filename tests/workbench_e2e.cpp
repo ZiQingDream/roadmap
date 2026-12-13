@@ -18,6 +18,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsView>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -27,6 +28,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableWidget>
@@ -186,25 +188,27 @@ void createFromToolbar(MainWindow &window, const QString &kind, const QString &n
     });
 }
 
-int rowFor(const QTableWidget &table, const QString &name) {
-    for (int row = 0; row < table.rowCount(); ++row) {
-        if (table.item(row, 0)->text() == name) return row;
+int rowFor(const QAbstractItemView &table, const QString &titleOrPath) {
+    for (int row = 0; row < table.model()->rowCount(); ++row) {
+        const auto index = table.model()->index(row, 0);
+        if (index.data(Qt::ToolTipRole).toString() == titleOrPath || index.data().toString() == titleOrPath)
+            return row;
     }
     return -1;
 }
 
-void selectRow(QTableWidget &table, const QString &name) {
+void selectRow(QAbstractItemView &table, const QString &name) {
     const int row = rowFor(table, name);
     QVERIFY2(row >= 0, qPrintable(name));
-    auto *item = table.item(row, 0);
-    table.scrollToItem(item);
-    QTest::mouseClick(table.viewport(), Qt::LeftButton, Qt::NoModifier, table.visualItemRect(item).center());
-    QCOMPARE(table.currentRow(), row);
+    const auto index = table.model()->index(row, 0);
+    table.scrollTo(index);
+    QTest::mouseClick(table.viewport(), Qt::LeftButton, Qt::NoModifier, table.visualRect(index).center());
+    QCOMPARE(table.currentIndex().row(), row);
 }
 
-QString cellFor(const QTableWidget &table, const QString &name, int column) {
+QString cellFor(const QAbstractItemView &table, const QString &name, int column) {
     const int row = rowFor(table, name);
-    return row < 0 ? QString() : table.item(row, column)->text();
+    return table.model()->index(row, column).data().toString();
 }
 
 template <class T>
@@ -281,6 +285,7 @@ class WorkbenchE2E : public QObject {
 
 private:
 #include "inspector_slots.inc"
+#include "list_slots.inc"
 
 private slots:
     void savesVersionTwoAndRejectsOtherVersions() {
