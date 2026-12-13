@@ -639,8 +639,10 @@ public:
         return scope_->currentIndex() == 1 ? canvas_ : project_->scope();
     }
 
+    bool milestonesOnly() const { return milestones_->isChecked(); }
+
     bool accepts(const Project::Node &node) const {
-        return !milestones_->isChecked() || node.milestone;
+        return !milestonesOnly() || node.milestone;
     }
 
 private:
@@ -718,7 +720,7 @@ public:
         const int progressWidth = progress.isEmpty() ? 0 : cell.fontMetrics.horizontalAdvance(progress) + 10;
         const auto text = cell.rect.adjusted(marker.right() + 6 - cell.rect.left(), 0, -8, 0);
         const QString visible = cell.fontMetrics.elidedText(title, Qt::ElideRight, text.width() - progressWidth);
-        painter->setPen(theme_.text);
+        painter->setPen(cell.state & QStyle::State_Selected ? theme_.text : cell.palette.color(QPalette::Text));
         painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter, visible);
         if (!progress.isEmpty()) {
             painter->setPen(theme_.muted);
@@ -805,7 +807,19 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
 }
 
 QSet<QString> &TaskListPanel::collapsedTasks() {
-    return collapsedByPlan_[project_->scope()];
+    return filter_->milestonesOnly() ? filteredCollapsed_ : collapsedByPlan_[project_->scope()];
+}
+
+bool TaskListPanel::matchesMilestoneFilter(const QString &id) const {
+    return !filter_->milestonesOnly() || milestonePathIds_.contains(id);
+}
+
+QStringList TaskListPanel::matchingChildren(const Project::Analysis &info) const {
+    if (!filter_->milestonesOnly()) return info.children;
+    QStringList children;
+    for (const auto &child : info.children)
+        if (matchesMilestoneFilter(child)) children.append(child);
+    return children;
 }
 
 void TaskListPanel::toggleTask(const QString &id) {
@@ -824,7 +838,7 @@ void TaskListPanel::setBranchCollapsed(const QString &id, bool collapsed) {
     // Include descendants already hidden by an ancestor.
     const auto branch = project_->listIds(id);
     for (const auto &task : branch) {
-        if (collapsed && !project_->analysisOf(task).leaf) folds.insert(task);
+        if (collapsed && !matchingChildren(project_->analysisOf(task)).isEmpty()) folds.insert(task);
         else folds.remove(task);
     }
     sync();
@@ -875,6 +889,21 @@ void TaskListPanel::setTheme(const Theme &theme) {
 
 void TaskListPanel::sync() {
     filter_->sync();
+    // Match across the plan so a task can be located even outside the visible branch.
+    milestonePathIds_.clear();
+    if (!filter_->milestonesOnly()) {
+        filteredCollapsed_.clear();
+    } else {
+        const auto ids = project_->listIds(project_->scope());
+        for (const auto &id : ids) {
+            const auto *task = project_->node(id);
+            if (!task->milestone) continue;
+            while (task && !milestonePathIds_.contains(task->id)) {
+                milestonePathIds_.insert(task->id);
+                task = project_->node(task->parentId);
+            }
+        }
+    }
     guard_ = true;
     table_->setRowCount(0);
     int row = 0;
@@ -884,37 +913,33 @@ void TaskListPanel::sync() {
     QVector<Entry> pending;
     const auto scope = filter_->scope();
     const auto roots = project_->node(scope) ? QVector<QString>{scope} : project_->canvasIds(scope);
-    for (auto it = roots.crbegin(); it != roots.crend(); ++it) pending.append(Entry{*it, {}});
+    for (auto it = roots.crbegin(); it != roots.crend(); ++it)
+        if (matchesMilestoneFilter(*it)) pending.append(Entry{*it, {}});
     while (!pending.isEmpty()) {
         const auto entry = pending.takeLast();
         const auto &id = entry.id;
         const auto *node = project_->node(id);
         const auto info = project_->analysisOf(id);
-        const bool visible = filter_->accepts(*node);
-        const bool collapsed = !info.leaf && visible && collapsedTasks().contains(id);
+        const auto children = matchingChildren(info);
+        const bool collapsed = !children.isEmpty() && collapsedTasks().contains(id);
         const int depth = entry.lines.size();
-        for (int i = collapsed ? -1 : info.children.size() - 1; i >= 0; --i) {
-            QBitArray lines;
-            if (visible) {
-                lines = entry.lines;
-                lines.resize(depth + 1);
-                lines.setBit(depth, i + 1 < info.children.size());
-            }
-            pending.append(Entry{info.children.at(i), lines});
+        for (int i = collapsed ? -1 : children.size() - 1; i >= 0; --i) {
+            auto lines = entry.lines;
+            lines.resize(depth + 1);
+            lines.setBit(depth, i + 1 < children.size());
+            pending.append(Entry{children.at(i), lines});
         }
-        if (!visible) continue;
         maxDepth = std::max(maxDepth, depth);
+        const bool ancestor = filter_->milestonesOnly() && !node->milestone;
         const auto icon = node->milestone ? SketchIcon::Diamond
                         : info.leaf ? SketchIcon::Task : SketchIcon::Folder;
         table_->insertRow(row);
         table_->setRowHeight(row, 45);
-        auto *name = new QTableWidgetItem(sketchIcon(icon, theme_.interactive), node->title);
+        auto *name = new QTableWidgetItem(sketchIcon(icon, ancestor ? theme_.muted : theme_.interactive), node->title);
         name->setData(branchLinesRole, entry.lines);
-        if (!info.leaf) {
-            name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
-            name->setData(collapsedRole, collapsed);
-        }
-        name->setFont(appFont(10, QFont::Medium));
+        if (!info.leaf) name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
+        if (!children.isEmpty()) name->setData(collapsedRole, collapsed);
+        name->setFont(appFont(10, ancestor ? QFont::Normal : QFont::Medium));
         table_->setItem(row, 0, name);
         table_->setItem(row, 1, new QTableWidgetItem(project_->planName(node->planId)));
         auto badges = project_->statusBadges(id);
@@ -930,6 +955,7 @@ void TaskListPanel::sync() {
         table_->setItem(row, 5, new QTableWidgetItem(shortDateText(node->originalDue)));
         for (int column = 0; column < table_->columnCount(); ++column) {
             auto *item = table_->item(row, column);
+            if (ancestor) item->setForeground(theme_.muted);
             item->setData(Qt::UserRole, id);
             item->setToolTip(item->text());
         }
