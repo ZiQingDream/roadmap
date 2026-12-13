@@ -1,4 +1,5 @@
 #include "canvasfile.hpp"
+#include "historycodec.hpp"
 #include "../logging.hpp"
 
 #include <QFile>
@@ -81,8 +82,7 @@ bool validId(const QString &id) {
 
 QJsonObject writeNode(const Project::Node &node) {
     QJsonArray history;
-    for (const auto &entry : node.history)
-        history.append(QJsonObject{{"message", entry.message}, {"at", entry.at.toUTC().toString(Qt::ISODateWithMs)}});
+    for (const auto &entry : node.history) history.append(historycodec::encode(entry));
     QJsonObject object{{"milestone", node.milestone}, {"riskAccepted", node.riskAccepted}, {"archived", node.archived}, {"history", history}};
     for (const auto &field : nodeStrings) object.insert(QLatin1String(field.key), node.*field.field);
     for (const auto &field : nodeDates) object.insert(QLatin1String(field.key), writeDate(node.*field.field));
@@ -111,12 +111,11 @@ bool readNode(const QJsonObject &object, Project::Node &node) {
     if (!riskAccepted.isBool() || !archived.isBool() || !history.isArray()) return false;
     node.riskAccepted = riskAccepted.toBool();
     node.archived = archived.toBool();
+    node.history.reserve(history.toArray().size());
     for (const QJsonValue &value : history.toArray()) {
-        const auto entry = value.toObject();
-        const auto message = entry.value("message");
-        const auto at = QDateTime::fromString(entry.value("at").toString(), Qt::ISODateWithMs);
-        if (!message.isString() || !at.isValid()) return false;
-        node.history.append({message.toString(), at.toLocalTime()});
+        auto event = historycodec::decode(value.toObject(), node.id);
+        if (!event) return false;
+        node.history.append(std::move(*event));
     }
     return true;
 }

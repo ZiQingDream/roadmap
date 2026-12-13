@@ -1,4 +1,5 @@
 #include "appconfig.hpp"
+#include "historytext.hpp"
 #include "logging.hpp"
 #include "mainwindow.hpp"
 #include "project.hpp"
@@ -56,7 +57,7 @@ int main(int argc, char *argv[]) {
         const auto release = project.metrics(QStringLiteral("release"));
         const auto platform = project.metrics(QStringLiteral("platform"));
         const auto all = project.metrics(QStringLiteral("all"));
-        const auto follows = project.followUps(QStringLiteral("platform"));
+        const auto follows = displayFollowUps(project.followUps(QStringLiteral("platform")));
         std::fprintf(stdout, "release %d/%d late %d/%d\n", release.completeDone, release.completeTotal, release.lateDone, release.lateTotal);
         std::fprintf(stdout, "platform %d/%d late %d/%d\n", platform.completeDone, platform.completeTotal, platform.lateDone, platform.lateTotal);
         std::fprintf(stdout, "project %d/%d late %d/%d\n", all.completeDone, all.completeTotal, all.lateDone, all.lateTotal);

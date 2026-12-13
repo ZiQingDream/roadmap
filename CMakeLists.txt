@@ -79,7 +79,7 @@ endif()
 set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 
 add_library(roadmap-domain STATIC src/domain/project.hpp src/domain/project.cpp)
-target_link_libraries(roadmap-domain PUBLIC ${QT_PACKAGE}::Core)
+target_link_libraries(roadmap-domain PUBLIC roadmap-api ${QT_PACKAGE}::Core)
 target_include_directories(roadmap-domain PUBLIC src/domain)
 
 add_library(roadmap-workbench-ui OBJECT
@@ -90,6 +90,8 @@ add_library(roadmap-workbench-ui OBJECT
     ${UI_DIR}/assets/paper.qrc
     ${UI_DIR}/theme.hpp
     ${UI_DIR}/theme.cpp
+    src/infrastructure/historycodec.cpp
+    ${UI_DIR}/historytext.cpp
     ${UI_DIR}/canvasfile.hpp
     ${UI_DIR}/canvasfile.cpp
     ${UI_DIR}/graphmodel.hpp
@@ -107,7 +109,7 @@ add_library(roadmap-workbench-ui OBJECT
 )
 
 target_link_libraries(roadmap-workbench-ui PUBLIC roadmap-domain ${QT_PACKAGE}::Widgets QtNodes::QtNodes PRIVATE ${YAML_CPP_TARGET})
-target_include_directories(roadmap-workbench-ui PUBLIC src ${UI_DIR})
+target_include_directories(roadmap-workbench-ui PUBLIC src ${UI_DIR} PRIVATE src/infrastructure)
 
 add_executable(roadmap-workbench src/main.cpp)
 target_link_libraries(roadmap-workbench PRIVATE roadmap-workbench-ui)
