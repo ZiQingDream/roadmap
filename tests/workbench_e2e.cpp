@@ -294,6 +294,7 @@ class WorkbenchE2E : public QObject {
 private:
 #include "inspector_slots.inc"
 #include "list_slots.inc"
+#include "list_file_slots.inc"
 
 private slots:
     void savesVersionTwoAndRejectsOtherVersions() {
@@ -1191,6 +1192,62 @@ private slots:
         auto *table = restored.findChild<QTableWidget *>();
         QVERIFY(table);
         QCOMPARE(cellFor(*table, QStringLiteral("Support checklist"), 1), QStringLiteral("Support"));
+    }
+
+    void canvasStoresOnlyLiveParentsOfEachPlan() {
+        Project project(Project::InitialContent::Sample);
+        const auto plan = project.scope();
+        const auto group = project.createNode("Build", "task", plan, "T-PACK", "T-PACK", {}, nullptr);
+        const auto work = project.createNode("Compile", "task", plan, group, group, {}, nullptr);
+        QVERIFY(!work.isEmpty());
+        const auto other = project.createNode("Test", "task", "platform", "T-SEC", "T-SEC", {}, nullptr);
+        QVERIFY(!other.isEmpty());
+        const CanvasFile::ListFolds folds{{plan, {"T-PACK", group}}, {"platform", {"T-SEC"}}};
+        QTemporaryDir dir;
+        const auto path = dir.filePath("list.json");
+        QString error;
+        QVERIFY2(CanvasFile::save(path, project, {}, &error, CanvasFile::SaveMode::Save, folds), qPrintable(error));
+        auto file = CanvasFile::open(path, &error);
+        QVERIFY2(file.project, qPrintable(error));
+        QCOMPARE(file.listFolds, folds);
+        QVERIFY(project.moveBranch(work, plan, {}, &error));
+        QVERIFY2(CanvasFile::save(path, project, {}, &error, CanvasFile::SaveMode::Save, folds), qPrintable(error));
+        file = CanvasFile::open(path, &error);
+        QVERIFY2(file.project, qPrintable(error));
+        QCOMPARE(file.listFolds.value(plan), QSet<QString>{"T-PACK"});
+        QCOMPARE(file.listFolds.value("platform"), QSet<QString>{"T-SEC"});
+    }
+
+    void rejectsInvalidListFoldReferences() {
+        Project project(Project::InitialContent::Sample);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("list.json");
+        QString error;
+        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto root = QJsonDocument::fromJson(file.readAll()).object();
+        file.close();
+        auto view = root.value("view").toObject();
+        const QJsonArray parent{"T-PACK"};
+        for (const auto &bad : {QJsonObject{{"unknown", parent}}, QJsonObject{{"platform", parent}},
+                                QJsonObject{{"release", QJsonArray{"unknown"}}},
+                                QJsonObject{{"release", QJsonArray{"T-CHECK"}}},
+                                QJsonObject{{"release", QJsonArray{"T-PACK", "T-PACK"}}},
+                                QJsonObject{{"release", "T-PACK"}}}) {
+            view["listFolds"] = bad;
+            root["view"] = view;
+            const auto bytes = QJsonDocument(root).toJson();
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(bytes), qint64(bytes.size()));
+            file.close();
+            error.clear();
+            QVERIFY(!CanvasFile::open(path, &error).project);
+            QVERIFY2(error.contains(QStringLiteral("折叠")), qPrintable(error));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), bytes);
+            file.close();
+        }
     }
 
     void saveLayerViewsAndRejectBrokenReferences() {

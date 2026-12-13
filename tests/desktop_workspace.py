@@ -182,7 +182,7 @@ def exercise(executable, screenshots):
             "format": "roadmap-canvas", "version": 2,
             "project": {"title": "Desktop UI", "plans": [], "nodes": [], "dependencies": [],
                         "efforts": [], "positions": {}},
-            "view": {"activeScope": "", "lastCanvas": {}, "selections": {}, "cameras": {}},
+            "view": {"activeScope": "", "lastCanvas": {}, "selections": {}, "cameras": {}, "listFolds": {}},
         }), encoding="utf-8")
 
         with launch(executable, directory) as (app, process):
