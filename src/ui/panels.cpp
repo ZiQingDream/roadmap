@@ -654,12 +654,14 @@ namespace {
 
 constexpr int taskIndent = 20;
 constexpr int branchLinesRole = Qt::UserRole + 1;
+constexpr int collapsedRole = Qt::UserRole + 2;  // Only set for expandable rows.
 
 QRect taskArrowRect(const QRect &cell, int depth) {
     return {cell.left() + 4 + depth * taskIndent, cell.center().y() - 10, 20, 20};
 }
 
-void drawTaskBranch(QPainter &painter, const QRect &cell, const QBitArray &lines, bool parent, const Theme &theme) {
+void drawTaskBranch(QPainter &painter, const QRect &cell, const QBitArray &lines, const QVariant &collapsed,
+                    const Theme &theme) {
     const int depth = lines.size();
     const auto arrow = taskArrowRect(cell, depth);
     const qreal y = cell.center().y();
@@ -673,14 +675,22 @@ void drawTaskBranch(QPainter &painter, const QRect &cell, const QBitArray &lines
             QPainterPath joint(QPointF(x, lines.testBit(level) ? y - 3 : cell.top()));
             joint.lineTo(x, y - 3);
             joint.quadTo(x, y, x + 3, y);
-            joint.lineTo(parent ? arrow.left() : arrow.right(), y + .4);
+            joint.lineTo(collapsed.isValid() ? arrow.left() : arrow.right(), y + .4);
             painter.drawPath(joint);
         }
     }
-    if (parent) {
-        const qreal x = arrow.center().x() + .5;
-        painter.drawLine(QPointF(x, y + 6), QPointF(x + .3, cell.bottom() + 1));
+    if (collapsed.isValid()) {
+        painter.save();
+        if (collapsed.toBool()) {
+            painter.translate(arrow.center());
+            painter.rotate(-90);
+            painter.translate(-arrow.center());
+        } else {
+            const qreal x = arrow.center().x() + .5;
+            painter.drawLine(QPointF(x, y + 6), QPointF(x + .3, cell.bottom() + 1));
+        }
         drawSketchIcon(painter, SketchIcon::Fold, arrow, theme.interactive);
+        painter.restore();
     }
 }
 
@@ -701,7 +711,7 @@ public:
         painter->setClipRect(cell.rect, Qt::IntersectClip);
         const auto progress = index.data(Qt::AccessibleDescriptionRole).toString();
         const auto lines = index.data(branchLinesRole).toBitArray();
-        drawTaskBranch(*painter, cell.rect, lines, !progress.isEmpty(), theme_);
+        drawTaskBranch(*painter, cell.rect, lines, index.data(collapsedRole), theme_);
         const auto marker = taskArrowRect(cell.rect, lines.size()).translated(taskIndent, 0);
         icon.paint(painter, marker);
         painter->setFont(cell.font);
@@ -727,6 +737,8 @@ private:
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
+    table_->installEventFilter(this);
+    table_->viewport()->installEventFilter(this);
     setFocusProxy(table_);
     table_->setColumnCount(6);
     table_->setItemDelegateForColumn(0, new TaskNameDelegate(theme_, table_));
@@ -756,8 +768,17 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     filter_ = new TaskFilter(project_, QStringLiteral("清单范围"), this, [this] { sync(); });
-    filter_->setContentsMargins(12, 8, 12, 0);
-    layout->addWidget(filter_, 0, Qt::AlignLeft);
+    auto *tools = new QHBoxLayout;
+    tools->setContentsMargins(12, 8, 12, 0);
+    tools->addWidget(filter_);
+    tools->addStretch();
+    auto *expand = makeButton(QStringLiteral("全部展开"), "link", this);
+    auto *collapse = makeButton(QStringLiteral("全部折叠"), "link", this);
+    tools->addWidget(expand);
+    tools->addWidget(collapse);
+    connect(expand, &QPushButton::clicked, this, [this] { setBranchCollapsed(filter_->scope(), false); });
+    connect(collapse, &QPushButton::clicked, this, [this] { setBranchCollapsed(filter_->scope(), true); });
+    layout->addLayout(tools);
     layout->addWidget(table_);
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
         if (guard_) return;
@@ -773,13 +794,78 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
         if (item && item->isSelected() && item->data(Qt::UserRole).toString() == project_->inspectedId())
             emit openRequested(project_->inspectedId());
     });
-    const auto edit = [this](int row, int) {
-        if (const auto *item = table_->item(row, 0)) emit editRequested(item->data(Qt::UserRole).toString());
+    const auto edit = [this](int row, int column) {
+        const auto *item = table_->item(row, 0);
+        if (column == 0 && item && item->isSelected()) emit editRequested(item->data(Qt::UserRole).toString());
     };
     connect(table_, &QTableWidget::cellDoubleClicked, this, edit);
     auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
     editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+QSet<QString> &TaskListPanel::collapsedTasks() {
+    return collapsedByPlan_[project_->scope()];
+}
+
+void TaskListPanel::toggleTask(const QString &id) {
+    auto &folds = collapsedTasks();
+    if (!folds.remove(id)) folds.insert(id);
+    sync();
+}
+
+void TaskListPanel::setBranchCollapsed(const QString &id, bool collapsed) {
+    if (id.isEmpty()) return;
+    if (id != filter_->scope()) {
+        const auto *target = project_->node(id);
+        if (!target || target->archived || target->planId != project_->scope()) return;
+    }
+    auto &folds = collapsedTasks();
+    // Include descendants already hidden by an ancestor.
+    const auto branch = project_->listIds(id);
+    for (const auto &task : branch) {
+        if (collapsed && !project_->analysisOf(task).leaf) folds.insert(task);
+        else folds.remove(task);
+    }
+    sync();
+}
+
+bool TaskListPanel::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == table_ && event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const bool left = key->key() == Qt::Key_Left;
+        if (key->modifiers() == Qt::NoModifier && (left || key->key() == Qt::Key_Right)) {
+            const auto *item = table_->item(table_->currentRow(), 0);
+            if (!item || !item->isSelected()) return true;
+            const auto id = item->data(Qt::UserRole).toString();
+            const auto collapsed = item->data(collapsedRole);
+            if (collapsed.isValid() && collapsed.toBool() != left) {
+                toggleTask(id);
+            } else if (left) {
+                const auto parent = project_->canvasOf(id);
+                for (int row = table_->currentRow() - 1; row >= 0; --row) {
+                    if (table_->item(row, 0)->data(Qt::UserRole).toString() == parent) {
+                        table_->selectRow(row);
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    if (watched == table_->viewport() && (event->type() == QEvent::MouseButtonPress ||
+                                         event->type() == QEvent::MouseButtonDblClick)) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const auto index = table_->indexAt(mouse->pos());
+        if (mouse->button() == Qt::LeftButton && index.column() == 0 && index.data(collapsedRole).isValid()) {
+            const auto arrow = taskArrowRect(table_->visualRect(index), index.data(branchLinesRole).toBitArray().size());
+            if (arrow.contains(mouse->pos())) {
+                if (event->type() == QEvent::MouseButtonPress) toggleTask(index.data(Qt::UserRole).toString());
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void TaskListPanel::setTheme(const Theme &theme) {
@@ -805,8 +891,9 @@ void TaskListPanel::sync() {
         const auto *node = project_->node(id);
         const auto info = project_->analysisOf(id);
         const bool visible = filter_->accepts(*node);
+        const bool collapsed = !info.leaf && visible && collapsedTasks().contains(id);
         const int depth = entry.lines.size();
-        for (int i = info.children.size() - 1; i >= 0; --i) {
+        for (int i = collapsed ? -1 : info.children.size() - 1; i >= 0; --i) {
             QBitArray lines;
             if (visible) {
                 lines = entry.lines;
@@ -823,7 +910,10 @@ void TaskListPanel::sync() {
         table_->setRowHeight(row, 45);
         auto *name = new QTableWidgetItem(sketchIcon(icon, theme_.interactive), node->title);
         name->setData(branchLinesRole, entry.lines);
-        if (!info.leaf) name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
+        if (!info.leaf) {
+            name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
+            name->setData(collapsedRole, collapsed);
+        }
         name->setFont(appFont(10, QFont::Medium));
         table_->setItem(row, 0, name);
         table_->setItem(row, 1, new QTableWidgetItem(project_->planName(node->planId)));
