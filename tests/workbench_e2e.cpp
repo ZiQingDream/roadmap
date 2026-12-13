@@ -18,6 +18,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsView>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -27,6 +28,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTableWidget>
@@ -186,25 +188,27 @@ void createFromToolbar(MainWindow &window, const QString &kind, const QString &n
     });
 }
 
-int rowFor(const QTableWidget &table, const QString &name) {
-    for (int row = 0; row < table.rowCount(); ++row) {
-        if (table.item(row, 0)->text() == name) return row;
+int rowFor(const QAbstractItemView &table, const QString &titleOrPath) {
+    for (int row = 0; row < table.model()->rowCount(); ++row) {
+        const auto index = table.model()->index(row, 0);
+        if (index.data(Qt::ToolTipRole).toString() == titleOrPath || index.data().toString() == titleOrPath)
+            return row;
     }
     return -1;
 }
 
-void selectRow(QTableWidget &table, const QString &name) {
+void selectRow(QAbstractItemView &table, const QString &name) {
     const int row = rowFor(table, name);
     QVERIFY2(row >= 0, qPrintable(name));
-    auto *item = table.item(row, 0);
-    table.scrollToItem(item);
-    QTest::mouseClick(table.viewport(), Qt::LeftButton, Qt::NoModifier, table.visualItemRect(item).center());
-    QCOMPARE(table.currentRow(), row);
+    const auto index = table.model()->index(row, 0);
+    table.scrollTo(index);
+    QTest::mouseClick(table.viewport(), Qt::LeftButton, Qt::NoModifier, table.visualRect(index).center());
+    QCOMPARE(table.currentIndex().row(), row);
 }
 
-QString cellFor(const QTableWidget &table, const QString &name, int column) {
+QString cellFor(const QAbstractItemView &table, const QString &name, int column) {
     const int row = rowFor(table, name);
-    return row < 0 ? QString() : table.item(row, column)->text();
+    return table.model()->index(row, column).data().toString();
 }
 
 template <class T>
@@ -281,6 +285,7 @@ class WorkbenchE2E : public QObject {
 
 private:
 #include "inspector_slots.inc"
+#include "list_slots.inc"
 
 private slots:
     void savesVersionTwoAndRejectsOtherVersions() {
@@ -475,6 +480,13 @@ private slots:
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
         QVERIFY(title && title->isVisible());
         QCOMPARE(title->text(), QStringLiteral("核对交付清单"));
+        const auto camera = graph->cameraCenter();
+        click(window, QStringLiteral("父任务"));
+        QCOMPARE(title->text(), QStringLiteral("发布准备"));
+        QVERIFY(table->isVisible());
+        QCOMPARE(graph->selectionCount(), 2);
+        QCOMPARE(graph->cameraCenter(), camera);
+        selectRow(*table, QStringLiteral("核对交付清单"));
         click(window, QStringLiteral("画布"));
         QCOMPARE(graph->nodeCount(), 4);
         QCOMPARE(graph->selectionCount(), 2);
@@ -494,6 +506,90 @@ private slots:
         show(reopened);
         canvasFileDialog(reopened, false, path);
         QCOMPARE(reopened.findChild<GraphView *>()->selectionCount(), 2);
+    }
+
+    void browseParentsOutsideTheCurrentBranchAndInReadOnlyGantt() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Release", &error);
+        const auto root = project.createNode("Development", "task", plan, {}, plan, {}, &error);
+        const auto front = project.createNode("Frontend", "task", plan, root, root, {}, &error);
+        for (int i = 0; i < 20; ++i)
+            project.createNode(QString::number(i), "task", plan, front, front, {}, &error);
+        project.createNode("Integration", "task", plan, front, front, {}, &error);
+        project.setCanvas(front);
+        QTemporaryDir directory;
+        const auto path = directory.filePath("branch.json");
+        QVERIFY2(CanvasFile::save(path, project, {}, &error), qPrintable(error));
+
+        MainWindow window;
+        window.resize(1024, 680);
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *scope = list->findChild<QComboBox *>();
+        auto *table = list->findChild<QTableWidget *>();
+        choose(*scope, QStringLiteral("当前分支"));
+        selectRow(*table, "Integration");
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        auto *detail = window.findChild<DetailPanel *>();
+        QApplication::processEvents();
+        const auto offset = table->verticalScrollBar()->value();
+        QVERIFY(offset > 0);
+        for (const auto &name : {QStringLiteral("Frontend"), QStringLiteral("Development")}) {
+            click(*detail, QStringLiteral("父任务"));
+            QApplication::processEvents();
+            QCOMPARE(title->text(), name);
+            QVERIFY(table->isVisible());
+            QCOMPARE(scope->currentText(), QStringLiteral("当前分支"));
+            QCOMPARE(rowFor(*table, "Development"), -1);
+        }
+        const auto afterBrowsing = table->verticalScrollBar()->value();
+        QVERIFY(!button(*detail, QStringLiteral("父任务")));
+        selectRow(*table, "Integration");
+        click(window, QStringLiteral("甘特图"));
+        click(*detail, QStringLiteral("父任务"));
+        QCOMPARE(title->text(), QStringLiteral("Frontend"));
+        QVERIFY(title->isVisible() && !title->isEnabled());
+        QVERIFY(!button(*detail, QStringLiteral("保存修改")));
+        QVERIFY(window.findChild<TimelinePanel *>()->isVisible());
+        QCOMPARE(afterBrowsing, offset);
+    }
+
+    void resolveDraftBeforeBrowsingParent() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        click(window, QStringLiteral("任务清单"));
+        auto *table = window.findChild<QTableWidget *>();
+        auto *detail = window.findChild<DetailPanel *>();
+        const auto child = QStringLiteral("核对交付清单");
+        const auto parent = QStringLiteral("发布准备");
+        selectRow(*table, child);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        const auto browse = [&](const QString &answer) {
+            withDialog(QStringLiteral("未保存的属性"), [&] { click(*detail, QStringLiteral("父任务")); },
+                       [&](QDialog &dialog) { click(dialog, answer); });
+            QVERIFY(table->isVisible());
+        };
+        title->setText("Draft");
+        browse(QStringLiteral("取消"));
+        QCOMPARE(title->text(), QStringLiteral("Draft"));
+        QCOMPARE(table->currentRow(), rowFor(*table, child));
+        title->clear();
+        browse(QStringLiteral("保存"));
+        QVERIFY(title->isVisible() && title->text().isEmpty() && detail->hasDraft());
+        QCOMPARE(table->currentRow(), rowFor(*table, child));
+        title->setText("Revised");
+        browse(QStringLiteral("保存"));
+        QCOMPARE(title->text(), parent);
+        selectRow(*table, "Revised");
+        title->setText("Discarded");
+        browse(QStringLiteral("放弃修改"));
+        QCOMPARE(title->text(), parent);
+        QVERIFY(rowFor(*table, "Revised") >= 0);
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(rowFor(*table, child) >= 0);
     }
 
     void dependenciesAndSearchStayInPlan() {

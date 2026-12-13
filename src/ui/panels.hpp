@@ -40,6 +40,7 @@ public:
     void focusName();
 
 signals:
+    void parentRequested();
     void locateRequested(const QString &id);
     void enterRequested(const QString &id);
     void followRequested(const QString &id);
@@ -58,6 +59,9 @@ private:
     class QScrollArea *scroll_ = nullptr;
     class QLabel *kind_ = nullptr;
     class QLabel *title_ = nullptr;
+    class QLabel *plan_ = nullptr;
+    class QWidget *parentRow_ = nullptr;
+    QPushButton *parentLink_ = nullptr;
     class QLabel *badges_ = nullptr;
     class QTabBar *tabs_ = nullptr;
     class TaskForm *form_ = nullptr;
@@ -93,16 +97,25 @@ public:
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
+    void setBranchCollapsed(const QString &id, bool collapsed);
 
 signals:
     void openRequested(const QString &id);
     void editRequested(const QString &id);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+    QSet<QString> &collapsedTasks();
+    void toggleTask(const QString &id);
+
     Project *project_;
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
+    QHash<QString, QSet<QString>> collapsedByPlan_;
+    int minimumNameWidth_ = 0;
     bool guard_ = false;
 };
 
