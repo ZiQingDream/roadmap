@@ -1,6 +1,6 @@
 # 多级子任务画布与右侧属性编辑
 
-Status: ready-for-agent
+Status: resolved
 
 **适用范围**　项目路线图工作台桌面版 · 2026-12-13 · 画布文件格式 v2
 
@@ -201,3 +201,7 @@ Q25 最终决定只支持新版画布，取代 Q21、Q22 中的旧数据转换�
 | [06 分支移动与撤销](issues/06-move-branch.md) | 02、03、04 | FR-06 | AC-11、12 |
 | [07 版本 2 文件读写与保存](issues/07-canvas-files.md) | 01、02、03、04 | FR-08、FR-09 | AC-14～18 |
 | [08 示例更新与 Windows 回归验收](issues/08-acceptance.md) | 01～07 | FR-01～09 | AC-01～18 |
+
+## Comments
+
+2026-12-13　任务 01～08 的实现和自动化回归已在 `codex/recursive-subtasks` 完成，代码提交为 `3ff176d`。Windows Debug 的四组测试均通过。AC-01～AC-18 对应测试、桌面实测范围、待人工复核项及代码审查结果见[验收记录](acceptance.md)。
