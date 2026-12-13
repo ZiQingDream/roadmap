@@ -87,7 +87,7 @@ Result<QString> Queries::resolve(const Scope &scope) const {
 Result<std::vector<TaskId>> Queries::taskIds(const Scope &scope) const {
     const auto key = resolve(scope);
     if (!key) return {{}, key.error};
-    if (scope.kind == Scope::Kind::Children) return {ids(model_.canvasIds(key.value))};
+    if (scope.kind == Scope::Kind::Children) return {ids(model_.childIds(key.value))};
     return {ids(model_.listIds(key.value))};
 }
 

@@ -1,17 +1,14 @@
 #pragma once
 
-#include "browsing.hpp"
-#include "commands.hpp"
-#include "layout.hpp"
 #include <roadmap/snapshots.hpp>
 
 #include <QDate>
 #include <QHash>
-#include <QPointF>
 #include <QSet>
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
 #include <optional>
 
 class Project {
@@ -42,7 +39,7 @@ public:
         bool archived = false;
         QVector<History> history;
 
-        QString containingCanvas() const { return parentId.isEmpty() ? planId : parentId; }
+        QString containerId() const { return parentId.isEmpty() ? planId : parentId; }
     };
     struct Analysis {
         QString status;
@@ -83,6 +80,13 @@ public:
         bool force = false;
     };
 
+    // Each successful change supplies its inverse. The caller owns the timeline.
+    struct Reversal {
+        const char *operation = nullptr;
+        QString context;
+        std::function<const char *(bool, QString *)> apply;
+    };
+
     enum class InitialContent { Empty, Sample };
     explicit Project(InitialContent content = InitialContent::Empty);
     // Replay actions capture this project's address.
@@ -91,25 +95,19 @@ public:
 
     QString title() const { return title_; }
     QDate today() const { return today_; }
-    QString canvasOf(const QString &id) const;
+    QString containerOf(const QString &id) const;
     QString path(const QString &id) const;
     bool hasScope(const QString &scope) const;
     QVector<QPair<QString, QString>> plans() const { return plans_; }
     QString createPlan(const QString &name, QString *error);
 
-    roadmap::detail::Browsing &browsing() { return browsing_; }
-    const roadmap::detail::Browsing &browsing() const { return browsing_; }
     const Node *node(const QString &id) const;
     Node *node(const QString &id);
     Analysis analysisOf(const QString &id) const;
     QString planName(const QString &planId) const;
 
-    QVector<QString> canvasIds(const QString &scope) const;
-    bool visibleOnCanvas(const QString &scope, const QString &id) const;
-    QPointF position(const QString &scope, const QString &id) const;
-    QPointF freePosition(const QString &scope) const { return layout_.freePosition(scope, canvasIds(scope)); }
-    roadmap::detail::CommandHistory &commands() { return commands_; }
-    std::optional<QPointF> samplePosition(const QString &scope, const QString &id) const;
+    QVector<QString> childIds(const QString &scope) const;
+    bool isDirectChild(const QString &scope, const QString &id) const;
     QStringList predecessors(const QString &id) const;
     // Pairs of prerequisite ID and the ancestor where that prerequisite was declared.
     QVector<QPair<QString, QString>> inheritedPredecessors(const QString &id) const;
@@ -131,9 +129,7 @@ public:
         QStringList completed;
     };
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
-    bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                    QString *error, bool navigate);
-    void moveNodes(const QHash<QString, QPointF> &positions);
+    bool moveBranch(const QString &id, const QString &destination, Reversal &reversal, QString *error);
 
     std::vector<roadmap::FollowUp> followUps(const QString &scope) const;
     Metrics metrics(const QString &scope) const;
@@ -141,15 +137,14 @@ public:
     QVector<QString> timelineIds(const QString &scope) const;
     QString focusMilestone(const QString &planId) const;
 
-    bool setMilestone(const QString &id, bool marked, QString *error);
-    bool editNode(const QString &id, const Edit &edit, QString *error);
+    bool setMilestone(const QString &id, bool marked, Reversal &reversal, QString *error);
+    bool editNode(const QString &id, const Edit &edit, Reversal &reversal, QString *error);
     QString createNode(const Edit &fields, const QString &plan, const QString &parent,
-                       const QPointF &position, QString *error);
-    bool addEdge(const QString &from, const QString &to, QString *error);
-    bool removeEdge(const QString &from, const QString &to, QString *error);
+                       Reversal &reversal, QString *error);
+    bool addEdge(const QString &from, const QString &to, Reversal &reversal, QString *error);
+    bool removeEdge(const QString &from, const QString &to, Reversal &reversal, QString *error);
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double effortDays, QString *error);
-    bool replayCommand(bool undoing, QString *error);
 
 private:
     friend struct CanvasFile;
@@ -173,17 +168,14 @@ private:
     History &remember(const QString &id, Event type, Replay replay = Replay::None,
                       roadmap::HistoryValue before = {}, roadmap::HistoryValue after = {});
     void rememberEdits(const Node &before, const Node &after, Replay replay);
-    roadmap::Location location(const QString &canvas) const;
+    roadmap::Location location(const QString &container) const;
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;
-    using CommandReplay = roadmap::detail::CommandHistory::Apply;
-    void recordCommand(const char *operation, const QString &context, CommandReplay replay);
-    bool changeDependency(const QString &from, const QString &to, bool present, QString *error);
+    bool changeDependency(const QString &from, const QString &to, bool present, Reversal &reversal, QString *error);
 
     QString title_ = QStringLiteral("未命名项目");
     QDate today_;
-    roadmap::detail::Browsing browsing_;
     QVector<QPair<QString, QString>> plans_;
     QVector<Node> nodes_;
     QVector<QPair<QString, QString>> edges_;
@@ -199,6 +191,4 @@ private:
     } index_;
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
-    roadmap::detail::Layout layout_;
-    roadmap::detail::CommandHistory commands_;
 };

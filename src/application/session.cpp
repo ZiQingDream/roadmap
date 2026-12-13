@@ -23,6 +23,11 @@ public:
         const auto initial = content == InitialContent::Sample
             ? Project::InitialContent::Sample : Project::InitialContent::Empty;
         document.project = std::make_unique<Project>(initial);
+        if (content == InitialContent::Sample) {
+            const auto selected = QStringLiteral("M-RELEASE");
+            document.browsing.activePlan = QStringLiteral("release");
+            document.browsing.selections.insert(document.browsing.activePlan, {selected, {selected}});
+        }
         return {std::make_unique<ProjectSession>(repository_, std::move(document), "")};
     }
 
@@ -51,7 +56,7 @@ ProjectSession::ProjectSession(std::shared_ptr<IProjectRepository> repository, P
 QHash<QString, QPointF> ProjectSession::positions() const {
     QHash<QString, QPointF> result;
     for (const auto &id : model_.listIds(QStringLiteral("all")))
-        result.insert(id, model_.position(model_.canvasOf(id), id));
+        result.insert(id, document_.layout.position(model_.containerOf(id), id));
     return result;
 }
 
@@ -86,6 +91,7 @@ Result<PlanId> ProjectSession::createPlan(const std::string &name) {
         return {{}, {empty ? ErrorCode::InvalidArgument : ErrorCode::RuleViolation,
                      empty ? "empty_name" : "duplicate_name", "name", diagnostic.toStdString()}};
     }
+    if (document_.browsing.activePlan.isEmpty()) document_.browsing.activePlan = key;
     const PlanId id{key.toStdString()};
     publish({ChangeKind::PlanCreated, {id}, {}, true, true});
     return {id};

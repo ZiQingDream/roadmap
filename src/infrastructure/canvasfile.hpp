@@ -9,13 +9,12 @@ struct CanvasFile : roadmap::detail::ProjectDocument {
 
     using Camera = roadmap::detail::CanvasCamera;
 
-    static QJsonObject encodeProject(const Project &project);
-    static std::unique_ptr<Project> decodeProject(const QJsonObject &json, QString *error);
-    static QByteArray encodeDocument(const Project &project, const QHash<QString, Camera> &cameras,
-                                     const roadmap::detail::ListFolds &listFolds);
+    using Document = roadmap::detail::ProjectDocument;
+    static QJsonObject encodeProject(const Document &document);
+    static std::unique_ptr<Project> decodeProject(const QJsonObject &json, roadmap::detail::Layout &layout,
+                                                  QString *error);
+    static QByteArray encodeDocument(const Document &document);
     static CanvasFile decodeDocument(const QByteArray &bytes, QString *error, std::string *reason = nullptr);
     static CanvasFile open(const QString &path, QString *error, std::string *reason = nullptr);
-    static bool save(const QString &path, const Project &project,
-                     const QHash<QString, Camera> &cameras, QString *error,
-                     SaveMode mode, const roadmap::detail::ListFolds &listFolds);
+    static bool save(const QString &path, const Document &document, QString *error, SaveMode mode);
 };

@@ -152,14 +152,10 @@ bool foldableInPlan(const Project &project, const QString &plan, const QString &
     return node && !node->archived && node->planId == plan && !project.analysisOf(id).leaf;
 }
 
-bool validSelection(const Project &project, const QString &canvas, const QString &id) {
-    const auto *node = project.node(id);
-    return node && !node->archived && project.canvasOf(id) == canvas;
-}
-
 }  // namespace
 
-QJsonObject CanvasFile::encodeProject(const Project &project) {
+QJsonObject CanvasFile::encodeProject(const Document &document) {
+    const auto &project = *document.project;
     QJsonArray plans;
     for (const auto &plan : project.plans_) plans.append(QJsonObject{{"id", plan.first}, {"name", plan.second}});
 
@@ -167,8 +163,8 @@ QJsonObject CanvasFile::encodeProject(const Project &project) {
     QHash<QString, QJsonObject> positions;
     for (const auto &node : project.nodes_) {
         nodes.append(writeNode(node));
-        const auto canvas = node.containingCanvas();
-        positions[canvas].insert(node.id, writePoint(project.position(canvas, node.id)));
+        const auto canvas = node.containerId();
+        positions[canvas].insert(node.id, writePoint(document.layout.position(canvas, node.id)));
     }
     QJsonObject layouts;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) layouts.insert(it.key(), it.value());
@@ -182,7 +178,8 @@ QJsonObject CanvasFile::encodeProject(const Project &project) {
             {"efforts", efforts}, {"positions", layouts}};
 }
 
-std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QString *error) {
+std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, roadmap::detail::Layout &layout,
+                                                    QString *error) {
     const auto invalid = [error](const QString &message) -> std::unique_ptr<Project> {
         fail(error, message);
         return {};
@@ -207,7 +204,6 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
         planIds.insert(id);
         project->plans_.append({id, name});
     }
-    if (!project->plans_.isEmpty()) project->browsing_.activePlan = project->plans_.first().first;
 
     QSet<QString> nodeIds;
     const auto nodes = json.value("nodes").toArray();
@@ -248,10 +244,10 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
         for (auto point = points.begin(); point != points.end(); ++point) {
             const auto *node = project->node(point.key());
             QPointF position;
-            if (!node || node->containingCanvas() != scope.key() || !readPoint(point.value(), position))
+            if (!node || node->containerId() != scope.key() || !readPoint(point.value(), position))
                 return invalid(QStringLiteral("画布 %1 上节点 %2 的坐标无效。").arg(scope.key(), point.key()));
             placed.insert(node->id);
-            project->layout_.place(node->id, position);
+            layout.place(node->id, position);
         }
     }
     if (placed != nodeIds) return invalid(QStringLiteral("缺少任务在所属画布上的坐标。"));
@@ -294,7 +290,7 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
 
     CanvasFile result;
     QString projectError;
-    result.project = decodeProject(root.value("project").toObject(), &projectError);
+    result.project = decodeProject(root.value("project").toObject(), result.layout, &projectError);
     if (!result.project) return invalid("validate", "invalid_project_data", projectError);
     const auto view = root.value("view").toObject();
     const auto activeScope = view.value("activeScope");
@@ -310,7 +306,7 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
         const QString canvas = it.value().toString();
         if (!project.hasScope(it.key()) || canvasPlan(project, canvas) != it.key())
             return invalid("validate", "invalid_view", QStringLiteral("计划 %1 的当前画布无效。").arg(it.key()));
-        project.browsing_.lastCanvas.insert(it.key(), canvas);
+        result.browsing.lastCanvas.insert(it.key(), canvas);
     }
     for (auto it = selections.begin(); it != selections.end(); ++it) {
         const auto stored = it.value().toObject();
@@ -318,13 +314,13 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
         selected.primary = stored.value("primary").toString();
         for (const auto &value : stored.value("ids").toArray()) {
             const auto id = value.toString();
-            if (!validSelection(project, it.key(), id) || selected.ids.contains(id))
+            if (!project.isDirectChild(it.key(), id) || selected.ids.contains(id))
                 return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的选中任务无效。").arg(it.key()));
             selected.ids.insert(id);
         }
         if (!selected.ids.contains(selected.primary))
             return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的主选任务无效。").arg(it.key()));
-        project.browsing_.selections.insert(it.key(), selected);
+        result.browsing.selections.insert(it.key(), selected);
     }
     if (!view.value("listFolds").isObject())
         return invalid("validate", "invalid_list_folds", QStringLiteral("任务清单折叠状态格式无效。"));
@@ -341,7 +337,7 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
             parents.insert(id);
         }
     }
-    project.browsing_.activePlan = scope;
+    result.browsing.activePlan = scope;
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
         const auto camera = it.value().toObject();
@@ -357,12 +353,10 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
     return result;
 }
 
-bool CanvasFile::save(const QString &path, const Project &project,
-                      const QHash<QString, Camera> &cameras, QString *error, SaveMode mode,
-                      const roadmap::detail::ListFolds &listFolds) {
+bool CanvasFile::save(const QString &path, const Document &document, QString *error, SaveMode mode) {
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
-    const auto json = encodeDocument(project, cameras, listFolds);
+    const auto json = encodeDocument(document);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return fileFailure(operation, "open", file, error);
     if (file.write(json) != json.size()) return fileFailure(operation, "write", file, error);
@@ -371,8 +365,10 @@ bool CanvasFile::save(const QString &path, const Project &project,
     return true;
 }
 
-QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QString, Camera> &cameras,
-                                      const roadmap::detail::ListFolds &listFolds) {
+QByteArray CanvasFile::encodeDocument(const Document &document) {
+    const auto &project = *document.project;
+    const auto &cameras = document.cameras;
+    const auto &listFolds = document.listFolds;
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it) {
         if (!canvasPlan(project, it.key()).isEmpty())
@@ -380,7 +376,7 @@ QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QStrin
     }
     QJsonObject lastCanvas, selections, folds;
     for (const auto &plan : project.plans_) {
-        const QString canvas = project.browsing_.lastCanvas.value(plan.first, plan.first);
+        const QString canvas = document.browsing.lastCanvas.value(plan.first, plan.first);
         lastCanvas.insert(plan.first, canvasPlan(project, canvas) == plan.first ? canvas : plan.first);
         QStringList parents;
         for (const auto &id : listFolds.value(plan.first))
@@ -390,14 +386,14 @@ QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QStrin
             folds.insert(plan.first, QJsonArray::fromStringList(parents));
         }
     }
-    for (auto it = project.browsing_.selections.cbegin(); it != project.browsing_.selections.cend(); ++it) {
+    for (auto it = document.browsing.selections.cbegin(); it != document.browsing.selections.cend(); ++it) {
         auto ids = it->ids.values();
         std::sort(ids.begin(), ids.end());
         selections.insert(it.key(), QJsonObject{{"primary", it->primary}, {"ids", QJsonArray::fromStringList(ids)}});
     }
-    const QJsonObject view{{"activeScope", project.browsing_.activePlan}, {"lastCanvas", lastCanvas},
+    const QJsonObject view{{"activeScope", document.browsing.activePlan}, {"lastCanvas", lastCanvas},
                            {"selections", selections}, {"cameras", byScope}, {"listFolds", folds}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
-                           {"project", encodeProject(project)}, {"view", view}};
+                           {"project", encodeProject(document)}, {"view", view}};
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }

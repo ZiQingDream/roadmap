@@ -3,6 +3,7 @@
 #include "queries.hpp"
 #include "repository.hpp"
 #include "confirmation.hpp"
+#include "commands.hpp"
 
 namespace roadmap::detail {
 
@@ -30,6 +31,8 @@ private:
     Result<void> write(const std::string &path, bool saveAs);
     QHash<QString, QPointF> positions() const;
     void publish(Change change);
+    void commit(Change change, Project::Reversal reversal, std::optional<ListMove> list = {},
+                LayoutAction action = LayoutAction::Move);
     std::unique_ptr<ISubscription> subscribe(std::function<void(const Change &)> callback) override;
     Result<PlanId> createPlan(const std::string &name) override;
 
@@ -55,13 +58,15 @@ private:
     std::optional<Point> samplePosition(const TaskId &id) const override;
     Result<void> moveNodes(const std::vector<Placement> &positions, LayoutAction action) override;
     Result<QPointF> placement(const QString &canvas, const std::optional<Point> &requested) const;
-    Result<void> applyMove(const MoveBranch &request, const QString &target, const QPointF &point);
+    Result<void> applyMove(const MoveBranch &request, const QString &target, const QPointF &point,
+                           Project::Reversal &reversal);
     Result<void> replay(bool undoing);
     void finishWorkspace(const Change &change);
 
     std::shared_ptr<IProjectRepository> repository_;
     ProjectDocument document_;
     Project &model_;
+    CommandHistory commands_;
     Queries queries_;
     Confirmations confirmations_;
     std::string path_;

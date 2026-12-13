@@ -90,7 +90,7 @@ target_include_directories(roadmap-workspace PUBLIC src/workspace)
 target_link_libraries(roadmap-workspace PUBLIC ${QT_PACKAGE}::Core roadmap-api)
 
 add_library(roadmap-domain STATIC src/domain/project.hpp src/domain/project.cpp)
-target_link_libraries(roadmap-domain PUBLIC roadmap-workspace ${QT_PACKAGE}::Core roadmap-api)
+target_link_libraries(roadmap-domain PUBLIC ${QT_PACKAGE}::Core roadmap-api)
 target_include_directories(roadmap-domain PUBLIC src/domain)
 
 add_library(roadmap-application STATIC
@@ -99,7 +99,7 @@ add_library(roadmap-application STATIC
     src/application/commands.cpp
     src/application/workspace.cpp
 )
-target_link_libraries(roadmap-application PRIVATE roadmap-domain)
+target_link_libraries(roadmap-application PRIVATE roadmap-domain roadmap-workspace)
 target_include_directories(roadmap-application PRIVATE src/application)
 
 add_library(roadmap-infrastructure STATIC
@@ -109,12 +109,12 @@ add_library(roadmap-infrastructure STATIC
     src/infrastructure/historycodec.cpp
     src/infrastructure/repositories.cpp
 )
-target_link_libraries(roadmap-infrastructure PRIVATE roadmap-domain ${YAML_CPP_TARGET})
+target_link_libraries(roadmap-infrastructure PRIVATE roadmap-domain roadmap-workspace ${YAML_CPP_TARGET})
 target_include_directories(roadmap-infrastructure PRIVATE src/application)
 
 add_library(roadmap-core STATIC src/core.cpp)
 target_include_directories(roadmap-core PRIVATE src/application)
-target_link_libraries(roadmap-core PUBLIC roadmap-api PRIVATE roadmap-application roadmap-infrastructure roadmap-domain)
+target_link_libraries(roadmap-core PUBLIC roadmap-api PRIVATE roadmap-application roadmap-infrastructure roadmap-domain roadmap-workspace)
 
 if(BUILD_TESTING)
     add_subdirectory(tests/core)

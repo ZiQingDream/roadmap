@@ -22,8 +22,7 @@ public:
     Result<void> save(const std::string &path, const ProjectDocument &document, bool saveAs) override {
         QString diagnostic;
         const auto mode = saveAs ? CanvasFile::SaveMode::SaveAs : CanvasFile::SaveMode::Save;
-        if (!CanvasFile::save(QString::fromStdString(path), *document.project, document.cameras,
-                              &diagnostic, mode, document.listFolds))
+        if (!CanvasFile::save(QString::fromStdString(path), document, &diagnostic, mode))
             return {{ErrorCode::IoError, "device_error", "path", diagnostic.toStdString()}};
         return {};
     }
@@ -43,7 +42,7 @@ public:
     }
 
     Result<void> save(const std::string &path, const ProjectDocument &document, bool) override {
-        documents_[path] = CanvasFile::encodeDocument(*document.project, document.cameras, document.listFolds);
+        documents_[path] = CanvasFile::encodeDocument(document);
         return {};
     }
 

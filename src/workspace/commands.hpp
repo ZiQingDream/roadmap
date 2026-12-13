@@ -17,7 +17,7 @@ public:
         QString context;
         Apply apply;
         UndoStep step{};
-        std::optional<Change> change;
+        Change change;
         std::optional<ListMove> list;
     };
 
