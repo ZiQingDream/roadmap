@@ -1,6 +1,8 @@
 #include "graphview.hpp"
 
+#include <QHelpEvent>
 #include <QMenu>
+#include <QToolTip>
 #include <QtTest>
 
 namespace {
@@ -135,6 +137,89 @@ private slots:
         QCOMPARE(c.selected.count(), 0);
         QCOMPARE(c.edit.count(), 0);
         QCOMPARE(c.enter.count(), 0);
+    }
+
+    void canvasesRememberTheirOwnCameraAndChildren_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("even viewport") << QSize(800, 500);
+        QTest::newRow("odd viewport") << QSize(801, 501);
+    }
+
+    void canvasesRememberTheirOwnCameraAndChildren() {
+        QFETCH(QSize, size);
+        Canvas c;
+        c.view.resize(size);
+        const QString child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, {42, 30}, &c.error);
+        QVERIFY2(!child.isEmpty(), qPrintable(c.error));
+        c.project.setSelectedId(c.second);
+        c.view.restoreCamera(QTransform::fromScale(1.2, 1.2), QPointF(321, 220));
+        const auto planCenter = c.view.cameraCenter();
+        QCOMPARE(c.view.nodeCount(), 2);
+        c.project.setCanvas(c.first);
+        QCOMPARE(c.view.nodeCount(), 1);
+        QCOMPARE(c.project.selectedId(), child);
+        c.view.restoreCamera(QTransform::fromScale(.75, .75), QPointF(110, 97));
+        const auto childCenter = c.view.cameraCenter();
+        c.project.setCanvas(child);
+        QCOMPARE(c.view.nodeCount(), 0);
+        QCOMPARE(c.view.selectionCount(), 0);
+        c.project.setCanvas(c.plan);
+        QCOMPARE(c.view.nodeCount(), 2);
+        QCOMPARE(c.view.transform().m11(), 1.2);
+        QVERIFY(QLineF(c.view.cameraCenter(), planCenter).length() < 1.5);
+        QCOMPARE(c.project.selectedId(), c.second);
+        c.project.setCanvas(c.first);
+        QCOMPARE(c.view.transform().m11(), .75);
+        QVERIFY(QLineF(c.view.cameraCenter(), childCenter).length() < 2);
+        QCOMPARE(c.view.cameras().size(), 3);
+        for (int i = 0; i < 10; ++i) {
+            c.project.setCanvas(c.plan);
+            c.project.setCanvas(c.first);
+        }
+        QCOMPARE(c.view.cameraCenter(), childCenter);
+    }
+
+    void newPositionUsesDestinationCanvasEvenBeforeEnteringIt() {
+        Canvas c;
+        const auto initial = c.view.newNodePosition(c.first);
+        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, initial, &c.error);
+        QVERIFY2(!child.isEmpty(), qPrintable(c.error));
+        const auto next = c.view.newNodePosition(c.first);
+        const QRectF occupied(initial, QSizeF(174, 105));
+        QVERIFY(!occupied.intersects(QRectF(next, QSizeF(188, 112))));
+        QCOMPARE(c.project.position(c.first, child), initial);
+        QCOMPARE(c.project.canvas(), c.plan);
+        c.project.setCanvas(c.first);
+        QVERIFY(!occupied.intersects(QRectF(c.view.newNodePosition(), QSizeF(188, 112))));
+    }
+
+    void onlyLocalEdgesAreDrawnAndCardsExplainCrossCanvasLinks() {
+        Canvas c;
+        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, {}, &c.error);
+        QVERIFY2(c.project.addEdge(child, c.second, &c.error), qPrintable(c.error));
+        QVERIFY2(c.project.addEdge(c.first, c.second, &c.error), qPrintable(c.error));
+        Project::Edit edit;
+        edit.title = "Build";
+        edit.milestone = true;
+        QVERIFY2(c.project.editNode(c.first, edit, &c.error), qPrintable(c.error));
+        QCOMPARE(c.view.nodeCount(), 2);
+        QCOMPARE(c.view.edgeCount(), 1);
+        const auto tooltip = [&](const QPointF &point) {
+            const auto pos = c.view.mapFromScene(point);
+            QHelpEvent event(QEvent::ToolTip, pos, c.view.viewport()->mapToGlobal(pos));
+            QApplication::sendEvent(c.view.viewport(), &event);
+            return QToolTip::text();
+        };
+        const QString parent = tooltip({80, 45});
+        QVERIFY(parent.contains(QStringLiteral("里程碑")));
+        QVERIFY(parent.contains(QStringLiteral("直接子任务 1")));
+        QVERIFY(parent.contains(QStringLiteral("叶子进度 0/1")));
+        QVERIFY(tooltip({380, 45}).contains(QStringLiteral("跨画布前置 1")));
+        c.project.setCanvas(c.first);
+        QCOMPARE(c.view.nodeCount(), 1);
+        QCOMPARE(c.view.edgeCount(), 0);
+        QVERIFY(tooltip({80, 45}).contains(QStringLiteral("跨画布后续 1")));
+        QToolTip::hideText();
     }
 };
 

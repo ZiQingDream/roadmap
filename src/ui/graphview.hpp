@@ -105,9 +105,8 @@ private:
     void showContextMenu(const QPoint &pos, bool keyboard = false);
     void updateConnectionDrag(const QPoint &pos);
     void cancelGesture();
-    void drawReferenceNote();
     void applyDefaultView();
-    void applyScopeCamera();
+    void applyCanvasCamera();
     void centerCamera(const QPointF &position);
     void zoomAt(qreal scale, const QPoint &anchor);
     QRectF contentBounds() const;
@@ -115,7 +114,7 @@ private:
 
     Project *project_ = nullptr;
     Theme theme_;
-    QString scope_;
+    QString canvas_;
     QString selected_;
     QSet<QString> selectedIds_;
     QStringList highlight_;

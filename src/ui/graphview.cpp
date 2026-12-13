@@ -94,15 +94,14 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
     const int width = size.width();
     const int height = size.height();
     const QRectF bounds(0, 0, width, height);
-    const QColor baseEdge = card.external ? (card.milestone ? theme_.cross : theme_.reference)
-                            : card.milestone ? theme_.warning : theme_.outline;
+    const QColor baseEdge = card.milestone ? theme_.warning : theme_.outline;
     const QColor edge = selected ? theme_.interactive : highlighted ? theme_.focus : baseEdge;
-    const QColor fill = selected ? theme_.soft : card.external ? (card.milestone ? theme_.soft : theme_.dangerSoft)
-                        : card.milestone ? theme_.warningSoft : card.parent ? theme_.sidebar : theme_.surface;
+    const QColor fill = selected ? theme_.soft : card.milestone ? theme_.warningSoft
+                        : card.childCount ? theme_.sidebar : theme_.surface;
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     painter->translate(bounds.center());
-    painter->rotate(card.external ? -1.05 : node.nodeId() % 2 ? .45 : -.35);
+    painter->rotate(node.nodeId() % 2 ? .45 : -.35);
     painter->translate(-bounds.center());
 
     QPainterPath paper;
@@ -116,7 +115,7 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
     paper.quadTo(1, height - .5, 1, height - 6);
     paper.closeSubpath();
     painter->fillPath(paper.translated(2.5, 3.5), theme_.shadow);
-    painter->setPen(QPen(edge, selected ? 2.7 : highlighted ? 2 : 1.25, card.external ? Qt::DashLine : Qt::SolidLine));
+    painter->setPen(QPen(edge, selected ? 2.7 : highlighted ? 2 : 1.25));
     painter->setBrush(fill);
     painter->drawPath(paper);
 
@@ -137,19 +136,24 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
     }
 
     const int inset = 11;
-    const SketchIcon icon = card.external ? SketchIcon::External : card.milestone ? SketchIcon::Diamond
-                            : card.parent ? SketchIcon::Folder : SketchIcon::Task;
+    const SketchIcon icon = card.milestone ? SketchIcon::Diamond
+                            : card.childCount ? SketchIcon::Folder : SketchIcon::Task;
     const int titleWidth = width - 2 * inset;
     const QFont titleFont = displayFont(card.milestone ? 15.5 : 14);
     if (lod < .53) {
         drawSketchIcon(*painter, icon, QRectF(inset, 12, 22, 22), edge);
+        const QFont statusFont = appFont(qMin<qreal>(16, 6 / lod));
+        const QString status = card.badges.value(0);
+        painter->setFont(statusFont);
+        painter->setPen(statusInk(status, theme_));
+        painter->drawText(QRectF(inset + 29, 6, width - 73, 34), Qt::AlignVCenter,
+                          QFontMetrics(statusFont).elidedText(status, Qt::ElideRight, width - 73));
         QFont compact = titleFont;
         compact.setPointSizeF(qMin<qreal>(24, titleFont.pointSizeF() / qMax<qreal>(lod * 2, .5)));
         painter->setFont(compact);
         painter->setPen(theme_.text);
-        if (lod >= .20)
-            painter->drawText(QRectF(inset, 37, titleWidth, 37), Qt::AlignVCenter,
-                              QFontMetrics(compact).elidedText(card.title, Qt::ElideRight, titleWidth));
+        painter->drawText(QRectF(inset, 42, titleWidth, 46), Qt::AlignVCenter,
+                          QFontMetrics(compact).elidedText(card.title, Qt::ElideRight, titleWidth));
     } else {
         const QFont caption = appFont(8.5);
         const QFontMetrics captionMetrics(caption);
@@ -161,32 +165,39 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
                               QFontMetrics(font).elidedText(text, Qt::ElideRight, qMax(0, int(rect.width()))));
         };
         drawSketchIcon(*painter, icon, QRectF(inset, 11, 15, 15), baseEdge);
-        const int dateWidth = card.milestone ? captionMetrics.horizontalAdvance(card.due) : 0;
-        draw(QRectF(inset + 19, 8, titleWidth - 22 - dateWidth, 20),
-             card.external ? card.originPlan : card.kind, caption, theme_.muted);
-        if (dateWidth > 0)
-            draw(QRectF(width - inset - dateWidth, 8, dateWidth + 1, 20), card.due, caption, theme_.muted, Qt::AlignRight);
+        const QString heading = card.childCount ? QStringLiteral("%1 · %2").arg(card.kind, card.owner) : card.kind;
+        draw(QRectF(inset + 19, 8, width - 62, 20), heading, caption, theme_.muted);
         draw(QRectF(inset, 30, titleWidth, 29), card.title, titleFont, theme_.text);
 
+        QStringList counts;
+        if (card.crossPredecessors) counts << QStringLiteral("前置 %1").arg(card.crossPredecessors);
+        if (card.crossSuccessors) counts << QStringLiteral("后续 %1").arg(card.crossSuccessors);
+        const QString cross = counts.join(QStringLiteral(" · "));
+        const int crossWidth = qMin(captionMetrics.horizontalAdvance(cross) + 2, titleWidth - 51);
+        if (!cross.isEmpty())
+            draw(QRectF(width - inset - crossWidth, 57, crossWidth, 20), cross, caption, theme_.cross, Qt::AlignRight);
+        const int statusEnd = width - inset - (cross.isEmpty() ? 0 : crossWidth + 3);
         qreal x = inset;
         for (int i = 0; i < qMin<int>(2, card.badges.size()); ++i) {
             const QString badge = card.badges.at(i);
+            const QString label = badge.startsWith(QStringLiteral("等待")) ? QStringLiteral("等待") : badge;
+            const int labelWidth = captionMetrics.horizontalAdvance(label) + 2;
+            if (i && x + 10 + labelWidth > statusEnd) break;
             const QColor ink = statusInk(badge, theme_);
             painter->setPen(QPen(ink, 1));
             painter->setBrush(i == 0 && ink == theme_.success ? QBrush(ink) : Qt::NoBrush);
             painter->drawEllipse(QPointF(x + 3, 67), i == 0 ? 2.8 : 1.4, i == 0 ? 2.8 : 1.4);
             x += 10;
-            const QString label = badge.startsWith(QStringLiteral("等待")) ? QStringLiteral("等待") : badge;
-            const int available = qMin(captionMetrics.horizontalAdvance(label) + 2, int(width - inset - x));
+            const int available = qMin(labelWidth, int(statusEnd - x));
             draw(QRectF(x, 57, available, 20), label, caption, ink);
             x += available + 3;
         }
         painter->setPen(QPen(theme_.hairline, .8, Qt::DashLine));
         painter->drawLine(QPointF(inset, height - 27), QPointF(width - inset, height - 27));
 
-        const bool showProgress = !card.external && (card.milestone || card.parent);
-        const QString left = showProgress ? (card.milestone ? QStringLiteral("归属任务") : QStringLiteral("子任务")) : card.owner;
-        const QString right = card.external ? card.kind : showProgress ? card.progress
+        const bool showProgress = card.childCount > 0;
+        const QString left = showProgress ? QStringLiteral("直接子任务 %1").arg(card.childCount) : card.owner;
+        const QString right = showProgress ? card.progress
                                 : card.due.isEmpty() ? QStringLiteral("未安排日期") : QStringLiteral("截至 %1").arg(card.due);
         const QFont rightFont = showProgress ? numberFont(10) : caption;
         const int rightWidth = QFontMetrics(rightFont).horizontalAdvance(right) + 2;
@@ -223,13 +234,12 @@ public:
         const auto &id = edge.connectionId();
         const auto &source = model_.card(id.outNodeId);
         const auto &target = model_.card(id.inNodeId);
-        const bool cross = source.planId != target.planId;
         const bool conflict = project_.edgeConflict(source.id, target.id);
         const bool hot = !renderingImage_ && ((selected_ == source.id && highlight_.contains(target.id))
                                            || (selected_ == target.id && highlight_.contains(source.id))
                                            || (highlight_.contains(source.id) && highlight_.contains(target.id)));
-        const QColor color = conflict ? theme_.conflict : cross ? theme_.cross : hot ? theme_.focus : theme_.link;
-        QPen pen(color, hot ? 2 : 1.45, cross ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        const QColor color = conflict ? theme_.conflict : hot ? theme_.focus : theme_.link;
+        QPen pen(color, hot ? 2 : 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         pen.setCosmetic(true);
         const QPainterPath path = curve(edge);
         painter->setBrush(Qt::NoBrush);
@@ -340,7 +350,7 @@ void GraphView::setTheme(const Theme &theme) {
 
 void GraphView::applyDefaultView() {
     resetTransform();
-    const QString focus = project_->focusMilestone(scope_);
+    const QString focus = project_->focusMilestone(canvas_);
     auto *node = graphScene_->nodeGraphicsObject(model_->nodeId(focus));
     const auto bounds = contentBounds();
     if (node && (bounds.width() * .68 > viewport()->width() || bounds.height() * .68 > viewport()->height()))
@@ -350,8 +360,8 @@ void GraphView::applyDefaultView() {
     emit zoomChanged(transform().m11());
 }
 
-void GraphView::applyScopeCamera() {
-    const auto saved = cameras_.constFind(scope_);
+void GraphView::applyCanvasCamera() {
+    const auto saved = cameras_.constFind(canvas_);
     if (saved == cameras_.cend()) applyDefaultView();
     else restoreCamera(QTransform::fromScale(saved->scale, saved->scale), saved->center);
 }
@@ -360,23 +370,22 @@ void GraphView::showReady() {
     if (ready_) return;
     ready_ = viewport()->width() >= 160 && viewport()->height() >= 160;
     if (!ready_) return;
-    applyScopeCamera();
+    applyCanvasCamera();
 }
 
 void GraphView::sync() {
     clickDelay_.stop();
     cancelGesture();
     pendingDependency_.clear();
-    const QString next = project_->scope();
-    const bool first = scope_.isEmpty();
-    const bool switching = !first && next != scope_;
-    if (ready_ && !first) cameras_.insert(scope_, {transform().m11(), cameraCenter()});
+    const QString next = project_->canvas();
+    const bool first = canvas_.isEmpty();
+    const bool switching = !first && next != canvas_;
+    if (ready_ && !first) cameras_.insert(canvas_, {transform().m11(), cameraCenter()});
     const QTransform keptTransform = transform();
-    const QPointF keptCenter = mapToScene(viewport()->rect().center());
-    scope_ = next;
+    const QPointF keptCenter = cameraCenter();
+    canvas_ = next;
     graphScene_->undoStack().clear();
-    model_->sync(scope_);
-    drawReferenceNote();
+    model_->sync(canvas_);
     for (NodeId id : model_->allNodeIds()) {
         auto *node = graphScene_->nodeGraphicsObject(id);
         node->setCacheMode(QGraphicsItem::NoCache);
@@ -396,7 +405,7 @@ void GraphView::sync() {
         emit zoomChanged(1);
         return;
     }
-    if (switching || first) applyScopeCamera();
+    if (switching || first) applyCanvasCamera();
     else restoreCamera(keptTransform, keptCenter);
 }
 
@@ -458,7 +467,8 @@ void GraphView::centerCamera(const QPointF &position) {
 }
 
 QPointF GraphView::cameraCenter() const {
-    return mapToScene(viewport()->rect().center());
+    // Match QGraphicsView::centerOn; QRect::center is one pixel left/up for even dimensions.
+    return mapToScene(QPoint(viewport()->width() / 2, viewport()->height() / 2));
 }
 
 void GraphView::restoreCamera(const QTransform &transform, const QPointF &center) {
@@ -469,7 +479,7 @@ void GraphView::restoreCamera(const QTransform &transform, const QPointF &center
 
 QHash<QString, GraphView::Camera> GraphView::cameras() const {
     auto result = cameras_;
-    if (ready_ && !scope_.isEmpty()) result.insert(scope_, {transform().m11(), cameraCenter()});
+    if (ready_ && !canvas_.isEmpty()) result.insert(canvas_, {transform().m11(), cameraCenter()});
     return result;
 }
 
@@ -479,7 +489,7 @@ void GraphView::restoreCameras(QHash<QString, Camera> cameras) {
     clearHighlight();
     if (!ready_) return;
     setSceneRect(graphScene_->sceneRect());
-    applyScopeCamera();
+    applyCanvasCamera();
 }
 
 QRectF GraphView::contentBounds() const {
@@ -550,18 +560,23 @@ void GraphView::fitSelection() {
 }
 
 QPointF GraphView::newNodePosition(const QString &parent) const {
-    const auto *parentNode = graphScene_->nodeGraphicsObject(model_->nodeId(parent));
-    QPointF point = parentNode ? parentNode->pos() + QPointF(kCardWidth + 72, 0)
-                                : cameraCenter() - QPointF(kCardWidth, kCardHeight) / 2;
-    const auto ids = model_->allNodeIds();
+    const QString target = parent.isEmpty() ? canvas_ : parent;
+    const Camera camera = target == canvas_ ? Camera{transform().m11(), cameraCenter()} : cameras_.value(target);
+    QPointF point = camera.center - QPointF(kCardWidth, kCardHeight) / 2;
+    QVector<QRectF> occupied;
+    for (const QString &id : project_->canvasIds(target)) {
+        const auto rect = QRectF(project_->position(target, id), GraphModel::milestoneSize);
+        occupied.append(rect.adjusted(-24, -20, 24, 20));
+    }
     auto overlaps = [&](const QPointF &position) {
         const QRectF candidate(position, GraphModel::milestoneSize);
-        return std::any_of(ids.cbegin(), ids.cend(), [&](NodeId id) {
-            return graphScene_->nodeGraphicsObject(id)->sceneBoundingRect().intersects(candidate);
+        return std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &rect) {
+            return rect.intersects(candidate);
         });
     };
-    if (!parentNode && overlaps(point)) {
-        const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+    if (overlaps(point)) {
+        QRectF visible(QPointF(), QSizeF(viewport()->size()) / camera.scale);
+        visible.moveCenter(camera.center);
         for (const QPointF &delta : {QPointF(0, kCardHeight + 32), QPointF(0, -kCardHeight - 32),
                                      QPointF(kCardWidth + 32, 0), QPointF(-kCardWidth - 32, 0)}) {
             const QPointF candidate = point + delta;
@@ -583,7 +598,7 @@ QHash<QString, QPointF> GraphView::selectedPositions() const {
     QHash<QString, QPointF> positions;
     for (const QString &id : selectedIds_) {
         const NodeId node = model_->nodeId(id);
-        if (!model_->card(node).external) positions.insert(id, graphScene_->nodeGraphicsObject(node)->pos());
+        positions.insert(id, graphScene_->nodeGraphicsObject(node)->pos());
     }
     return positions;
 }
@@ -610,14 +625,12 @@ void GraphView::arrangeSelection(Qt::Orientation axis, bool distribute) {
         if (axis == Qt::Horizontal) point.setX(first + step * i);
         else point.setY(first + step * i);
     }
-    project_->moveNodes(scope_, positions, distribute ? QStringLiteral("等距分布") : QStringLiteral("对齐节点"));
+    project_->moveNodes(canvas_, positions, distribute ? QStringLiteral("等距分布") : QStringLiteral("对齐节点"));
 }
 
 void GraphView::relayout() {
-    const auto ids = project_->canvasIds(scope_);
-    QSet<QString> local;
-    for (const QString &id : ids)
-        if (!project_->isExternal(scope_, id)) local.insert(id);
+    const auto ids = project_->canvasIds(canvas_);
+    const QSet<QString> local(ids.cbegin(), ids.cend());
     QHash<QString, int> depths;
     std::function<int(const QString &)> depth = [&](const QString &id) {
         if (depths.contains(id)) return depths.value(id);
@@ -630,18 +643,17 @@ void GraphView::relayout() {
     QHash<int, int> rows;
     QHash<QString, QPointF> positions;
     for (const QString &id : ids) {
-        if (!local.contains(id)) continue;
         const int column = depth(id);
         const int row = rows[column]++;
         positions.insert(id, {48 + column * (kCardWidth + 72), 72 + row * (kCardHeight + 32)});
     }
-    project_->moveNodes(scope_, positions, QStringLiteral("重新布局"));
+    project_->moveNodes(canvas_, positions, QStringLiteral("重新布局"));
 }
 
 bool GraphView::hasSampleLayout() const {
-    const auto ids = project_->listIds(scope_);
+    const auto ids = project_->canvasIds(canvas_);
     return std::any_of(ids.cbegin(), ids.cend(), [this](const QString &id) {
-        return project_->samplePosition(scope_, id).has_value();
+        return project_->samplePosition(canvas_, id).has_value();
     });
 }
 
@@ -650,10 +662,10 @@ void GraphView::restoreSampleLayout() {
     QVector<QRectF> occupied;
     QVector<QString> custom;
     const auto sizeOf = [this](const QString &id) {
-        return project_->node(id)->kind == QLatin1String("milestone") ? GraphModel::milestoneSize : GraphModel::taskSize;
+        return project_->node(id)->milestone ? GraphModel::milestoneSize : GraphModel::taskSize;
     };
-    for (const QString &id : project_->listIds(scope_)) {
-        if (const auto point = project_->samplePosition(scope_, id)) {
+    for (const QString &id : project_->canvasIds(canvas_)) {
+        if (const auto point = project_->samplePosition(canvas_, id)) {
             positions.insert(id, *point);
             occupied.append(QRectF(*point, sizeOf(id)));
         } else {
@@ -661,37 +673,15 @@ void GraphView::restoreSampleLayout() {
         }
     }
     for (const QString &id : custom) {
-        QPointF point = project_->position(scope_, id);
+        QPointF point = project_->position(canvas_, id);
         const QSize size = sizeOf(id);
         while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &r) { return r.intersects(QRectF(point, size)); }))
             point.ry() += size.height() + 24;
         occupied.append(QRectF(point, size));
         positions.insert(id, point);
     }
-    project_->moveNodes(scope_, positions, QStringLiteral("恢复示例布局"));
+    project_->moveNodes(canvas_, positions, QStringLiteral("恢复示例布局"));
     fitAll();
-}
-
-void GraphView::drawReferenceNote() {
-    if (scope_ != QLatin1String("release")) return;
-    const auto id = model_->nodeId(QStringLiteral("T-SEC"));
-    const auto *reference = graphScene_->nodeGraphicsObject(id);
-    const auto *anchor = graphScene_->nodeGraphicsObject(model_->nodeId(QStringLiteral("M-RELEASE")));
-    if (!reference || !anchor || model_->card(id).kind != QStringLiteral("引用节点")) return;
-    if (QLineF(anchor->pos(), project_->defaultPosition(scope_, QStringLiteral("M-RELEASE"))).length() > 2)
-        return;
-    if (!project_->predecessors(QStringLiteral("M-RELEASE")).contains(QStringLiteral("T-SEC"))) return;
-    const QPointF top = reference->pos() - QPointF(12, 74);
-    auto *label = graphScene_->addSimpleText(QStringLiteral("跨计划前置"), displayFont(13, true));
-    label->setBrush(theme_.danger);
-    label->setPos(top);
-    label->setRotation(-5);
-    QPainterPath arrow(top + QPointF(68, 22));
-    arrow.cubicTo(top + QPointF(93, 22), top + QPointF(112, 35), top + QPointF(108, 65));
-    arrow.moveTo(top + QPointF(100, 57));
-    arrow.lineTo(top + QPointF(108, 65));
-    arrow.lineTo(top + QPointF(117, 55));
-    graphScene_->addPath(arrow, QPen(theme_.danger, 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 }
 
 int GraphView::nodeCount() const {
@@ -812,8 +802,12 @@ bool GraphView::viewportEvent(QEvent *event) {
         }
         if (const auto *node = nodeAt(help->pos())) {
             const auto &card = model_->card(node->nodeId());
-            QStringList lines{card.title, card.kind, card.originPlan, card.badges.join(QStringLiteral(" · ")),
-                              card.dates, card.owner, card.progress, QStringLiteral("单击或按 F2 编辑，双击进入子任务")};
+            QStringList lines{card.title, card.kind, card.badges.join(QStringLiteral(" · ")), card.dates, card.owner};
+            if (card.childCount)
+                lines << QStringLiteral("直接子任务 %1 · 叶子进度 %2").arg(card.childCount).arg(card.progress);
+            if (card.crossPredecessors) lines << QStringLiteral("跨画布前置 %1").arg(card.crossPredecessors);
+            if (card.crossSuccessors) lines << QStringLiteral("跨画布后续 %1").arg(card.crossSuccessors);
+            lines << QStringLiteral("单击或按 F2 编辑，双击进入子任务");
             lines.removeAll(QString());
             QToolTip::showText(help->globalPos(), lines.join(QLatin1Char('\n')), viewport());
             return true;
@@ -872,7 +866,7 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
         addDialogAction(menu, QStringLiteral("移动到…"), [this, id = card.id] {
             emit moveRequested(id, QStringLiteral("choose"));
         });
-        const bool nested = scope_ != project_->scope();
+        const bool nested = canvas_ != project_->scope();
         addDialogAction(menu, QStringLiteral("提升到上一级"), [this, id = card.id] {
             emit moveRequested(id, QStringLiteral("up"));
         })->setEnabled(nested);
@@ -903,7 +897,7 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
 
     if (menu->isEmpty()) {
         const QPointF point = keyboard ? newNodePosition() : mapToScene(pos);
-        const QString parent = scope_ == project_->scope() ? QString() : scope_;
+        const QString parent = canvas_ == project_->scope() ? QString() : canvas_;
         addDialogAction(menu, parent.isEmpty() ? QStringLiteral("新建任务…") : QStringLiteral("新建子任务…"),
                         [this, point, parent] { emit nodeCreateRequested(QStringLiteral("task"), parent, point); });
         menu->addSeparator();
@@ -1182,7 +1176,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
             cancelGesture();
             if (moved) {
                 for (QPointF &point : positions) point += delta;
-                project_->moveNodes(scope_, positions, QStringLiteral("移动节点"));
+                project_->moveNodes(canvas_, positions, QStringLiteral("移动节点"));
             } else {
                 pendingClick_ = id;
                 clickDelay_.start(QApplication::doubleClickInterval());
