@@ -384,7 +384,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     auto *createMenu = new QMenu(createButton_);
     createButton_->setMenu(createMenu);
     const auto createHere = [this](const QString &kind) {
-        const auto scope = page_ == 1 ? list_->scope() : project_.canvas();
+        const auto scope = page_ == TaskListPage ? list_->scope() : project_.canvas();
         createTask(kind, scope == project_.scope() ? QString() : scope, graph_->newNodePosition(scope));
     };
     createTaskAction_ = createMenu->addAction(QStringLiteral("任务…"), this, [createHere] { createHere("task"); });
@@ -1013,7 +1013,7 @@ void MainWindow::refreshStatus() {
         message = QStringLiteral("%1 个可见节点 · %2 条依赖").arg(graph_->nodeCount()).arg(graph_->edgeCount());
         if (selected > 1) message += QStringLiteral(" · 已选 %1 个节点").arg(selected);
         message += QStringLiteral("    拖动空白平移 · Ctrl+拖动框选 · 滚轮缩放");
-    } else if (page_ == 1) {
+    } else if (page_ == TaskListPage) {
         message = QStringLiteral("%1 个节点    双击节点名称可编辑").arg(project_.listIds(project_.scope()).size());
     } else {
         message = QStringLiteral("只读 · 点选节点查看详情");
@@ -1151,7 +1151,7 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     if (!resolveDraft()) return;
     const auto id = createNodeDialog(this, &project_, kind, parent, point);
     if (id.isEmpty()) return;
-    if (page_ == 1) {
+    if (page_ == TaskListPage) {
         locateInList(id);
         return;
     }
@@ -1211,7 +1211,7 @@ void MainWindow::moveTask(const QString &id, MoveTarget action) {
     if (target.isEmpty()) return;
     const auto original = currentLocation();
     QString error;
-    const auto listState = page_ == 1 ? std::make_optional(list_->moveState(id, target)) : std::nullopt;
+    const auto listState = page_ == TaskListPage ? std::make_optional(list_->moveState(id, target)) : std::nullopt;
     if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error, listState)) {
         prompt(this, QStringLiteral("无法移动任务"), error);
         return;
@@ -1271,7 +1271,7 @@ void MainWindow::refreshPath() {
     pageTitle_->setToolTip(project_.path(canvas));
     ancestors_.clear();
     if (!inside) {
-        pageLabel_->setText(page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
+        pageLabel_->setText(page_ == TaskListPage ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
                              : QStringLiteral("计划图"));
         pageLabel_->setToolTip({});
         return;
@@ -1317,13 +1317,13 @@ void MainWindow::locate(const QString &id) {
 void MainWindow::locateInList(const QString &id) {
     const auto *node = project_.node(id);
     if (!node || node->archived || node->planId != project_.scope() || !resolveDraft()) return;
-    setPage(1);
+    setPage(TaskListPage);
     inspect(id);
     list_->reveal(id);
 }
 
 void MainWindow::openSearch() {
-    const auto result = searchNodesDialog(this, &project_, page_ == 1 ? SearchTarget::TaskList : SearchTarget::Canvas);
+    const auto result = searchNodesDialog(this, &project_, page_ == TaskListPage ? SearchTarget::TaskList : SearchTarget::Canvas);
     if (result.id.isEmpty()) return;
     if (result.target == SearchTarget::TaskList) locateInList(result.id);
     else locate(result.id);
@@ -1369,7 +1369,7 @@ void MainWindow::setPage(int index) {
         pages_->button(page_)->setChecked(true);
         return;
     }
-    if (index == 1 && page_ != index) list_->sync();
+    if (index == TaskListPage && page_ != index) list_->sync();
     if (index == 2 && page_ != index) timeline_->sync();
     page_ = index;
     detail_->setReadOnly(index == 2);

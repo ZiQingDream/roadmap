@@ -872,7 +872,7 @@ Project::ListMoveState TaskListPanel::moveState(const QString &id, const QString
 
 QString TaskListPanel::scope() const { return filter_->scope(); }
 
-void TaskListPanel::restoreListFolds(ListFolds folds) {
+void TaskListPanel::restoreListFolds(Project::ListFolds folds) {
     collapsedByPlan_ = std::move(folds);
     filter_->reset();
 }

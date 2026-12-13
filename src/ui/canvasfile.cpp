@@ -333,7 +333,7 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
 
 bool CanvasFile::save(const QString &path, const Project &project,
                       const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode,
-                      const ListFolds &listFolds) {
+                      const Project::ListFolds &listFolds) {
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;

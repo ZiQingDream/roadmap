@@ -94,13 +94,11 @@ private:
 class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
-    using ListFolds = QHash<QString, QSet<QString>>;
-
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
     QString scope() const;
     Project::ListMoveState moveState(const QString &id, const QString &target) const;
-    const ListFolds &listFolds() const { return collapsedByPlan_; }
-    void restoreListFolds(ListFolds folds);
+    const Project::ListFolds &listFolds() const { return collapsedByPlan_; }
+    void restoreListFolds(Project::ListFolds folds);
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
@@ -126,7 +124,7 @@ private:
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
-    ListFolds collapsedByPlan_;
+    Project::ListFolds collapsedByPlan_;
     QSet<QString> filteredCollapsed_;
     QSet<QString> milestonePathIds_;
     bool scrollToMovedTask_ = false;

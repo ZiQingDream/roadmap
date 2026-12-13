@@ -156,6 +156,7 @@ public:
         QStringList completed;
     };
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
+    using ListFolds = QHash<QString, QSet<QString>>;
     struct ListFoldState {
         QSet<QString> collapsed;
         QSet<QString> filteredCollapsed;

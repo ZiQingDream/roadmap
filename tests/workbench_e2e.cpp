@@ -681,8 +681,12 @@ private slots:
 
     void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
         Project project(Project::InitialContent::Sample);
-        project.setPosition("release", "T-PACK", {79, 165});
-        project.setPosition("T-PACK", "T-CHECK", {36, 121});
+        const auto child = QStringLiteral("核对交付清单");
+        const auto childId = project.search(child).value(0);
+        const auto parentId = project.canvasOf(childId);
+        QVERIFY(!childId.isEmpty() && !parentId.isEmpty());
+        project.setPosition(project.scope(), parentId, {79, 165});
+        project.setPosition(parentId, childId, {36, 121});
         QTemporaryDir directory;
         const auto path = directory.filePath("positions.json");
         QString error;
@@ -696,7 +700,7 @@ private slots:
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         const auto parent = QStringLiteral("发布准备");
         click(window, QStringLiteral("任务清单"));
-        selectRow(*table, QStringLiteral("核对交付清单"));
+        selectRow(*table, child);
         click(*detail, QStringLiteral("父任务"));
         click(window, QStringLiteral("甘特图"));
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
@@ -717,8 +721,8 @@ private slots:
         triggerCommand(window, QKeySequence::Save);
         auto saved = CanvasFile::open(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
-        QCOMPARE(saved.project->position("release", "T-PACK"), QPointF(79, 165));
-        QCOMPARE(saved.project->position("T-PACK", "T-CHECK"), QPointF(36, 121));
+        QCOMPARE(saved.project->position(project.scope(), parentId), QPointF(79, 165));
+        QCOMPARE(saved.project->position(parentId, childId), QPointF(36, 121));
         click(window, QStringLiteral("甘特图"));
         click(*detail, QStringLiteral("在图中定位"));
         QVERIFY(graph->isVisible() && title->isEnabled());
@@ -788,7 +792,7 @@ private slots:
         click(window, QStringLiteral("任务清单"));
         auto *list = window.findChild<TaskListPanel *>();
         auto *scope = list->findChild<QComboBox *>();
-        auto *table = list->findChild<QTableWidget *>();
+        auto *table = list->findChild<QAbstractItemView *>();
         choose(*scope, QStringLiteral("当前分支"));
         selectRow(*table, "Integration");
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
@@ -820,7 +824,7 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *detail = window.findChild<DetailPanel *>();
         const auto child = QStringLiteral("核对交付清单");
         const auto parent = QStringLiteral("发布准备");
@@ -834,11 +838,11 @@ private slots:
         title->setText("Draft");
         browse(QStringLiteral("取消"));
         QCOMPARE(title->text(), QStringLiteral("Draft"));
-        QCOMPARE(table->currentRow(), rowFor(*table, child));
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, child));
         title->clear();
         browse(QStringLiteral("保存"));
         QVERIFY(title->isVisible() && title->text().isEmpty() && detail->hasDraft());
-        QCOMPARE(table->currentRow(), rowFor(*table, child));
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, child));
         title->setText("Revised");
         browse(QStringLiteral("保存"));
         QCOMPARE(title->text(), parent);
@@ -938,7 +942,7 @@ private slots:
         show(window);
         canvasFileDialog(window, false, path);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         selectRow(*table, QStringLiteral("页面设计"));
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
         QVERIFY(title);
@@ -952,7 +956,7 @@ private slots:
         menu = taskMenu(*table, QStringLiteral("后端开发"));
         QVERIFY(menu);
         clickMenuAction(*menu, QStringLiteral("展开全部下级"));
-        QTRY_COMPARE_WITH_TIMEOUT(table->rowCount(), 11, 500);
+        QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 11, 500);
         QCOMPARE(title->text(), QStringLiteral("Draft"));
     }
 
@@ -960,13 +964,13 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         selectRow(*table, QStringLiteral("发布准备"));
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
         QVERIFY(title);
         auto *menu = taskMenu(*table, QStringLiteral("上线准备"));
         QVERIFY(menu && menu->isVisible());
-        QCOMPARE(table->currentRow(), rowFor(*table, QStringLiteral("发布准备")));
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, QStringLiteral("发布准备")));
         title->setText("Pending");
         QStringList labels;
         for (auto *action : menu->actions()) if (!action->isSeparator()) labels.append(action->text());
@@ -988,7 +992,7 @@ private slots:
         withDialog(QStringLiteral("新建子任务"), [&] { clickMenuAction(*menu, QStringLiteral("新建子任务")); },
                    [](QDialog &dialog) { typeName(dialog, "Build"); click(dialog, QStringLiteral("创建")); });
         QVERIFY(table->isVisible());
-        QCOMPARE(rowFor(*table, QStringLiteral("发布计划 / 上线准备 / Build")), table->currentRow());
+        QCOMPARE(rowFor(*table, QStringLiteral("发布计划 / 上线准备 / Build")), table->currentIndex().row());
         QCOMPARE(title->text(), QStringLiteral("Build"));
         menu = taskMenu(*table, QStringLiteral("上线准备"));
         QVERIFY(menu);
@@ -1025,7 +1029,7 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
         const auto selected = QStringLiteral("发布验收");
         const auto target = QStringLiteral("核对交付清单");
@@ -1074,7 +1078,7 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         click(window, QStringLiteral("任务清单"));
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
         auto *detail = window.findChild<DetailPanel *>();
         const auto parent = QStringLiteral("核对交付清单");
@@ -1099,7 +1103,7 @@ private slots:
         };
         split(false);
         QVERIFY(filter->isChecked());
-        QCOMPARE(table->rowCount(), 3);
+        QCOMPARE(table->model()->rowCount(), 3);
         QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), parent);
         split(true);
         QVERIFY(table->isVisible() && filter->isChecked());
@@ -1107,7 +1111,7 @@ private slots:
                  QStringLiteral("发布计划 / 发布准备 / 核对交付清单 / Approval"));
         QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), QStringLiteral("Approval"));
         triggerCommand(window, QKeySequence(QKeySequence::Undo));
-        QCOMPARE(table->rowCount(), 4);
+        QCOMPARE(table->model()->rowCount(), 4);
         QCOMPARE(rowFor(*table, "Approval"), -1);
         createFromToolbar(window, QStringLiteral("任务"), "Ordinary");
         QVERIFY(table->isVisible() && !filter->isChecked());
@@ -1119,7 +1123,7 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         auto *graph = window.findChild<GraphView *>();
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *scope = window.findChild<TaskListPanel *>()->findChild<QComboBox *>();
         window.setPage(1);
         selectRow(*table, QStringLiteral("发布准备"));
@@ -1129,7 +1133,7 @@ private slots:
         selectRow(*table, QStringLiteral("上线准备"));
         createFromToolbar(window, QStringLiteral("任务"), "Top");
         QVERIFY(table->isVisible());
-        QCOMPARE(table->currentRow(), rowFor(*table, "Top"));
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, "Top"));
         QVERIFY(!button(window, QStringLiteral("父任务")));
         QCOMPARE(scope->count(), 2);
         choose(*scope, QStringLiteral("当前分支"));
@@ -1137,7 +1141,7 @@ private slots:
         createFromToolbar(window, QStringLiteral("任务"), "Nested", true);
         QVERIFY(table->isVisible());
         QCOMPARE(scope->currentText(), QStringLiteral("当前分支"));
-        QCOMPARE(table->currentRow(), rowFor(*table, "Nested"));
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, "Nested"));
         auto *parent = button(window, QStringLiteral("父任务"));
         QVERIFY(parent);
         QCOMPARE(parent->text(), QStringLiteral("发布准备"));
@@ -1348,7 +1352,7 @@ private slots:
         canvasFileDialog(window, false, path);
         window.setPage(1);
         auto *list = window.findChild<TaskListPanel *>();
-        auto *table = list->findChild<QTableWidget *>();
+        auto *table = list->findChild<QAbstractItemView *>();
         auto *scope = list->findChild<QComboBox *>();
         QVERIFY(table && scope);
         auto *menu = taskMenu(*table, QStringLiteral("页面设计"));
@@ -1366,7 +1370,7 @@ private slots:
         QTRY_COMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), QStringLiteral("发布计划 / 页面设计"));
 
         choose(*scope, QStringLiteral("当前分支"));
-        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->model()->rowCount(), 2);
         menu = taskMenu(*table, QStringLiteral("系统验证"));
         QVERIFY(menu);
         clickMenuAction(*menu, QStringLiteral("移动到计划顶层"));
@@ -1402,7 +1406,7 @@ private slots:
         show(window);
         canvasFileDialog(window, false, path);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
         clickListArrow(*table, testing);
         QTest::keyClick(filter, Qt::Key_Space);
@@ -1431,7 +1435,7 @@ private slots:
         show(window);
         canvasFileDialog(window, false, path);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         const auto testing = QStringLiteral("软件测试");
         selectRow(*table, QStringLiteral("前端开发"));
         clickListArrow(*table, testing);
@@ -1466,25 +1470,25 @@ private slots:
         show(window);
         canvasFileDialog(window, false, path);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
         clickListArrow(*table, QStringLiteral("软件开发"));
         QTest::keyClick(filter, Qt::Key_Space);
         clickListArrow(*table, QStringLiteral("后端开发"), 1);
-        QCOMPARE(table->rowCount(), 4);
+        QCOMPARE(table->model()->rowCount(), 4);
         auto *menu = taskMenu(*table, QStringLiteral("前端开发"));
         QVERIFY(menu);
         withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
             selectTask(dialog.findChild<QTreeWidget *>(), QStringLiteral("后端开发"));
             click(dialog, QStringLiteral("确认移动"));
         });
-        QCOMPARE(table->rowCount(), 5);
+        QCOMPARE(table->model()->rowCount(), 5);
         QVERIFY(filter->isChecked());
         triggerCommand(window, QKeySequence::Undo);
         QCOMPARE(rowFor(*table, QStringLiteral("后端验收")), -1);
         QCOMPARE(rowFor(*table, tasks.project.path(tasks.frontend)), 1);
         triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
-        QCOMPARE(table->rowCount(), 5);
+        QCOMPARE(table->model()->rowCount(), 5);
         QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(),
                  QStringLiteral("发布计划 / 软件开发 / 后端开发 / 前端开发"));
         triggerCommand(window, QKeySequence::Undo);
@@ -1520,7 +1524,7 @@ private slots:
         show(window);
         canvasFileDialog(window, false, path);
         window.setPage(1);
-        auto *table = window.findChild<QTableWidget *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         const auto branch = QStringLiteral("前端开发");
         const auto target = QStringLiteral("软件测试");
         const auto child = QStringLiteral("页面设计");
@@ -1539,21 +1543,21 @@ private slots:
         const auto verifyMoved = [&] {
             QVERIFY(table->isVisible());
             QVERIFY(rowFor(*table, movedPath) >= 0);
-            QCOMPARE(table->currentRow(), rowFor(*table, movedPath));
+            QCOMPARE(table->currentIndex().row(), rowFor(*table, movedPath));
             QCOMPARE(rowFor(*table, child), -1);
             QVERIFY(rowFor(*table, sibling) >= 0);
             auto *parent = button(window, QStringLiteral("父任务"));
             QVERIFY(parent);
             QCOMPARE(parent->text(), target);
             QCOMPARE(parent->toolTip(), movedPath);
-            QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("1/3"));
+            QCOMPARE(table->model()->index(0, 0).data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("1/3"));
         };
         verifyMoved();
         triggerCommand(window, QKeySequence::Undo);
         QCOMPARE(rowFor(*table, originalPath), 1);
         QCOMPARE(rowFor(*table, child), -1);
         QCOMPARE(rowFor(*table, sibling), -1);
-        QCOMPARE(table->item(0, 0)->data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("3/6"));
+        QCOMPARE(table->model()->index(0, 0).data(Qt::AccessibleDescriptionRole).toString(), QStringLiteral("3/6"));
         triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
         verifyMoved();
         window.setPage(0);
@@ -1737,14 +1741,13 @@ private slots:
     }
 
     void canvasStoresOnlyLiveParentsOfEachPlan() {
-        Project project(Project::InitialContent::Sample);
-        const auto plan = project.scope();
-        const auto group = project.createNode("Build", "task", plan, "T-PACK", "T-PACK", {}, nullptr);
-        const auto work = project.createNode("Compile", "task", plan, group, group, {}, nullptr);
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        const auto group = project.createNode("Build", "task", tasks.plan, tasks.development, tasks.development, {}, nullptr);
+        const auto work = project.createNode("Compile", "task", tasks.plan, group, group, {}, nullptr);
         QVERIFY(!work.isEmpty());
-        const auto other = project.createNode("Test", "task", "platform", "T-SEC", "T-SEC", {}, nullptr);
-        QVERIFY(!other.isEmpty());
-        const CanvasFile::ListFolds folds{{plan, {"T-PACK", group}}, {"platform", {"T-SEC"}}};
+        const Project::ListFolds folds{{tasks.plan, {tasks.development, group}}, {tasks.platform, {tasks.platformDevelopment}}};
         QTemporaryDir dir;
         const auto path = dir.filePath("list.json");
         QString error;
@@ -1752,16 +1755,18 @@ private slots:
         auto file = CanvasFile::open(path, &error);
         QVERIFY2(file.project, qPrintable(error));
         QCOMPARE(file.listFolds, folds);
-        QVERIFY(project.moveBranch(work, plan, {}, &error));
+        QVERIFY(project.moveBranch(work, tasks.plan, {}, &error));
         QVERIFY2(CanvasFile::save(path, project, {}, &error, CanvasFile::SaveMode::Save, folds), qPrintable(error));
         file = CanvasFile::open(path, &error);
         QVERIFY2(file.project, qPrintable(error));
-        QCOMPARE(file.listFolds.value(plan), QSet<QString>{"T-PACK"});
-        QCOMPARE(file.listFolds.value("platform"), QSet<QString>{"T-SEC"});
+        QCOMPARE(file.listFolds.value(tasks.plan), QSet<QString>{tasks.development});
+        QCOMPARE(file.listFolds.value(tasks.platform), QSet<QString>{tasks.platformDevelopment});
     }
 
     void rejectsInvalidListFoldReferences() {
-        Project project(Project::InitialContent::Sample);
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
         QTemporaryDir dir;
         const auto path = dir.filePath("list.json");
         QString error;
@@ -1771,12 +1776,12 @@ private slots:
         auto root = QJsonDocument::fromJson(file.readAll()).object();
         file.close();
         auto view = root.value("view").toObject();
-        const QJsonArray parent{"T-PACK"};
-        for (const auto &bad : {QJsonObject{{"unknown", parent}}, QJsonObject{{"platform", parent}},
-                                QJsonObject{{"release", QJsonArray{"unknown"}}},
-                                QJsonObject{{"release", QJsonArray{"T-CHECK"}}},
-                                QJsonObject{{"release", QJsonArray{"T-PACK", "T-PACK"}}},
-                                QJsonObject{{"release", "T-PACK"}}}) {
+        const QJsonArray parent{tasks.development};
+        for (const auto &bad : {QJsonObject{{"unknown", parent}}, QJsonObject{{tasks.platform, parent}},
+                                QJsonObject{{tasks.plan, QJsonArray{"unknown"}}},
+                                QJsonObject{{tasks.plan, QJsonArray{tasks.design}}},
+                                QJsonObject{{tasks.plan, QJsonArray{tasks.development, tasks.development}}},
+                                QJsonObject{{tasks.plan, tasks.development}}}) {
             view["listFolds"] = bad;
             root["view"] = view;
             const auto bytes = QJsonDocument(root).toJson();

@@ -46,6 +46,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    static constexpr int TaskListPage = 1;
     void buildToolbar();
     void buildDocks();
     void rebuildPlanButtons();

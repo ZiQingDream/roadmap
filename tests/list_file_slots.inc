@@ -75,9 +75,12 @@
         QTemporaryDir dir;
         const auto path = dir.filePath("current.json");
         QFile candidate(dir.filePath("invalid.json"));
-        MainWindow window(Project::InitialContent::Sample);
+        ReleaseTasks tasks;
+        tasks.populate();
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
         show(window);
-        canvasFileDialog(window, true, path);
+        canvasFileDialog(window, false, path);
         QFile original(path);
         QVERIFY(original.open(QIODevice::ReadOnly));
         const auto bytes = original.readAll();
@@ -89,10 +92,10 @@
         auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
         QVERIFY(table && title);
-        const auto child = QStringLiteral("核对交付清单");
+        const auto child = QStringLiteral("页面设计");
         selectRow(*table, child);
         title->setText("Pending");
-        clickListArrow(*table, QStringLiteral("发布准备"));
+        clickListArrow(*table, QStringLiteral("软件开发"));
 
         QString error;
         QTimer notice;
@@ -103,9 +106,9 @@
                 error = dialog->findChild<QLabel *>()->text();
             dialog->reject();
         });
-        const QJsonArray parent{"T-PACK"};
-        for (const auto &bad : {QJsonObject{{"unknown", parent}}, QJsonObject{{"release", QJsonArray{"missing"}}},
-                                QJsonObject{{"platform", parent}}}) {
+        const QJsonArray parent{tasks.development};
+        for (const auto &bad : {QJsonObject{{"unknown", parent}}, QJsonObject{{tasks.plan, QJsonArray{"missing"}}},
+                                QJsonObject{{tasks.platform, parent}}}) {
             view["listFolds"] = bad;
             root["view"] = view;
             const auto invalid = QJsonDocument(root).toJson();
@@ -131,7 +134,7 @@
         triggerCommand(window, QKeySequence::Save);
         canvasFileDialog(window, false, path);
         click(window, QStringLiteral("任务清单"));
-        clickListArrow(*table, QStringLiteral("发布准备"));
+        clickListArrow(*table, QStringLiteral("软件开发"));
         QVERIFY(rowFor(*table, QStringLiteral("Pending")) >= 0);
     }
 

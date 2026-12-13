@@ -457,19 +457,20 @@ private slots:
     }
 
     void movingFromTheListKeepsTheCanvasAcrossUndoAndRedo() {
-        Project project(Project::InitialContent::Sample);
-        const auto plan = project.scope();
-        const auto selection = project.selectedId();
-        const auto source = QStringLiteral("T-PACK");
-        const auto task = QStringLiteral("T-NOTE");
-        const auto target = QStringLiteral("T-LAUNCH");
-        const auto original = project.position(source, task);
-        const QPointF destination(93, 52);
+        Project project;
         QString error;
+        const auto plan = project.createPlan("Release", &error);
+        const auto source = project.createNode("Source", "task", plan, {}, plan, {}, &error);
+        const auto target = project.createNode("Target", "task", plan, {}, plan, {}, &error);
+        const QPointF original(27, 36);
+        const auto task = project.createNode("Task", "task", plan, source, source, original, &error);
+        project.setCanvas(plan);
+        project.setSelectedId(source);
+        const QPointF destination(93, 52);
         QVERIFY2(project.moveBranch(task, target, destination, &error, Project::ListMoveState{}), qPrintable(error));
         const auto check = [&](const QString &parent, const QPointF &position) {
             QCOMPARE(project.canvas(), plan);
-            QCOMPARE(project.selectedId(), selection);
+            QCOMPARE(project.selectedId(), source);
             QCOMPARE(project.inspectedId(), task);
             QCOMPARE(project.canvasOf(task), parent);
             QCOMPARE(project.position(parent, task), position);
