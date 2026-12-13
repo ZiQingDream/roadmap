@@ -50,7 +50,8 @@ QString iso(Date day) { return QDate(day.year, day.month, day.day).toString(Qt::
 
 std::optional<Date> readDay(const QJsonValue &value) {
     const auto day = QDate::fromString(value.toString(), Qt::ISODate);
-    if (!day.isValid() || day.toString(Qt::ISODate) != value.toString()) return {};
+    if (!day.isValid() || day.year() < 1 || day.year() > 9999 || day.toString(Qt::ISODate) != value.toString())
+        return {};
     return Date{day.year(), day.month(), day.day()};
 }
 
@@ -156,9 +157,15 @@ std::optional<History> decode(const QJsonObject &event, const QString &task) {
     });
     if (def == std::end(events) || !event["payload"].isObject()) return {};
     const auto at = QDateTime::fromString(event["at"].toString(), Qt::ISODateWithMs);
-    if (!at.isValid() || at.timeSpec() == Qt::LocalTime) return {};
-    History entry{def->type, std::chrono::system_clock::time_point(std::chrono::milliseconds(at.toMSecsSinceEpoch())),
-                  {task.toStdString()}};
+    if (!at.isValid() || at.timeSpec() == Qt::LocalTime ||
+        at.toString(Qt::ISODateWithMs) != event["at"].toString() ||
+        at.toUTC().date().year() < 1 || at.toUTC().date().year() > 9999) return {};
+    // A millisecond timestamp may overflow when converted to a nanosecond clock.
+    using namespace std::chrono;
+    const milliseconds elapsed(at.toMSecsSinceEpoch());
+    if (elapsed < duration_cast<milliseconds>(system_clock::duration::min()) ||
+        elapsed > duration_cast<milliseconds>(system_clock::duration::max())) return {};
+    History entry{def->type, system_clock::time_point(elapsed), {task.toStdString()}};
     const auto payload = event["payload"].toObject();
     if (payload.contains("replay")) {
         if (payload["replay"] == QLatin1String("undo")) entry.replay = Replay::Undo;
