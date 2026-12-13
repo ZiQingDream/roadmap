@@ -804,6 +804,8 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
 }
 
+QString TaskListPanel::scope() const { return filter_->scope(); }
+
 QSet<QString> &TaskListPanel::collapsedTasks() {
     return collapsedByPlan_[project_->scope()];
 }
@@ -854,9 +856,16 @@ bool TaskListPanel::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     if (watched == table_->viewport() && (event->type() == QEvent::MouseButtonPress ||
+                                         event->type() == QEvent::MouseButtonRelease ||
                                          event->type() == QEvent::MouseButtonDblClick)) {
         const auto *mouse = static_cast<QMouseEvent *>(event);
         const auto index = table_->indexAt(mouse->pos());
+        if (mouse->button() == Qt::RightButton) {
+            // Opening or dismissing the menu must not change the current draft.
+            if (event->type() == QEvent::MouseButtonRelease && index.isValid())
+                emit menuRequested(index.data(Qt::UserRole).toString(), table_->viewport()->mapToGlobal(mouse->pos()));
+            return true;
+        }
         if (mouse->button() == Qt::LeftButton && index.column() == 0 && index.data(collapsedRole).isValid()) {
             const auto arrow = taskArrowRect(table_->visualRect(index), index.data(branchLinesRole).toBitArray().size());
             if (arrow.contains(mouse->pos())) {

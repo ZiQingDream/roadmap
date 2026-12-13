@@ -166,7 +166,7 @@ bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &ta
 QString createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
                          const QPointF &position) {
     const Project::Node *parentNode = project->node(parentId);
-    const QString canvas = parentNode ? parentId : project->canvas();
+    const QString canvas = parentNode ? parentId : project->scope();
     const QString heading = parentNode ? QStringLiteral("新建子任务") : QStringLiteral("新建任务");
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);

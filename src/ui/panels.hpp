@@ -94,6 +94,7 @@ class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    QString scope() const;
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
@@ -102,6 +103,7 @@ public:
 signals:
     void openRequested(const QString &id);
     void editRequested(const QString &id);
+    void menuRequested(const QString &id, const QPoint &globalPosition);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
