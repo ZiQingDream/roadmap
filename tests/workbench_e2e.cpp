@@ -1485,8 +1485,28 @@ private slots:
         QCOMPARE(rowFor(*table, tasks.project.path(tasks.frontend)), 1);
         triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
         QCOMPARE(table->rowCount(), 5);
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(),
+                 QStringLiteral("发布计划 / 软件开发 / 后端开发 / 前端开发"));
+        triggerCommand(window, QKeySequence::Undo);
         QTest::keyClick(filter, Qt::Key_Space);
         QCOMPARE(rowFor(*table, QStringLiteral("后端开发")), -1);
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QVERIFY(!filter->isChecked());
+        QCOMPARE(rowFor(*table, QStringLiteral("后端开发")), -1);
+        triggerCommand(window, QKeySequence::Save);
+        auto saved = CanvasFile::open(path, &tasks.error);
+        QVERIFY2(saved.project, qPrintable(tasks.error));
+        QCOMPARE(saved.listFolds.value(tasks.plan), QSet<QString>{tasks.development});
+
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, QStringLiteral("前端开发"), 2);
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(filter->isChecked());
+        QVERIFY(rowFor(*table, QStringLiteral("后端验收")) >= 0);
+        QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QVERIFY(filter->isChecked());
+        QCOMPARE(rowFor(*table, QStringLiteral("前端验收")), -1);
     }
 
     void listMovesRestoreTheBranchAndItsFoldsOnReplay() {

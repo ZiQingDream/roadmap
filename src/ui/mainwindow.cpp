@@ -1211,7 +1211,7 @@ void MainWindow::moveTask(const QString &id, MoveTarget action) {
     if (target.isEmpty()) return;
     const auto original = currentLocation();
     QString error;
-    const auto listState = page_ == 1 ? std::make_optional(list_->moveState()) : std::nullopt;
+    const auto listState = page_ == 1 ? std::make_optional(list_->moveState(id, target)) : std::nullopt;
     if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error, listState)) {
         prompt(this, QStringLiteral("无法移动任务"), error);
         return;

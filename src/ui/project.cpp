@@ -498,11 +498,11 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
         return false;
     }
     recordCommand(QStringLiteral("移动任务分支"), "branch.move", context,
-                  [this, id, apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition,
+                  [this, apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition,
                    listState = std::move(listState)](bool undoing, QString *failure) mutable {
         const auto *reason = undoing ? apply(sourceCanvas, sourcePosition, QStringLiteral("撤销 · "), failure)
                                     : apply(destinationCanvas, targetPosition, QStringLiteral("重做 · "), failure);
-        if (!reason && listState) emit listMoveReplayed(id, *listState, undoing);
+        if (!reason && listState) emit listMoveReplayed(undoing ? listState->before : listState->after);
         return reason;
     });
     qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);

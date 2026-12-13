@@ -156,9 +156,14 @@ public:
         QStringList completed;
     };
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
-    struct ListMoveState {
+    struct ListFoldState {
         QSet<QString> collapsed;
         QSet<QString> filteredCollapsed;
+        quint64 filterSession = 0;
+    };
+    struct ListMoveState {
+        ListFoldState before;
+        ListFoldState after;
     };
     bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
                     QString *error, std::optional<ListMoveState> listState = std::nullopt);
@@ -192,7 +197,7 @@ signals:
     void changed();
     void selectionChanged(const QString &id);
     void undoStateChanged();
-    void listMoveReplayed(const QString &id, const ListMoveState &before, bool undoing);
+    void listMoveReplayed(const ListFoldState &folds);
 
 private:
     friend struct CanvasFile;

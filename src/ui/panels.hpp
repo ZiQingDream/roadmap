@@ -98,7 +98,7 @@ public:
 
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
     QString scope() const;
-    Project::ListMoveState moveState() const;
+    Project::ListMoveState moveState(const QString &id, const QString &target) const;
     const ListFolds &listFolds() const { return collapsedByPlan_; }
     void restoreListFolds(ListFolds folds);
     void setTheme(const Theme &theme);
@@ -117,6 +117,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    QSet<QString> ancestorsInScope(const QString &id, const QString &parent) const;
     QSet<QString> &collapsedTasks();
     QStringList matchingChildren(const Project::Analysis &info) const;
     void toggleTask(const QString &id);
@@ -128,6 +129,7 @@ private:
     ListFolds collapsedByPlan_;
     QSet<QString> filteredCollapsed_;
     QSet<QString> milestonePathIds_;
+    bool scrollToMovedTask_ = false;
     int minimumNameWidth_ = 0;
     bool guard_ = false;
 };

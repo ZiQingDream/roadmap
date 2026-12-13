@@ -649,7 +649,10 @@ public:
         row->addWidget(scope_);
         row->addWidget(milestones_);
         connect(scope_, qOverload<int>(&QComboBox::currentIndexChanged), this, refresh);
-        connect(milestones_, &QCheckBox::toggled, this, refresh);
+        connect(milestones_, &QCheckBox::toggled, this, [this, refresh](bool checked) {
+            if (checked) ++filterSession_;
+            refresh();
+        });
     }
 
     void reset() {
@@ -676,6 +679,7 @@ public:
     }
 
     bool milestonesOnly() const { return milestones_->isChecked(); }
+    quint64 filterSession() const { return milestonesOnly() ? filterSession_ : 0; }
 
     void includeTarget(bool inScope, bool matchesMilestones) {
         // The caller refreshes once after expanding the path in the resulting view.
@@ -693,6 +697,7 @@ private:
     Project *project_;
     QComboBox *scope_;
     QCheckBox *milestones_;
+    quint64 filterSession_ = 0;
     QString canvas_;
 };
 
@@ -783,11 +788,12 @@ private:
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
-    connect(project_, &Project::listMoveReplayed, this,
-            [this](const QString &id, const Project::ListMoveState &before, bool undoing) {
-        collapsedByPlan_[project_->scope()] = before.collapsed;
-        filteredCollapsed_ = before.filteredCollapsed;
-        if (!undoing) reveal(id);
+    connect(project_, &Project::listMoveReplayed, this, [this](const Project::ListFoldState &folds) {
+        collapsedByPlan_[project_->scope()] = folds.collapsed;
+        // Temporary folds belong only to the uninterrupted filter session that made the move.
+        if (folds.filterSession && folds.filterSession == filter_->filterSession())
+            filteredCollapsed_ = folds.filteredCollapsed;
+        scrollToMovedTask_ = true;
     });
     table_->installEventFilter(this);
     table_->viewport()->installEventFilter(this);
@@ -856,8 +862,12 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
 }
 
-Project::ListMoveState TaskListPanel::moveState() const {
-    return {collapsedByPlan_.value(project_->scope()), filteredCollapsed_};
+Project::ListMoveState TaskListPanel::moveState(const QString &id, const QString &target) const {
+    Project::ListFoldState before{collapsedByPlan_.value(project_->scope()), filteredCollapsed_, filter_->filterSession()};
+    auto after = before;
+    auto &folds = after.filterSession ? after.filteredCollapsed : after.collapsed;
+    folds.subtract(ancestorsInScope(id, target));
+    return {before, after};
 }
 
 QString TaskListPanel::scope() const { return filter_->scope(); }
@@ -883,16 +893,23 @@ QStringList TaskListPanel::matchingChildren(const Project::Analysis &info) const
     return children;
 }
 
+QSet<QString> TaskListPanel::ancestorsInScope(const QString &id, const QString &parent) const {
+    QSet<QString> ancestors;
+    const auto scope = filter_->scope();
+    if (id == scope) return ancestors;
+    for (auto *task = project_->node(parent); task; task = project_->node(task->parentId)) {
+        ancestors.insert(task->id);
+        if (task->id == scope) break;
+    }
+    return ancestors;
+}
+
 void TaskListPanel::reveal(const QString &id) {
     const auto *task = project_->node(id);
     if (!task || task->archived || task->planId != project_->scope()) return;
     const auto scope = filter_->scope();
-    QSet<QString> ancestors;
-    while (task && task->id != scope && !task->parentId.isEmpty()) {
-        ancestors.insert(task->parentId);
-        task = project_->node(task->parentId);
-    }
-    filter_->includeTarget(scope == project_->scope() || (task && task->id == scope), matchesMilestoneFilter(id));
+    const auto ancestors = ancestorsInScope(id, task->parentId);
+    filter_->includeTarget(scope == project_->scope() || scope == id || ancestors.contains(scope), matchesMilestoneFilter(id));
     collapsedTasks().subtract(ancestors);
     sync();
     table_->scrollToItem(table_->currentItem(), QAbstractItemView::PositionAtCenter);
@@ -1058,6 +1075,11 @@ void TaskListPanel::sync() {
     if (table_->columnWidth(0) < minimumNameWidth_) table_->setColumnWidth(0, minimumNameWidth_);
     guard_ = false;
     updateSelection();
+    if (scrollToMovedTask_) {
+        scrollToMovedTask_ = false;
+        if (auto *item = table_->currentItem(); item && item->isSelected())
+            table_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+    }
 }
 
 void TaskListPanel::updateSelection() {
