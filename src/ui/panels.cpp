@@ -313,19 +313,20 @@ DetailPanel::DetailPanel(Project *project, QWidget *parent) : QWidget(parent), p
     auto *actions = new QGridLayout(actions_);
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(4);
-    const auto action = [&](int row, int column, const QString &label, auto request) {
+    const auto action = [&](int row, int column, const QString &label, auto request, int span = 1) {
         auto *button = makeButton(label, QStringLiteral("quiet"), actions_);
-        actions->addWidget(button, row, column);
+        actions->addWidget(button, row, column, 1, span);
         connect(button, &QPushButton::clicked, this, [this, request] {
             const auto id = lastNode_;
             emit (this->*request)(id);
         });
         return button;
     };
-    action(0, 0, QStringLiteral("进入子任务"), &DetailPanel::enterRequested);
+    action(0, 0, QStringLiteral("在清单中定位"), &DetailPanel::locateInListRequested);
     action(0, 1, QStringLiteral("在图中定位"), &DetailPanel::locateRequested);
-    create_ = action(1, 0, QStringLiteral("新建子任务"), &DetailPanel::subtaskRequested);
-    record_ = action(1, 1, QStringLiteral("记录跟进"), &DetailPanel::followRequested);
+    action(1, 0, QStringLiteral("进入子任务"), &DetailPanel::enterRequested, 2);
+    create_ = action(2, 0, QStringLiteral("新建子任务"), &DetailPanel::subtaskRequested);
+    record_ = action(2, 1, QStringLiteral("记录跟进"), &DetailPanel::followRequested);
     body->addWidget(actions_);
     body->addStretch();
     scroll_->setWidget(content);

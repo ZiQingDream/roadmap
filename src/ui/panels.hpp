@@ -41,6 +41,7 @@ public:
 
 signals:
     void parentRequested();
+    void locateInListRequested(const QString &id);
     void locateRequested(const QString &id);
     void enterRequested(const QString &id);
     void followRequested(const QString &id);

@@ -551,6 +551,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
         if (const auto *task = project_.node(project_.inspectedId()))
             project_.previewTask(task->parentId);
     });
+    connect(detail_, &DetailPanel::locateInListRequested, this, &MainWindow::locateInList);
     connect(detail_, &DetailPanel::locateRequested, this, &MainWindow::locate);
     connect(detail_, &DetailPanel::followRequested, this, recordFollow);
     connect(detail_, &DetailPanel::addDependencyRequested, this, [this](const QString &id) {

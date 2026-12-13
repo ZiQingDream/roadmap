@@ -550,6 +550,72 @@ private slots:
         QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), task);
     }
 
+    void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
+        MainWindow window(Project::InitialContent::Sample);
+        window.resize(1024, 680);
+        show(window);
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *graph = window.findChild<GraphView *>();
+        auto *table = window.findChild<QTableWidget *>();
+        const auto parent = QStringLiteral("发布准备");
+        click(window, QStringLiteral("任务清单"));
+        selectRow(*table, QStringLiteral("核对交付清单"));
+        click(*detail, QStringLiteral("父任务"));
+        click(window, QStringLiteral("甘特图"));
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QCOMPARE(title->text(), parent);
+        QVERIFY(!title->isEnabled());
+        click(*detail, QStringLiteral("在清单中定位"));
+        QVERIFY(table->isVisible() && title->isEnabled());
+        QCOMPARE(table->currentRow(), rowFor(*table, parent));
+        click(window, QStringLiteral("甘特图"));
+        click(*detail, QStringLiteral("在图中定位"));
+        QVERIFY(graph->isVisible() && title->isEnabled());
+        QCOMPARE(title->text(), parent);
+        QCOMPARE(graph->selectionCount(), 1);
+        QCOMPARE(graph->nodeCount(), 4);
+        click(*detail, QStringLiteral("进入子任务"));
+        QCOMPARE(graph->nodeCount(), 3);
+    }
+
+    void protectDraftWhenLocatingTheSameTaskFromDetails() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *table = window.findChild<QTableWidget *>();
+        auto *graph = window.findChild<GraphView *>();
+        click(window, QStringLiteral("任务清单"));
+        const auto child = QStringLiteral("核对交付清单");
+        selectRow(*table, child);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        for (const auto &action : {QStringLiteral("在图中定位"), QStringLiteral("在清单中定位")}) {
+            const bool fromList = table->isVisible();
+            const auto locate = [&](const QString &answer) {
+                withDialog(QStringLiteral("未保存的属性"), [&] { click(*detail, action); },
+                           [&](QDialog &dialog) { click(dialog, answer); });
+            };
+            const auto camera = graph->cameraCenter();
+            title->setText("Draft");
+            locate(QStringLiteral("取消"));
+            QCOMPARE(title->text(), QStringLiteral("Draft"));
+            QCOMPARE(table->isVisible(), fromList);
+            QCOMPARE(graph->cameraCenter(), camera);
+            title->clear();
+            locate(QStringLiteral("保存"));
+            QVERIFY(title->isVisible() && title->text().isEmpty() && detail->hasDraft());
+            QCOMPARE(table->isVisible(), fromList);
+            QCOMPARE(graph->cameraCenter(), camera);
+            title->setText(fromList ? "Revised" : "Discarded");
+            locate(fromList ? QStringLiteral("保存") : QStringLiteral("放弃修改"));
+            QCOMPARE(title->text(), QStringLiteral("Revised"));
+            QVERIFY(!detail->hasDraft());
+            QCOMPARE(table->isVisible(), !fromList);
+        }
+        QCOMPARE(table->currentRow(), rowFor(*table, "Revised"));
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(rowFor(*table, child) >= 0);
+    }
+
     void browseParentsOutsideTheCurrentBranchAndInReadOnlyGantt() {
         Project project;
         QString error;
