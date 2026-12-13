@@ -5,6 +5,11 @@ include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_subdirectory(include)
+if(BUILD_TESTING)
+    add_subdirectory(tests/api)
+endif()
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
