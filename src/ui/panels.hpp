@@ -34,18 +34,24 @@ public:
     void setTheme(const Theme &theme);
     void setReadOnly(bool readOnly);
     void sync(bool resetScroll);
+    bool hasDraft() const;
+    bool submit();
+    void discard();
+    void focusName();
 
 signals:
     void locateRequested(const QString &id);
-    void openPlanRequested(const QString &id);
+    void enterRequested(const QString &id);
     void followRequested(const QString &id);
     void subtaskRequested(const QString &id);
-    void confirmRequested(const QString &id);
-    void statusRequested(const QString &id, const QString &status);
-    void metricsRequested(const QString &id);
+    void addDependencyRequested(const QString &id);
+    void removeDependencyRequested(const QString &from, const QString &to);
     void selectRequested(const QString &id);
 
 private:
+    void showRelations(class QVBoxLayout *layout, const Project::Analysis &info);
+    void showHistory(class QVBoxLayout *layout, const Project::Node &node);
+
     Project *project_;
     Theme theme_;
     bool readOnly_ = false;
@@ -54,6 +60,13 @@ private:
     class QLabel *title_ = nullptr;
     class QLabel *badges_ = nullptr;
     class QTabBar *tabs_ = nullptr;
+    class TaskForm *form_ = nullptr;
+    class QLabel *error_ = nullptr;
+    class QVBoxLayout *page_ = nullptr;
+    class QWidget *actions_ = nullptr;
+    QPushButton *create_ = nullptr;
+    QPushButton *record_ = nullptr;
+    class QWidget *buttons_ = nullptr;
     QString lastNode_;
 };
 
@@ -63,14 +76,12 @@ public:
     explicit MetricsPanel(Project *project, QWidget *parent = nullptr);
     void setTheme(const Theme &theme);
     void followScope(const QString &scope, bool resetPin = false);
-    void showMilestone(const QString &id);
     void sync();
 
 private:
     Project *project_;
     Theme theme_;
     QString scope_;
-    bool pinnedMilestone_ = false;
     class QComboBox *range_ = nullptr;
     class QVBoxLayout *body_ = nullptr;
 };

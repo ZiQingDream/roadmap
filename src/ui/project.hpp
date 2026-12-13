@@ -127,6 +127,8 @@ public:
     void setPosition(const QString &scope, const QString &id, const QPointF &pos);
     QStringList explicitNeighbors(const QString &id) const;
     QStringList predecessors(const QString &id) const;
+    // Pairs of prerequisite ID and the ancestor where that prerequisite was declared.
+    QVector<QPair<QString, QString>> inheritedPredecessors(const QString &id) const;
     QStringList successors(const QString &id) const;
     bool edgeConflict(const QString &from, const QString &to) const;
     struct DependencyRejection {
