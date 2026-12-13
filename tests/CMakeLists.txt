@@ -10,7 +10,10 @@ add_test(NAME graph-gestures COMMAND graph-gestures)
 add_test(NAME runtime-logging
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/runtime_logging.py $<TARGET_FILE:roadmap-workbench>)
 
-set_tests_properties(workbench-e2e graph-gestures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+set_tests_properties(workbench-e2e graph-gestures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# The file-dialog and task-list workflows share one Qt application and run serially.
+set_tests_properties(workbench-e2e PROPERTIES TIMEOUT 120)
+set_tests_properties(graph-gestures PROPERTIES TIMEOUT 60)
 set_tests_properties(runtime-logging PROPERTIES TIMEOUT 90)
 if(WIN32)
     # Qt's offscreen platform uses FreeType instead of the Windows font database.
