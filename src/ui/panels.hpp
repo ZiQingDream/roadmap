@@ -93,14 +93,16 @@ private:
 class TaskListPanel : public QWidget {
     Q_OBJECT
 public:
+    using ListFolds = QHash<QString, QSet<QString>>;
+
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    const ListFolds &listFolds() const { return collapsedByPlan_; }
+    void restoreListFolds(ListFolds folds);
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
     void setBranchCollapsed(const QString &id, bool collapsed);
-    using ListFolds = QHash<QString, QSet<QString>>;
-    const ListFolds &listFolds() const { return collapsedByPlan_; }
-    void restoreListFolds(ListFolds folds);
+    bool matchesMilestoneFilter(const QString &id) const;
 
 signals:
     void openRequested(const QString &id);
@@ -111,6 +113,7 @@ protected:
 
 private:
     QSet<QString> &collapsedTasks();
+    QStringList matchingChildren(const Project::Analysis &info) const;
     void toggleTask(const QString &id);
 
     Project *project_;
@@ -118,6 +121,8 @@ private:
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
     ListFolds collapsedByPlan_;
+    QSet<QString> filteredCollapsed_;
+    QSet<QString> milestonePathIds_;
     int minimumNameWidth_ = 0;
     bool guard_ = false;
 };
