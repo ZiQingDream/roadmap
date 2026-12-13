@@ -139,30 +139,30 @@ bool validSelection(const Project &project, const QString &canvas, const QString
 
 }  // namespace
 
-QJsonObject Project::toJson() const {
+QJsonObject CanvasFile::encodeProject(const Project &project) {
     QJsonArray plans;
-    for (const auto &plan : plans_) plans.append(QJsonObject{{"id", plan.first}, {"name", plan.second}});
+    for (const auto &plan : project.plans_) plans.append(QJsonObject{{"id", plan.first}, {"name", plan.second}});
 
     QJsonArray nodes;
     QHash<QString, QJsonObject> positions;
-    for (const auto &node : nodes_) {
+    for (const auto &node : project.nodes_) {
         nodes.append(writeNode(node));
         const auto canvas = node.containingCanvas();
-        positions[canvas].insert(node.id, writePoint(position(canvas, node.id)));
+        positions[canvas].insert(node.id, writePoint(project.position(canvas, node.id)));
     }
     QJsonObject layouts;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) layouts.insert(it.key(), it.value());
 
     QJsonArray dependencies;
-    for (const auto &edge : edges_) dependencies.append(QJsonObject{{"from", edge.first}, {"to", edge.second}});
+    for (const auto &edge : project.edges_) dependencies.append(QJsonObject{{"from", edge.first}, {"to", edge.second}});
     QJsonArray efforts;
-    for (const auto &effort : efforts_)
+    for (const auto &effort : project.efforts_)
         efforts.append(QJsonObject{{"nodeId", effort.nodeId}, {"date", writeDate(effort.date)}, {"days", effort.days}});
-    return {{"title", title_}, {"plans", plans}, {"nodes", nodes}, {"dependencies", dependencies},
+    return {{"title", project.title_}, {"plans", plans}, {"nodes", nodes}, {"dependencies", dependencies},
             {"efforts", efforts}, {"positions", layouts}};
 }
 
-std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *error) {
+std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QString *error) {
     const auto invalid = [error](const QString &message) -> std::unique_ptr<Project> {
         fail(error, message);
         return {};
@@ -192,28 +192,27 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
     QSet<QString> nodeIds;
     const auto nodes = json.value("nodes").toArray();
     for (qsizetype index = 0; index < nodes.size(); ++index) {
-        Node node;
+        Project::Node node;
         if (!readNode(nodes.at(index).toObject(), node) || nodeIds.contains(node.id)
-            || project->hasScope(node.id) || !planIds.contains(node.planId))
+            || planIds.contains(node.id) || !planIds.contains(node.planId))
             return invalid(QStringLiteral("第 %1 个节点的数据有误，或节点 ID 重复。").arg(index + 1));
         nodeIds.insert(node.id);
         project->nodes_.append(std::move(node));
     }
 
-    QHash<QString, const Node *> byId;
-    for (const Node &node : std::as_const(project->nodes_)) byId.insert(node.id, &node);
     for (const QJsonValue &value : json.value("dependencies").toArray()) {
         const auto edge = value.toObject();
         project->edges_.append({edge.value("from").toString(), edge.value("to").toString()});
     }
+    project->reindex();
     if (!project->validateRelations(error)) return {};
 
     for (const QJsonValue &value : json.value("efforts").toArray()) {
         const auto object = value.toObject();
-        Effort effort;
+        Project::Effort effort;
         effort.nodeId = object.value("nodeId").toString();
         effort.days = object.value("days").toDouble();
-        if (!byId.contains(effort.nodeId) || !readDate(object.value("date"), effort.date) || !effort.date.isValid()
+        if (!nodeIds.contains(effort.nodeId) || !readDate(object.value("date"), effort.date) || !effort.date.isValid()
             || !std::isfinite(effort.days) || effort.days <= 0)
             return invalid(QStringLiteral("项目包含无效的投入记录。"));
         project->efforts_.append(std::move(effort));
@@ -221,11 +220,11 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
     QSet<QString> placed;
     const auto positions = json.value("positions").toObject();
     for (auto scope = positions.begin(); scope != positions.end(); ++scope) {
-        if ((!planIds.contains(scope.key()) && !byId.contains(scope.key())) || !scope.value().isObject())
+        if ((!planIds.contains(scope.key()) && !nodeIds.contains(scope.key())) || !scope.value().isObject())
             return invalid(QStringLiteral("画布 %1 的坐标格式不正确。").arg(scope.key()));
         const auto points = scope.value().toObject();
         for (auto point = points.begin(); point != points.end(); ++point) {
-            const Node *node = byId.value(point.key());
+            const auto *node = project->node(point.key());
             QPointF position;
             if (!node || node->containingCanvas() != scope.key() || !readPoint(point.value(), position))
                 return invalid(QStringLiteral("画布 %1 上节点 %2 的坐标无效。").arg(scope.key(), point.key()));
@@ -267,7 +266,7 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
 
     CanvasFile result;
     QString projectError;
-    result.project = Project::fromJson(root.value("project").toObject(), &projectError);
+    result.project = decodeProject(root.value("project").toObject(), &projectError);
     if (!result.project) return invalid("validate", "invalid_project_data", projectError);
     const auto view = root.value("view").toObject();
     const auto activeScope = view.value("activeScope");
@@ -361,7 +360,7 @@ bool CanvasFile::save(const QString &path, const Project &project,
     const QJsonObject view{{"activeScope", project.scope()}, {"lastCanvas", lastCanvas},
                            {"selections", selections}, {"cameras", byScope}, {"listFolds", folds}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
-                           {"project", project.toJson()}, {"view", view}};
+                           {"project", encodeProject(project)}, {"view", view}};
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return fileFailure(operation, "open", file, error);

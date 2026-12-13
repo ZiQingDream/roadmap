@@ -682,7 +682,7 @@ private slots:
     void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
         Project project(Project::InitialContent::Sample);
         const auto child = QStringLiteral("核对交付清单");
-        const auto childId = project.search(child).value(0);
+        const auto childId = project.search(child, project.scope()).value(0);
         const auto parentId = project.canvasOf(childId);
         QVERIFY(!childId.isEmpty() && !parentId.isEmpty());
         project.setPosition(project.scope(), parentId, {79, 165});
@@ -1809,12 +1809,12 @@ private slots:
         QVERIFY(!archived.isEmpty());
         QVERIFY(project.undo(nullptr));
         project.setSelectedId("T-CHECK");
-        auto data = project.toJson();
+        auto data = CanvasFile::encodeProject(project);
         project.setScope("platform");
         project.setScope("release");
         QCOMPARE(project.canvas(), QStringLiteral("T-PACK"));
         QCOMPARE(project.selectedId(), QStringLiteral("T-CHECK"));
-        QCOMPARE(project.toJson(), data); // Browsing must not dirty the project.
+        QCOMPARE(CanvasFile::encodeProject(project), data); // Browsing must not dirty the project.
         QTemporaryDir dir;
         const auto path = dir.filePath("views.json");
         QHash<QString, GraphView::Camera> cameras{{"release", {0.74, {18, 42}}}, {"T-PACK", {1.15, {300, 217}}}};
@@ -1822,7 +1822,7 @@ private slots:
         QVERIFY2(CanvasFile::save(path, project, cameras, &error), qPrintable(error));
         auto loaded = CanvasFile::open(path, &error);
         QVERIFY2(loaded.project, qPrintable(error));
-        QCOMPARE(loaded.project->toJson(), data);
+        QCOMPARE(CanvasFile::encodeProject(*loaded.project), data);
         QCOMPARE(loaded.project->metrics("release").effort, 0.5);
         QVERIFY(loaded.project->node(archived)->archived);
         QVERIFY(loaded.project->node("M-RELEASE")->milestone);
@@ -1865,7 +1865,7 @@ private slots:
             }
         }
         data["nodes"] = nodes;
-        QVERIFY(!Project::fromJson(data, &error));
+        QVERIFY(!CanvasFile::decodeProject(data, &error));
     }
 
     void createFirstPlanInEmptyProject() {
