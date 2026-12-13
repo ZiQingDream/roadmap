@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 
 class GraphModel;
@@ -33,6 +34,7 @@ public:
 
     explicit GraphView(Project *project, QWidget *parent = nullptr);
     ~GraphView() override;
+    std::function<bool()> allowChange;
     void setTheme(const Theme &theme);
     void sync();
     void setSelected(const QString &id);
@@ -65,6 +67,9 @@ public:
 signals:
     void nodeSelected(const QString &id);
     void nodeEditRequested(const QString &id);
+    void enterRequested(const QString &id);
+    void moveRequested(const QString &id, const QString &action);
+    void milestoneRequested(const QString &id);
     void dependencyAddRequested(const QString &from, const QString &to);
     void dependencyRemoveRequested(const QString &from, const QString &to);
     void zoomChanged(qreal scale);
@@ -91,9 +96,10 @@ protected:
 private:
     QtNodes::NodeGraphicsObject *nodeAt(const QPoint &pos) const;
     const QtNodes::NodeGraphicsObject *portNodeAt(const QPoint &pos, QtNodes::PortType type) const;
-    enum class Gesture { Idle, RightPending, Pan, Box, Move, Connect };
+    enum class Gesture { Idle, RightPending, Pan, Box, Move, Connect, Enter };
 
-    void selectNodes(QSet<QString> ids, const QString &primary, bool notify = true);
+    enum class Selection { Restore, Pick, Inspect };
+    bool selectNodes(QSet<QString> ids, const QString &primary, Selection action = Selection::Pick);
     QString nearestNode(const QPointF &origin, const QPointF &direction = {}) const;
     QHash<QString, QPointF> selectedPositions() const;
     void showContextMenu(const QPoint &pos, bool keyboard = false);
@@ -124,6 +130,8 @@ private:
     QRubberBand *rubberBand_ = nullptr;
     Gesture gesture_ = Gesture::Idle;
     QTimer panDelay_;
+    QTimer clickDelay_;
+    QString pendingClick_;
     QPoint pressPos_;
     QPointF panOrigin_;
     QString pressedNode_;
