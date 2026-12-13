@@ -57,7 +57,7 @@ QJsonValue writeDate(const QDate &date) {
 bool readDate(const QJsonValue &value, QDate &date) {
     if (value.isNull()) return true;
     date = QDate::fromString(value.toString(), Qt::ISODate);
-    return date.isValid();
+    return date.isValid() && date.year() >= 1 && date.year() <= 9999 && date.toString(Qt::ISODate) == value.toString();
 }
 
 QJsonObject writePoint(const QPointF &point) {
@@ -212,7 +212,7 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
         effort.nodeId = object.value("nodeId").toString();
         effort.days = object.value("days").toDouble();
         if (!nodeIds.contains(effort.nodeId) || !readDate(object.value("date"), effort.date) || !effort.date.isValid()
-            || !std::isfinite(effort.days) || effort.days <= 0)
+            || !std::isfinite(effort.days) || effort.days <= 0 || std::fmod(effort.days, 0.5) != 0)
             return invalid(QStringLiteral("项目包含无效的投入记录。"));
         project->efforts_.append(std::move(effort));
     }
