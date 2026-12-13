@@ -64,7 +64,7 @@ Result<Relations> Queries::relations(const TaskId &id) const {
 Result<std::vector<History>> Queries::history(const TaskId &id) const {
     const auto *n = model_.node(qt(id));
     if (!n) return {{}, missing(id)};
-    return {{}, {ErrorCode::RuleViolation, "history_pending"}};
+    return {std::vector<History>(n->history.cbegin(), n->history.cend())};
 }
 
 Result<QString> Queries::resolve(const Scope &scope) const {
@@ -128,7 +128,7 @@ Result<Metrics> Queries::metrics(const Scope &scope) const {
 
 Result<std::vector<FollowUp>> Queries::recentFollowUps(const PlanId &plan) const {
     if (!model_.hasScope(qt(plan))) return {{}, missing(plan)};
-    return {{}, {ErrorCode::RuleViolation, "follow_ups_pending"}};
+    return {model_.followUps(qt(plan))};
 }
 
 Result<std::optional<TaskId>> Queries::focusMilestone(const PlanId &plan) const {

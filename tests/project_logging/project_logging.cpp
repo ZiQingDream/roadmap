@@ -45,6 +45,83 @@ private slots:
 
     void cleanup() { qInstallMessageHandler(previousHandler_); }
 
+    void followUpDocumentKeepsVerbatimTextAndObservationDay() {
+        Project project;
+        const auto plan = project.createPlan("Plan", nullptr);
+        const auto id = project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
+        QVERIFY(project.recordFollowUp(id, "  A different language  ", {}, true, project.today(), 0.5, nullptr));
+        const auto doc = CanvasFile::encodeProject(project);
+        const auto records = doc["nodes"].toArray().first().toObject()["history"].toArray();
+        bool found = false;
+        for (const auto &entry : records) {
+            auto event = entry.toObject();
+            if (event["type"] != QLatin1String("follow_up_recorded")) continue;
+            found = true;
+            const auto payload = event["payload"].toObject();
+            QCOMPARE(payload["text"].toString(), QString("  A different language  "));
+            QCOMPARE(payload["recordedOn"].toString(), project.today().toString(Qt::ISODate));
+        }
+        QVERIFY(found);
+        QString error;
+        auto reopened = CanvasFile::decodeProject(doc, &error);
+        QVERIFY2(reopened, qPrintable(error));
+        QCOMPARE(reopened->metrics(plan).effort, 0.5);
+        QCOMPARE(CanvasFile::encodeProject(*reopened), doc);
+    }
+
+    void historyPreservesChangeValuesAfterReplayAndReopening() {
+        using namespace roadmap;
+        Project project;
+        const auto plan = project.createPlan("Plan", nullptr);
+        const auto parent = project.createNode("Parent", "task", plan, {}, plan, {}, nullptr);
+        const auto id = project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
+        Project::Edit edit;
+        edit.title = "Renamed";
+        edit.endDate = QDate(2027, 1, 3);
+        edit.status = "done";
+        QVERIFY(project.editNode(id, edit, nullptr));
+        edit.endDate = {};
+        edit.status = "todo";
+        QVERIFY(project.editNode(id, edit, nullptr));
+        QVERIFY(project.moveBranch(id, parent, {}, nullptr));
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.redo(nullptr));
+        edit.title = "Changed";
+        edit.status.clear();
+        QVERIFY(project.editNode(parent, edit, nullptr));
+        QString error;
+        const auto doc = CanvasFile::encodeProject(project);
+        auto opened = CanvasFile::decodeProject(doc, &error);
+        QVERIFY2(opened, qPrintable(error));
+        QCOMPARE(CanvasFile::encodeProject(*opened), doc);
+        const auto &events = opened->node(id)->history;
+        QVERIFY(events.first().type == HistoryType::Created);
+        int dates = 0, statuses = 0, moves = 0;
+        for (const auto &event : events) {
+            QVERIFY(event.task.value == id.toStdString());
+            if (event.type == HistoryType::EndDateChanged) {
+                const auto &setDate = dates == 0 ? event.after : event.before;
+                QVERIFY((std::get<Date>(setDate) == Date{2027, 1, 3}));
+                QVERIFY(std::holds_alternative<std::monostate>(dates == 0 ? event.before : event.after));
+                ++dates;
+            } else if (event.type == HistoryType::StatusChanged) {
+                QVERIFY(std::get<Status>(event.before) == (statuses == 0 ? Status::Todo : Status::Done));
+                QVERIFY(std::get<Status>(event.after) == (statuses == 0 ? Status::Done : Status::Todo));
+                ++statuses;
+            } else if (event.type == HistoryType::Moved) {
+                QVERIFY(event.replay == (moves == 0 ? Replay::None : moves == 1 ? Replay::Undo : Replay::Redo));
+                const auto &to = std::get<Location>(moves == 1 ? event.before : event.after);
+                QVERIFY(to.parent && to.parent->value == parent.toStdString());
+                QVERIFY(to.path == "Plan / Parent");
+                QVERIFY(!std::get<Location>(moves == 1 ? event.after : event.before).parent);
+                ++moves;
+            }
+        }
+        QCOMPARE(dates, 2);
+        QCOMPARE(statuses, 2);
+        QCOMPARE(moves, 3);
+    }
+
     void recursiveProgressCountsOnlyLeaves() {
         Project project;
         const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
@@ -368,14 +445,22 @@ private slots:
         QVERIFY(project.removeEdge(api, page, nullptr));
         QVERIFY(project.removeEdge(design, integration, nullptr));
         QVERIFY(!project.analysisOf(integration).risk);
-        QString risk;
-        for (const auto &record : project.node(integration)->history)
-            if (record.message.startsWith(QStringLiteral("风险完成"))) risk = record.message;
-        QVERIFY(risk.contains(QStringLiteral("private-plan / 接口")));
-        QVERIFY(risk.contains(QStringLiteral("private-plan / 设计")));
-        QVERIFY(risk.contains(QStringLiteral("private-plan / 前端 / 页面")));
-        QCOMPARE(risk.count(QStringLiteral("private-plan / 前端")), 2);
-        QVERIFY(!risk.contains(QStringLiteral("文档")));
+        const auto &history = project.node(integration)->history;
+        const auto risk = std::find_if(history.cbegin(), history.cend(), [](const auto &event) {
+            return event.type == roadmap::HistoryType::RiskAccepted;
+        });
+        QVERIFY(risk != history.cend());
+        QCOMPARE(int(risk->sources.size()), 3);
+        QSet<QString> owners;
+        for (const auto &entry : risk->sources) {
+            const auto id = QString::fromStdString(entry.source.prerequisite.value);
+            QVERIFY(id == api || id == design);
+            QCOMPARE(QString::fromStdString(entry.prerequisitePath), project.path(id));
+            const auto owner = QString::fromStdString(entry.source.declaredOn.value);
+            QCOMPARE(QString::fromStdString(entry.declaredOnPath), project.path(owner));
+            owners.insert(owner);
+        }
+        QVERIFY(owners.contains(frontend) && owners.contains(page) && owners.contains(integration));
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-plan")));
     }
 
@@ -387,8 +472,13 @@ private slots:
         const auto integration = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, frontend, frontend, {}, nullptr);
         const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, backend, backend, {}, nullptr);
         QVERIFY(project.addEdge(api, frontend, nullptr));
-        const auto historySize = project.node(backend)->history.size();
         for (int pass = 0; pass < 2; ++pass) {
+            // Completing the child on the previous iteration records a derived status change.
+            const auto historySize = project.node(backend)->history.size();
+            if (pass) {
+                const auto &derived = project.node(backend)->history.last();
+                QVERIFY(derived.type == roadmap::HistoryType::StatusChanged && derived.derived);
+            }
             QString error;
             const auto conflict = project.checkDependency(integration, backend);
             QVERIFY(conflict.path.contains(integration));
@@ -473,7 +563,7 @@ private slots:
         QVERIFY(project.addEdge(api, stage, nullptr));
         QCOMPARE(project.setStatus(leaf, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
         QVERIFY(project.recordFollowUp(branch, QStringLiteral("工作记录"), {}, true, project.today(), 0.5, nullptr));
-        const auto firstRecord = project.node(branch)->history.first().message;
+        const auto firstRecord = project.node(branch)->history.first();
         const auto targetPosition = QPointF(341, 170);
         project.setCanvas(feature);
         QString error;
@@ -483,7 +573,9 @@ private slots:
         QCOMPARE(project.position(stage, branch), targetPosition);
         QCOMPARE(project.position(branch, leaf), QPointF(110, 220));
         QCOMPARE(project.position(plan, stage), QPointF(50, 60));
-        QCOMPARE(project.node(branch)->history.first().message, firstRecord);
+        const auto &preserved = project.node(branch)->history.first();
+        QVERIFY(preserved.type == firstRecord.type && preserved.task == firstRecord.task &&
+                preserved.text == firstRecord.text && preserved.at == firstRecord.at);
         QCOMPARE(project.metrics(stage).effort, 0.5);
         QVERIFY(project.node(branch)->milestone);
         QVERIFY(project.analysisOf(feature).leaf);

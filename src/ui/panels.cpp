@@ -1,4 +1,5 @@
 #include "panels.hpp"
+#include "historytext.hpp"
 
 #include "compat.hpp"
 #include "dialogs.hpp"
@@ -91,12 +92,12 @@ void FollowPanel::sync() {
         }
         delete item;
     }
-    const auto rows = project_->followUps(project_->scope());
+    const auto rows = displayFollowUps(project_->followUps(project_->scope()));
     if (rows.isEmpty())
         layout_->addWidget(textLabel(QStringLiteral("当前范围没有近期跟进事项"), 10, QFont::Normal, QStringLiteral("muted")));
     const QStringList groups = {QStringLiteral("已逾期"), QStringLiteral("今日"), QStringLiteral("即将到期")};
     for (const QString &group : groups) {
-        const auto count = std::count_if(rows.cbegin(), rows.cend(), [&](const Project::FollowRow &row) { return row.group == group; });
+        const auto count = std::count_if(rows.cbegin(), rows.cend(), [&](const FollowRow &row) { return row.group == group; });
         if (!count) continue;
         const bool overdue = group == QStringLiteral("已逾期");
         auto *heading = textLabel(QStringLiteral("%1 · %2").arg(group).arg(count), 9.5, QFont::Medium,
@@ -504,8 +505,9 @@ void DetailPanel::showHistory(QVBoxLayout *layout, const Project::Node &node) {
     std::stable_sort(records.begin(), records.end(), [](const auto &a, const auto &b) { return a.at > b.at; });
     if (records.isEmpty()) layout->addWidget(textLabel(QStringLiteral("暂无历史记录。"), 10, QFont::Normal, QStringLiteral("muted")));
     for (const auto &record : records) {
-        layout->addWidget(textLabel(record.message, 10.5, QFont::Normal));
-        layout->addWidget(textLabel(QLocale().toString(record.at, QLocale::ShortFormat), 9, QFont::Normal, QStringLiteral("muted")));
+        layout->addWidget(textLabel(historyText(record), 10.5, QFont::Normal));
+        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(record.at.time_since_epoch()).count();
+        layout->addWidget(textLabel(QLocale().toString(QDateTime::fromMSecsSinceEpoch(millis), QLocale::ShortFormat), 9, QFont::Normal, QStringLiteral("muted")));
     }
 }
 

@@ -66,6 +66,40 @@ void scopedSnapshots(IRoadmapApplication &app, const std::string &path) {
     CHECK(opened && opened.value->query().task(root).value.title == "发布准备");
 }
 
+void typedFollowUpOverridesMessageLanguage(const std::filesystem::path &file) {
+    std::ofstream(file) << R"({
+        "format":"roadmap-canvas","version":2,
+        "project":{"title":"Project","plans":[{"id":"p","name":"Plan"}],
+            "nodes":[
+                {"id":"a","title":"A","planId":"p","parentId":"","owner":"","notes":"",
+                 "status":"todo","milestone":false,"archived":false,"riskAccepted":false,
+                 "originalDue":null,"startDate":null,"endDate":null,"followUp":"2021-01-10","completedOn":null,
+                 "history":[{"type":"follow_up_recorded","at":"2021-01-11T05:00:00.000Z",
+                             "payload":{"text":"  Meeting  ","recordedOn":"2021-01-10"}}]},
+                {"id":"b","title":"B","planId":"p","parentId":"","owner":"","notes":"",
+                 "status":"todo","milestone":false,"archived":false,"riskAccepted":false,
+                 "originalDue":null,"startDate":null,"endDate":null,"followUp":"2021-01-10","completedOn":null,
+                 "history":[{"type":"notes_changed","at":"2021-01-10T05:00:00.000Z",
+                             "payload":{"before":"","after":"记录跟进"}}]}
+            ],"dependencies":[],"efforts":[],"positions":{"p":{"a":{"x":0,"y":0},"b":{"x":300,"y":0}}}},
+        "view":{"activeScope":"p","lastCanvas":{"p":"p"},"selections":{},"listFolds":{},"cameras":{}}
+    })";
+    auto app = makeApplication();
+    for (int pass = 0; pass < 2; ++pass) {
+        auto opened = app->openProject(file.u8string());
+        CHECK(opened);
+        auto rows = opened.value->analysis().recentFollowUps({"p"});
+        CHECK(rows && rows.value.size() == 1 && rows.value.front().id.value == "b");
+        CHECK(rows.value.front().reasons == std::vector<FollowUpReason>{FollowUpReason::Missed});
+        auto history = opened.value->query().history({"a"});
+        CHECK(history && history.value.size() == 1);
+        CHECK(history.value.front().type == HistoryType::FollowUpRecorded);
+        CHECK(history.value.front().text == "  Meeting  ");
+        CHECK((history.value.front().recordedOn == Date{2021, 1, 10}));
+        CHECK(opened.value->save());
+    }
+}
+
 void failedSaveAndInvalidCandidate(const std::filesystem::path &file) {
     auto app = makeApplication();
     auto opened = app->openProject(file.u8string());
@@ -102,6 +136,7 @@ int main() {
         saveAndReopen(*makeApplication(), file.u8string());
         failedSaveAndInvalidCandidate(file);
         scopedSnapshots(*makeApplication(), file.u8string());
+        typedFollowUpOverridesMessageLanguage(file);
         std::filesystem::remove(file);
         std::filesystem::remove(directory);
     } catch (const std::exception &e) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <roadmap/snapshots.hpp>
+
 #include <QDate>
 #include <QDateTime>
 #include <QHash>
@@ -16,10 +18,9 @@ class Project : public QObject {
     Q_OBJECT
 
 public:
-    struct History {
-        QString message;
-        QDateTime at;
-    };
+    using History = roadmap::History;
+    using Event = roadmap::HistoryType;
+    using Replay = roadmap::Replay;
     struct Effort {
         QString nodeId;
         QDate date;
@@ -57,12 +58,6 @@ public:
         bool overdue = false;
         bool conflict = false;
         bool leaf = true;
-    };
-    struct FollowRow {
-        QString id;
-        QString group;
-        QStringList reasons;
-        QDate date;
     };
     struct Metrics {
         int completeDone = 0;
@@ -170,7 +165,7 @@ public:
                     QString *error, std::optional<ListMoveState> listState = std::nullopt);
     void moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label);
 
-    QVector<FollowRow> followUps(const QString &scope) const;
+    std::vector<roadmap::FollowUp> followUps(const QString &scope) const;
     Metrics metrics(const QString &scope) const;
     QVector<QString> listIds(const QString &scope) const;
     QVector<QString> timelineIds(const QString &scope) const;
@@ -214,10 +209,14 @@ private:
         }
     };
     using StateChanges = QHash<QString, QPair<NodeState, NodeState>>;
-    void normalize(const QHash<QString, NodeState> *beforeCommand = nullptr);
-    void normalizeCommand(StateChanges &changes, const QString &historyPrefix = {});
+    void normalize(const QHash<QString, NodeState> *beforeCommand = nullptr, Replay replay = Replay::None);
+    void normalizeCommand(StateChanges &changes, Replay replay = Replay::None);
     void applyStatus(Node &item, const QString &status, bool risk);
-    void remember(const QString &id, const QString &message);
+    History &remember(const QString &id, Event type, Replay replay = Replay::None,
+                      roadmap::HistoryValue before = {}, roadmap::HistoryValue after = {});
+    void rememberEdits(const Node &before, const Node &after, Replay replay);
+    roadmap::Location location(const QString &canvas) const;
+    std::vector<roadmap::HistorySource> riskSources(const QString &id, const QStringList &blockers) const;
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;

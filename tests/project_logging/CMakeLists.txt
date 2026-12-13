@@ -20,7 +20,7 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Test)
 set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 set(INFRA "${SOURCE_DIR}/infrastructure")
 add_executable(project-logging-test project_logging.cpp "${SOURCE_DIR}/domain/project.cpp"
-               "${INFRA}/canvasfile.cpp" "${INFRA}/logging.cpp")
+               "${INFRA}/canvasfile.cpp" "${INFRA}/historycodec.cpp" "${INFRA}/logging.cpp")
 target_include_directories(project-logging-test PRIVATE "${INFRA}" "${SOURCE_DIR}/application" "${SOURCE_DIR}/domain" "${SOURCE_DIR}/../include")
 target_link_libraries(project-logging-test PRIVATE Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Test)
 
