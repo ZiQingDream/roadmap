@@ -908,7 +908,11 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     item.parentId = parent;
     if (defaults) {
         item.owner = defaults->owner.trimmed();
+        item.notes = defaults->notes;
+        item.originalDue = defaults->originalDue;
+        item.startDate = defaults->startDate;
         item.endDate = defaults->endDate;
+        item.followUp = defaults->followUp;
     } else if (parentNode) {
         item.owner = parentNode->owner;
         item.endDate = parentNode->endDate;

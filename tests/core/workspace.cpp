@@ -1,5 +1,6 @@
 #include <roadmap/application.hpp>
 
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -81,6 +82,93 @@ void layoutMovesAreOneStepAndRestoreTheSavedBaseline() {
     CHECK(changes.size() == 3 && layout.position(pack).value.x == 700);
     CHECK(stack.undo() && !stack.undo() && !session->dirty() && changes.size() == 4);
 }
+void editingAnotherPlanPreservesCurrentWorkspace() {
+    auto app = makeMemoryApplication();
+    auto s = app->createProject(InitialContent::Sample).value;
+    auto view = s->view().state();
+    view.lastCanvas[release] = pack;
+    view.selections[pack] = {check, {check}};
+    view.cameras[pack] = {{11, 45}, 0.75};
+    view.listFolds[release] = {pack};
+    const PlanId other{"platform"};
+    const TaskId review{"T-SEC"};
+    view.selections[other] = {review, {review}};
+    CHECK(s->view().setState(view));
+    auto created = s->tasks().createTask({other, "新任务"});
+    CHECK(created);
+    const auto pos = s->layout().position(created.value);
+    CHECK(pos);
+    for (const auto &existing : {review, TaskId{"T-MATERIAL"}}) {
+        const auto p = s->layout().position(existing).value;
+        CHECK(std::abs(p.x - pos.value.x) >= 220 || std::abs(p.y - pos.value.y) >= 145);
+    }
+    CHECK(s->undoService().undoStep()->title == "新任务");
+    CHECK(s->undoService().undo() && s->undoService().redo());
+    CHECK(s->dependencies().addDependency({review, created.value}));
+    CHECK(s->followUps().recordFollowUp({created.value, "确认", {}, true}));
+    CHECK(s->saveAs("shared"));
+    auto loaded = app->openProject("shared");
+    CHECK(loaded);
+    const auto saved = loaded.value->view().state();
+    CHECK(saved.activePlan == release && saved.lastCanvas.at(release) == Canvas{pack});
+    CHECK(saved.selections.at(pack).primary == check && saved.selections.at(other).primary == review);
+    CHECK(saved.cameras.at(pack).center.x == 11 && saved.cameras.at(pack).scale == 0.75);
+    CHECK(saved.listFolds.at(release) == std::vector<TaskId>{pack});
+    CHECK(loaded.value->query().relations(created.value).value.predecessors == std::vector<TaskId>{review});
+    CHECK(!loaded.value->undoService().undoStep());
+}
+void listMoveRestoresOnlyTheRelatedFolds() {
+    auto app = makeMemoryApplication();
+    auto s = app->createProject(InitialContent::Sample).value;
+    const auto add = [&](std::string title, std::optional<TaskId> parent = {}) {
+        auto result = s->tasks().createTask({release, std::move(title), parent});
+        CHECK(result);
+        return result.value;
+    };
+    const auto a = add("前端");
+    const auto b = add("后端");
+    const auto branch = add("联调", a);
+    const auto leaf = add("联调详情", branch);
+    const auto other = add("接口", b);
+    auto view = s->view().state();
+    view.lastCanvas[release] = branch;
+    view.selections[branch] = {leaf, {leaf}};
+    view.selections[a] = {branch, {branch}};
+    view.listFolds[release] = {a, b, branch};
+    CHECK(s->view().setState(view));
+    CHECK(s->saveAs("before"));
+    const auto initialX = s->layout().position(branch).value.x;
+    const auto inner = s->layout().position(leaf).value;
+    std::vector<Change> changes;
+    auto sub = s->changes().subscribe([&](const Change &c) { changes.push_back(c); });
+    MoveBranch move{branch, release, b};
+    move.listMove = ListMove{{a, b, branch}, {a, branch}, 47};
+    auto bad = move;
+    bad.listMove->before.push_back(TaskId{"T-SEC"});
+    CHECK(!s->tasks().moveBranch(bad));
+    CHECK(!s->dirty() && changes.empty());
+    CHECK(s->tasks().moveBranch(move));
+    const auto moved = s->view().state();
+    CHECK(moved.lastCanvas.at(release) == Canvas{branch});
+    CHECK(moved.selections.count(a) == 0 && moved.selections.at(branch).primary == leaf);
+    CHECK(moved.listFolds.at(release) == std::vector<TaskId>{branch});
+    CHECK(s->query().task(a).value.analysis.leaf);
+    const auto pos = s->layout().position(branch).value;
+    const auto occupied = s->layout().position(other).value;
+    CHECK(std::abs(pos.x - occupied.x) >= 220 || std::abs(pos.y - occupied.y) >= 145);
+    CHECK(s->layout().position(leaf).value.x == inner.x && s->layout().position(leaf).value.y == inner.y);
+    auto away = moved;
+    away.activePlan = PlanId{"platform"};
+    CHECK(s->view().setState(away));
+    CHECK(s->undoService().undo());
+    CHECK(s->query().task(branch).value.parent == a && s->layout().position(branch).value.x == initialX);
+    CHECK(s->view().state().activePlan == away.activePlan && s->view().state().listFolds.at(release).size() == 3);
+    CHECK(s->undoService().redo());
+    CHECK(s->view().state().activePlan == away.activePlan && s->view().state().listFolds == moved.listFolds);
+    CHECK(s->layout().position(branch).value.x == pos.x);
+    CHECK(changes.size() == 3 && changes.back().replay == Replay::Redo && changes.back().replayId == 47);
+    CHECK(s->save() && app->openProject("before"));
+}
 }  // namespace
 
 int main() {
@@ -88,6 +176,8 @@ int main() {
         restoresViewsWithoutDirtyingOrNotifying();
         rejectsInvalidViewAtomically();
         layoutMovesAreOneStepAndRestoreTheSavedBaseline();
+        editingAnotherPlanPreservesCurrentWorkspace();
+        listMoveRestoresOnlyTheRelatedFolds();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;
