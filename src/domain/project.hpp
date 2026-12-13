@@ -12,8 +12,6 @@
 #include <memory>
 #include <optional>
 
-class QJsonObject;
-
 class Project : public QObject {
     Q_OBJECT
 
@@ -144,12 +142,14 @@ public:
     struct DependencyRejection {
         const char *reason = nullptr;
         QString message;
+        QStringList path;
         explicit operator bool() const { return reason != nullptr; }
     };
     bool validateRelations(QString *error) const;
     DependencyRejection checkDependency(const QString &from, const QString &to) const;
+    DependencyRejection checkBranchMove(const QString &id, const QString &target) const;
     QString dependencyError(const QString &from, const QString &to) const { return checkDependency(from, to).message; }
-    QVector<QString> search(const QString &query) const;
+    QVector<QString> search(const QString &query, const QString &plan) const;
     struct SplitImpact {
         QString parentStatus;
         QStringList waiting;
@@ -186,8 +186,6 @@ public:
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double effortDays, QString *error);
     void reset();
-    QJsonObject toJson() const;
-    static std::unique_ptr<Project> fromJson(const QJsonObject &json, QString *error);
     void replaceWith(Project &&project);
     QString undoText() const;
     QString redoText() const;
@@ -203,7 +201,10 @@ signals:
 private:
     friend struct CanvasFile;
     void loadSample();
+    void reindex();
     void rebuild();
+    void copyGraphTo(Project &preview) const;
+    DependencyRejection reparent(const QString &id, const QString &target);
     struct NodeState {
         QString status;
         bool riskAccepted = false;
@@ -234,6 +235,15 @@ private:
     QVector<Node> nodes_;
     QVector<QPair<QString, QString>> edges_;
     QVector<Effort> efforts_;
+    // Rows, not addresses: a vector can detach or grow between queries.
+    // Append in document order so traversal never depends on hash iteration.
+    struct Index {
+        QHash<QString, QString> planNames;
+        QHash<QString, int> rows;
+        QHash<QString, QVector<QString>> children;
+        QHash<QString, QStringList> predecessors;
+        QHash<QString, QStringList> successors;
+    } index_;
     QHash<QString, Analysis> analysis_;
     QSet<QString> conflictEdges_;
     QHash<QString, QString> lastCanvas_;

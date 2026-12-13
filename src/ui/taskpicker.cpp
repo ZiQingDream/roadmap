@@ -68,7 +68,7 @@ private:
         items_.clear();
         const bool searching = !text.trimmed().isEmpty();
         const auto plan = project_->scope();
-        const auto ids = searching ? project_->search(text) : project_->listIds(plan);
+        const auto ids = searching ? project_->search(text, plan) : project_->listIds(plan);
         auto add = [this](const QString &id, const QString &title) {
             auto *item = new QTreeWidgetItem(QStringList{title});
             item->setData(0, Qt::UserRole, id);

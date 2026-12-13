@@ -84,7 +84,7 @@ private slots:
         Project project;
         const auto plan = project.createPlan("Plan", nullptr);
         project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
-        auto data = project.toJson();
+        auto data = CanvasFile::encodeProject(project);
         auto task = data.value("nodes").toArray().first().toObject();
         QJsonArray nodes;
         QJsonObject positions;
@@ -102,7 +102,7 @@ private slots:
         data["nodes"] = nodes;
         data["positions"] = positions;
         QString error;
-        const auto loaded = Project::fromJson(data, &error);
+        const auto loaded = CanvasFile::decodeProject(data, &error);
         QVERIFY2(loaded, qPrintable(error));
         QCOMPARE(loaded->analysisOf("0").status, QStringLiteral("doing"));
         QCOMPARE(loaded->analysisOf("0").total, 1);
@@ -115,18 +115,22 @@ private slots:
         const auto a = project.createNode("Integration", "task", first, {}, first, {}, nullptr);
         const auto b = project.createNode("Integration", "task", second, {}, second, {}, nullptr);
         QVERIFY(!a.isEmpty() && !b.isEmpty() && a != b);
-        QCOMPARE(project.search("Integration").size(), 1);
-        QCOMPARE(project.search("Integration").first(), a);
+        QCOMPARE(project.search("Integration", project.scope()).size(), 1);
+        QCOMPARE(project.search("Integration", project.scope()).first(), a);
+        QCOMPARE(project.search("Integration", second).size(), 1);
+        QCOMPARE(project.search("Integration", second).first(), b);
+        QCOMPARE(project.scope(), first);
+        QCOMPARE(project.selectedId(), a);
         project.setScope(second);
-        QCOMPARE(project.search("Integration").size(), 1);
-        QCOMPARE(project.search("Integration").first(), b);
+        QCOMPARE(project.search("Integration", project.scope()).size(), 1);
+        QCOMPARE(project.search("Integration", project.scope()).first(), b);
         QCOMPARE(project.selectedId(), b);
         QCOMPARE(project.metrics(second).completeTotal, 1);
         QCOMPARE(project.metrics("all").completeTotal, 2);
-        const auto original = project.toJson();
+        const auto original = CanvasFile::encodeProject(project);
         QVERIFY(!project.addEdge(a, b, nullptr));
         QVERIFY(!project.moveBranch(b, a, {}, nullptr));
-        QCOMPARE(project.toJson(), original);
+        QCOMPARE(CanvasFile::encodeProject(project), original);
         project.setScope(first);
         QCOMPARE(project.selectedId(), a);
     }
@@ -154,12 +158,12 @@ private slots:
         QVERIFY(project.analysisOf(check).leaf);
         QCOMPARE(project.analysisOf(check).status, QStringLiteral("done"));
         project.setScope(platform);
-        QVERIFY(project.search(QStringLiteral("核对")).isEmpty());
+        QVERIFY(project.search(QStringLiteral("核对"), project.scope()).isEmpty());
         project.setScope(plan);
         QCOMPARE(project.canvas(), check);
         project.setCanvas(pack);
         QCOMPARE(project.selectedId(), check);
-        QCOMPARE(project.search(QStringLiteral("核对")).value(0), check);
+        QCOMPARE(project.search(QStringLiteral("核对"), project.scope()).value(0), check);
         project.setCanvas(plan);
         QCOMPARE(project.selectedId(), pack);
         QVERIFY(project.undoText().isEmpty());
@@ -386,6 +390,10 @@ private slots:
         const auto historySize = project.node(backend)->history.size();
         for (int pass = 0; pass < 2; ++pass) {
             QString error;
+            const auto conflict = project.checkDependency(integration, backend);
+            QVERIFY(conflict.path.contains(integration));
+            QVERIFY(conflict.path.contains(api));
+            QCOMPARE(conflict.path.first(), conflict.path.last());
             QVERIFY(!project.addEdge(integration, backend, &error));
             QVERIFY(error.contains(QStringLiteral("循环")));
             QVERIFY(error.contains(project.path(integration)));
@@ -405,6 +413,51 @@ private slots:
         QVERIFY(project.predecessors(frontend).isEmpty());
         QVERIFY(project.redo(nullptr));
         QCOMPARE(project.predecessors(frontend), QStringList{api});
+    }
+
+    void branchTraversalKeepsSiblingOrderAcrossMovesReplayAndReload() {
+        Project project;
+        const auto plan = project.createPlan("Release", nullptr);
+        const auto a = project.createNode("A", "task", plan, {}, plan, {}, nullptr);
+        const auto b = project.createNode("B", "task", plan, {}, plan, {}, nullptr);
+        const auto child = project.createNode("Integration", "task", plan, a, a, {}, nullptr);
+        const auto api = project.createNode("API", "task", plan, b, b, {}, nullptr);
+        QVERIFY(project.addEdge(api, child, nullptr));
+        const auto check = [&](const Project &model, const QString &owner) {
+            const auto order = model.listIds(plan);
+            QCOMPARE(order.size(), 4);
+            QCOMPARE(order.at(0), a);
+            QCOMPARE(order.at(1), owner == a ? child : b);
+            QCOMPARE(order.at(2), owner == a ? b : child);
+            QCOMPARE(order.at(3), api);
+            QCOMPARE(model.listIds(owner).at(1), child);
+            QCOMPARE(model.canvasIds(owner).first(), child);
+            QVERIFY(!model.canvasIds(owner == a ? b : a).contains(child));
+            QCOMPARE(model.node(child)->parentId, owner);
+            QCOMPARE(model.predecessors(child), QStringList{api});
+            QCOMPARE(model.successors(api), QStringList{child});
+            QCOMPARE(model.analysisOf(child).blockers, QStringList{api});
+            QCOMPARE(model.search("Integration", plan).value(0), child);
+        };
+        check(project, a);
+        QVERIFY(!project.moveBranch(child, api, {}, nullptr));
+        check(project, a);
+        QVERIFY(project.moveBranch(child, b, {}, nullptr));
+        check(project, b);
+        QVERIFY(project.undo(nullptr));
+        check(project, a);
+        QVERIFY(project.redo(nullptr));
+        check(project, b);
+        QTemporaryDir folder;
+        const auto fileName = folder.filePath("indexed.json");
+        QString error;
+        QVERIFY2(CanvasFile::save(fileName, project, {}, &error), qPrintable(error));
+        auto file = CanvasFile::open(fileName, &error);
+        QVERIFY2(file.project, qPrintable(error));
+        Project opened(Project::InitialContent::Sample);
+        opened.replaceWith(std::move(*file.project));
+        QVERIFY(!opened.node("T-PACK"));
+        check(opened, b);
     }
 
     void movingABranchIsOneUndoableChange() {
@@ -511,6 +564,12 @@ private slots:
         const auto backend = project.createNode(QStringLiteral("后端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
         QVERIFY(project.addEdge(api, pack, nullptr));
         QVERIFY(project.addEdge(check, backend, nullptr));
+        const auto conflict = project.checkBranchMove(api, backend);
+        QVERIFY(conflict.path.contains(api));
+        QVERIFY(conflict.path.contains(check));
+        QCOMPARE(project.canvasOf(api), plan);
+        QVERIFY(project.canvasIds(plan).contains(api));
+        QVERIFY(project.canvasIds(backend).isEmpty());
         QVERIFY(!project.moveBranch(api, backend, {}, &error));
         QVERIFY(error.contains(QStringLiteral("循环")));
         QCOMPARE(project.canvasOf(api), plan);
@@ -659,7 +718,7 @@ private slots:
         logging.configure(settings);
         auto reopened = CanvasFile::open(alias, &error);
         QVERIFY2(reopened.project, qPrintable(error));
-        QCOMPARE(reopened.project->toJson(), project.toJson());
+        QCOMPARE(CanvasFile::encodeProject(*reopened.project), CanvasFile::encodeProject(project));
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), original);
     }

@@ -306,7 +306,7 @@ QString chooseSavePath(QWidget *parent, const QString &title, const QString &sug
 }  // namespace
 
 MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
-    : QMainWindow(parent), project_(content), savedProject_(project_.toJson()) {
+    : QMainWindow(parent), project_(content), savedProject_(CanvasFile::encodeProject(project_)) {
     resize(1440, 900);
     setMinimumSize(1024, 680);
     buildToolbar();
@@ -611,7 +611,7 @@ void MainWindow::buildToolbar() {
             metrics_->followScope(project_.scope(), true);
             setPage(0);
             graph_->restoreCameras({});
-            savedProject_ = project_.toJson();
+            savedProject_ = CanvasFile::encodeProject(project_);
         }
     });
     file->addSeparator();
@@ -1042,7 +1042,7 @@ void MainWindow::openCanvas() {
         prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
         return;
     }
-    const bool maySave = detail_->hasDraft() || savedProject_ != project_.toJson();
+    const bool maySave = detail_->hasDraft() || savedProject_ != CanvasFile::encodeProject(project_);
     if (!confirmSaveChanges()) return;
     // The user may have just saved into the very file they asked to open.
     if (maySave && QFileInfo(canvasPath_) == QFileInfo(path)) {
@@ -1062,7 +1062,7 @@ void MainWindow::openCanvas() {
     metrics_->followScope(project_.scope(), true);
     setPage(0);
     graph_->restoreCameras(std::move(file.cameras));
-    savedProject_ = project_.toJson();
+    savedProject_ = CanvasFile::encodeProject(project_);
     status_->showMessage(QStringLiteral("已打开画布 %1").arg(QFileInfo(path).fileName()), 5000);
 }
 
@@ -1082,7 +1082,7 @@ bool MainWindow::saveCanvas(bool choosePath) {
         return false;
     }
     canvasPath_ = path;
-    savedProject_ = project_.toJson();
+    savedProject_ = CanvasFile::encodeProject(project_);
     status_->showMessage(QStringLiteral("已保存画布 %1").arg(QFileInfo(path).fileName()), 5000);
     return true;
 }
@@ -1131,7 +1131,7 @@ void MainWindow::exportCanvas() {
 
 bool MainWindow::confirmSaveChanges() {
     if (!resolveDraft()) return false;
-    if (savedProject_ == project_.toJson()) return true;
+    if (savedProject_ == CanvasFile::encodeProject(project_)) return true;
     const auto choice = prompt(this, QStringLiteral("保存画布"), QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
                                QStringLiteral("保存"), QStringLiteral("放弃更改"));
     return choice == Decision::Discard || (choice == Decision::Accept && saveCanvas(false));
