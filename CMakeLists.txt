@@ -13,12 +13,16 @@ endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-# Target Qt 6.8 Widgets and keep the Qt 5.14 desktop kit usable.
-find_package(Qt6 QUIET COMPONENTS Widgets OpenGL)
+option(ROADMAP_BUILD_GUI "Build the Qt desktop workbench" ON)
+set(ROADMAP_QT_COMPONENTS Core)
+if(ROADMAP_BUILD_GUI)
+    list(APPEND ROADMAP_QT_COMPONENTS Widgets OpenGL)
+endif()
+find_package(Qt6 QUIET COMPONENTS ${ROADMAP_QT_COMPONENTS})
 if (Qt6_FOUND)
     set(QT_PACKAGE Qt6)
 else()
-    find_package(Qt5 5.14 REQUIRED COMPONENTS Widgets OpenGL)
+    find_package(Qt5 5.14 REQUIRED COMPONENTS ${ROADMAP_QT_COMPONENTS})
     set(QT_PACKAGE Qt5)
 endif()
 
@@ -64,11 +68,15 @@ function(add_roadmap_qtnodes)
     add_subdirectory(src/deps/qtnodes EXCLUDE_FROM_ALL)
 endfunction()
 
-add_roadmap_qtnodes()
+if(ROADMAP_BUILD_GUI)
+    add_roadmap_qtnodes()
+endif()
 
 if(MSVC)
     add_compile_options(/utf-8)
-    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT roadmap-workbench)
+    if(ROADMAP_BUILD_GUI)
+        set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT roadmap-workbench)
+    endif()
 endif()
 
 if(WIN32 AND NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
@@ -76,22 +84,45 @@ if(WIN32 AND NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
 
-set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
-
 add_library(roadmap-domain STATIC src/domain/project.hpp src/domain/project.cpp)
-target_link_libraries(roadmap-domain PUBLIC ${QT_PACKAGE}::Core)
+target_link_libraries(roadmap-domain PUBLIC ${QT_PACKAGE}::Core roadmap-api)
 target_include_directories(roadmap-domain PUBLIC src/domain)
 
+add_library(roadmap-application STATIC
+    src/application/session.cpp
+    src/application/queries.cpp
+    src/application/commands.cpp
+    src/application/workspace.cpp
+)
+target_link_libraries(roadmap-application PRIVATE roadmap-domain)
+target_include_directories(roadmap-application PRIVATE src/application)
+
+add_library(roadmap-infrastructure STATIC
+    src/infrastructure/appconfig.cpp
+    src/infrastructure/logging.cpp
+    src/infrastructure/canvasfile.cpp
+    src/infrastructure/repositories.cpp
+)
+target_link_libraries(roadmap-infrastructure PRIVATE roadmap-domain ${YAML_CPP_TARGET})
+target_include_directories(roadmap-infrastructure PRIVATE src/application)
+
+add_library(roadmap-core STATIC src/core.cpp)
+target_include_directories(roadmap-core PRIVATE src/application)
+target_link_libraries(roadmap-core PUBLIC roadmap-api PRIVATE roadmap-application roadmap-infrastructure roadmap-domain)
+
+if(BUILD_TESTING)
+    add_subdirectory(tests/core)
+endif()
+
+if(NOT ROADMAP_BUILD_GUI)
+    return()
+endif()
+
+set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 add_library(roadmap-workbench-ui OBJECT
-    src/appconfig.hpp
-    src/appconfig.cpp
-    src/logging.hpp
-    src/logging.cpp
     ${UI_DIR}/assets/paper.qrc
     ${UI_DIR}/theme.hpp
     ${UI_DIR}/theme.cpp
-    ${UI_DIR}/canvasfile.hpp
-    ${UI_DIR}/canvasfile.cpp
     ${UI_DIR}/graphmodel.hpp
     ${UI_DIR}/graphmodel.cpp
     ${UI_DIR}/graphview.hpp
@@ -106,8 +137,8 @@ add_library(roadmap-workbench-ui OBJECT
     ${UI_DIR}/mainwindow.cpp
 )
 
-target_link_libraries(roadmap-workbench-ui PUBLIC roadmap-domain ${QT_PACKAGE}::Widgets QtNodes::QtNodes PRIVATE ${YAML_CPP_TARGET})
-target_include_directories(roadmap-workbench-ui PUBLIC src ${UI_DIR})
+target_link_libraries(roadmap-workbench-ui PUBLIC roadmap-core roadmap-domain ${QT_PACKAGE}::Widgets QtNodes::QtNodes)
+target_include_directories(roadmap-workbench-ui PUBLIC src/application src/infrastructure ${UI_DIR})
 
 add_executable(roadmap-workbench src/main.cpp)
 target_link_libraries(roadmap-workbench PRIVATE roadmap-workbench-ui)

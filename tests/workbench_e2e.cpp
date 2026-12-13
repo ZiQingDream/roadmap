@@ -1,4 +1,5 @@
 #include "canvasfile.hpp"
+#include "graphview.hpp"
 #include "mainwindow.hpp"
 #include "dialogs.hpp"
 #include "panels.hpp"
