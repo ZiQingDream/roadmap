@@ -742,6 +742,7 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     connect(project_, &Project::listMoveReplayed, this,
             [this](const QString &id, const Project::ListMoveState &before, bool undoing) {
         collapsedByPlan_[project_->scope()] = before.collapsed;
+        filteredCollapsed_ = before.filteredCollapsed;
         if (!undoing) reveal(id);
     });
     table_->installEventFilter(this);
@@ -812,7 +813,7 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
 }
 
 Project::ListMoveState TaskListPanel::moveState() const {
-    return {collapsedByPlan_.value(project_->scope())};
+    return {collapsedByPlan_.value(project_->scope()), filteredCollapsed_};
 }
 
 void TaskListPanel::reveal(const QString &id) {

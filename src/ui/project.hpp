@@ -158,6 +158,7 @@ public:
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
     struct ListMoveState {
         QSet<QString> collapsed;
+        QSet<QString> filteredCollapsed;
     };
     bool moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
                     QString *error, std::optional<ListMoveState> listState = std::nullopt);

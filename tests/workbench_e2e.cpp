@@ -968,6 +968,39 @@ private slots:
         QVERIFY(restored.close());
     }
 
+    void undoListMoveRestoresTemporaryFoldsWithoutChangingNormalFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir dir;
+        const auto path = dir.filePath("filtered-move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
+        clickListArrow(*table, QStringLiteral("软件开发"));
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, QStringLiteral("后端开发"), 1);
+        QCOMPARE(table->rowCount(), 4);
+        auto *menu = taskMenu(*table, QStringLiteral("前端开发"));
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), QStringLiteral("后端开发"));
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        QCOMPARE(table->rowCount(), 5);
+        QVERIFY(filter->isChecked());
+        triggerCommand(window, QKeySequence::Undo);
+        QCOMPARE(rowFor(*table, QStringLiteral("后端验收")), -1);
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.frontend)), 1);
+        triggerCommand(window, QKeySequence(Qt::CTRL | Qt::Key_Y));
+        QCOMPARE(table->rowCount(), 5);
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(rowFor(*table, QStringLiteral("后端开发")), -1);
+    }
+
     void listMovesRestoreTheBranchAndItsFoldsOnReplay() {
         ReleaseTasks tasks;
         tasks.populate();
