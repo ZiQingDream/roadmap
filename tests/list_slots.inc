@@ -7,8 +7,7 @@
         void populate() {
             if (plan.isEmpty()) plan = project.createPlan(QStringLiteral("发布计划"), &error);
             const auto add = [&](const QString &title, const QString &parent = {}, bool milestone = false) {
-                return project.createNode(title, milestone ? "milestone" : "task", plan, parent,
-                                          parent.isEmpty() ? plan : parent, {}, &error);
+                return project.createNode(title, milestone ? "milestone" : "task", plan, parent, {}, &error);
             };
             development = add(QStringLiteral("软件开发"));
             testing = add(QStringLiteral("软件测试"));
@@ -24,9 +23,8 @@
             for (const auto &id : {design, frontMilestone, backIntegration})
                 QVERIFY(updateStatus(project, id, "done"));
             platform = project.createPlan(QStringLiteral("平台计划"), &error);
-            platformDevelopment = project.createNode(QStringLiteral("软件开发"), "task", platform, {}, platform, {}, &error);
-            platformIntegration = project.createNode(QStringLiteral("联调"), "task", platform, platformDevelopment,
-                                                     platformDevelopment, {}, &error);
+            platformDevelopment = project.createNode(QStringLiteral("软件开发"), "task", platform, {}, {}, &error);
+            platformIntegration = project.createNode(QStringLiteral("联调"), "task", platform, platformDevelopment, {}, &error);
             QVERIFY2(error.isEmpty(), qPrintable(error));
         }
     };
@@ -86,7 +84,7 @@
         QCOMPARE(progress(edit.title), QStringLiteral("2/6"));
         QVERIFY(updateStatus(project, tasks.design, "done"));
         QCOMPARE(progress(edit.title), QStringLiteral("3/6"));
-        QVERIFY(!project.createNode("New", "task", tasks.plan, tasks.frontend, tasks.frontend, {}, &error).isEmpty());
+        QVERIFY(!project.createNode("New", "task", tasks.plan, tasks.frontend, {}, &error).isEmpty());
         QCOMPARE(progress(edit.title), QStringLiteral("3/7"));
         QVERIFY(project.undo(&error));
         QCOMPARE(progress(edit.title), QStringLiteral("3/6"));
@@ -111,7 +109,7 @@
         for (int i = 1; i <= 7; ++i) {
             const auto title = QStringLiteral("第%1层很长的任务名称，悬停可查看完整路径").arg(i);
             path += QStringLiteral(" / ") + title;
-            parent = project.createNode(title, "task", plan, parent, parent.isEmpty() ? plan : parent, {}, &error);
+            parent = project.createNode(title, "task", plan, parent, {}, &error);
             QVERIFY2(!parent.isEmpty(), qPrintable(error));
             if (i == 6) branch = parent;
         }

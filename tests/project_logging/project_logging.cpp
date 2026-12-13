@@ -139,7 +139,10 @@ private slots:
         for (const auto &event : f.history(id)) {
             if (event.type == HistoryType::FollowUpRecorded) {
                 ++records;
-                QVERIFY(event.text == text && event.recordedOn == today);
+                const auto instant = std::chrono::duration_cast<std::chrono::milliseconds>(event.at.time_since_epoch());
+                const auto day = QDateTime::fromMSecsSinceEpoch(instant.count()).date();
+                const Date recorded{day.year(), day.month(), day.day()};
+                QVERIFY(event.text == text && event.recordedOn == recorded);
             } else if (event.type == HistoryType::EffortRecorded) {
                 ++efforts;
                 QVERIFY(event.effort && event.effort->date == today && event.effort->days == 0.5);
@@ -536,6 +539,11 @@ private slots:
         edit.confirmation = preview.error.impact->token;
         QVERIFY(tasks.editTask(edit));
         QVERIFY(edges.removeDependency({api, frontend}));
+        const auto reduced = f.history(integration).back();
+        QVERIFY(reduced.type == HistoryType::RiskChanged);
+        QCOMPARE(int(reduced.sources.size()), 2);
+        for (const auto &entry : reduced.sources)
+            QVERIFY(entry.source.declaredOn != frontend);
         QVERIFY(edges.removeDependency({api, page}));
         QVERIFY(edges.removeDependency({design, integration}));
         QVERIFY(!f.task(integration).analysis.risk);
@@ -860,6 +868,39 @@ private slots:
         QVERIFY(!f.session->query().task(id));
         QVERIFY(!f.session->undoService().undoStep() && !f.session->undoService().redoStep());
         for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-milestone"));
+    }
+
+    void historicalReferencesMustBelongToTheOriginalPlan() {
+        Fixture f;
+        const auto plan = f.plan();
+        const auto parent = f.add(plan, "父任务");
+        const auto task = f.add(plan, "联调", parent);
+        const auto before = f.add(plan, "接口");
+        const auto foreign = f.add(f.plan("平台"), "接口");
+        QVERIFY(f.session->dependencies().addDependency({before, task}));
+        auto risk = f.session->tasks().setStatus(task, Status::Done);
+        QVERIFY(risk.error.impact);
+        QVERIFY(f.session->tasks().setStatus(task, Status::Done, risk.error.impact->token));
+        QVERIFY(f.session->dependencies().removeDependency({before, task}));
+        QVERIFY(f.session->tasks().moveBranch({task, plan}));
+        Document file;
+        QVERIFY(f.session->saveAs(file.path));
+        QVERIFY(f.app->openProject(file.path));
+        const auto saved = QJsonDocument(file.read()).toJson(QJsonDocument::Compact);
+        const auto corrupt = [&](QByteArray key, TaskId id, TaskId replacement) {
+            auto content = saved;
+            const auto field = "\"" + key + "\":\"";
+            content.replace(field + QByteArray::fromStdString(id.value) + '"',
+                            field + QByteArray::fromStdString(replacement.value) + '"');
+            QVERIFY(content != saved);
+            file.write(QJsonDocument::fromJson(content).object());
+            const auto opened = f.app->openProject(file.path);
+            QVERIFY(!opened && opened.error.code == ErrorCode::InvalidDocument);
+        };
+        corrupt("from", before, {"missing"});
+        corrupt("prerequisite", before, foreign);
+        corrupt("declaredOn", task, {"missing"});
+        corrupt("parent", parent, foreign);
     }
 
     void failureKeepsTheSavedFileAndInMemoryChanges() {

@@ -9,7 +9,7 @@ QString historyText(const roadmap::History &entry);
 
 struct FollowRow {
     QString id;
-    QString group;
+    roadmap::FollowUpGroup group;
     QStringList reasons;
     QDate date;
 };

@@ -56,6 +56,7 @@ public:
         bool overdue = false;
         bool conflict = false;
         bool leaf = true;
+        QVector<QPair<QString, QString>> riskOrigins;
     };
     struct Metrics {
         int completeDone = 0;
@@ -173,7 +174,6 @@ private:
                       roadmap::HistoryValue before = {}, roadmap::HistoryValue after = {});
     void rememberEdits(const Node &before, const Node &after, Replay replay);
     roadmap::Location location(const QString &canvas) const;
-    std::vector<roadmap::HistorySource> riskSources(const QString &id, const QStringList &blockers) const;
     bool introducesCycle(const QVector<QPair<QString, QString>> &edges, QStringList *path) const;
     DependencyRejection checkRelations(const QVector<QPair<QString, QString>> &edges) const;
     bool inScope(const Node &node, const QString &scope) const;

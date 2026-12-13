@@ -333,10 +333,10 @@ private slots:
             show(window);
             auto *graph = window.findChild<GraphView *>();
             const QPointF offset(60, 40);
-            const auto parent = graph->mapFromScene(sample.position("release", "T-PACK") + offset);
+            const auto parent = graph->mapFromScene(sample.position("T-PACK") + offset);
             QTest::mouseDClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, parent);
             QTRY_COMPARE(graph->nodeCount(), 3);
-            const auto child = graph->mapFromScene(sample.position("T-PACK", "T-CHECK") + offset);
+            const auto child = graph->mapFromScene(sample.position("T-CHECK") + offset);
             QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, child);
             QTRY_VERIFY(window.findChild<DetailPanel *>()->isVisible());
             graph->restoreCamera(QTransform::fromScale(1.25, 1.25), {240, 188});
@@ -430,6 +430,7 @@ private slots:
         const auto reset = [&] { click(window, QStringLiteral("重置示例")); };
         withDialog(QStringLiteral("重置示例"), reset, [](QDialog &dialog) { click(dialog, QStringLiteral("取消")); });
         QVERIFY(button(window, QStringLiteral("新建计划")));
+        QTest::ignoreMessage(QtInfoMsg, "operation=project.reset result=success");
         withDialog(QStringLiteral("重置示例"), reset, [](QDialog &dialog) { click(dialog, QStringLiteral("确认重置")); });
         QCOMPARE(graph->nodeCount(), 4);
         QTemporaryDir temp;
@@ -509,7 +510,7 @@ private slots:
         show(window);
         auto *graph = window.findChild<GraphView *>();
         WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
-        auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        auto point = graph->mapFromScene(sample.position("T-PACK") + QPointF(60, 40));
         QTest::mousePress(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         QTest::mouseRelease(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point + QPoint(0, 60));
         withDialog(QStringLiteral("保存画布"), [&] { window.close(); }, [](QDialog &dialog) {
@@ -526,7 +527,7 @@ private slots:
         auto *graph = window.findChild<GraphView *>();
         QVERIFY(graph);
         WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
-        const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        const auto point = graph->mapFromScene(sample.position("T-PACK") + QPointF(60, 40));
         QVERIFY(graph->viewport()->rect().contains(point));
         QTest::mouseDClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(button(window, QStringLiteral("返回上级")));
@@ -622,7 +623,7 @@ private slots:
         show(window);
         auto *graph = window.findChild<GraphView *>();
         WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
-        const auto card = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        const auto card = graph->mapFromScene(sample.position("T-PACK") + QPointF(60, 40));
         QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::ControlModifier, card);
         QCOMPARE(graph->selectionCount(), 2);
         click(window, QStringLiteral("任务清单"));
@@ -719,7 +720,7 @@ private slots:
         tasks.populate();
         auto &project = tasks.project;
         for (int i = 0; i < 20; ++i)
-            project.createNode(QString::number(i), "task", tasks.plan, tasks.frontend, tasks.frontend, {}, &tasks.error);
+            project.createNode(QString::number(i), "task", tasks.plan, tasks.frontend, {}, &tasks.error);
         project.setCanvas(tasks.frontend);
         QTemporaryDir directory;
         const auto path = directory.filePath("scroll.json");
@@ -827,8 +828,8 @@ private slots:
         const auto childId = project.search(child).value(0);
         const auto parentId = project.canvasOf(childId);
         QVERIFY(!childId.isEmpty() && !parentId.isEmpty());
-        project.moveNodes(project.scope(), {{parentId, {79, 165}}}, roadmap::LayoutAction::Move);
-        project.moveNodes(parentId, {{childId, {36, 121}}}, roadmap::LayoutAction::Move);
+        project.moveNodes({{parentId, {79, 165}}}, roadmap::LayoutAction::Move);
+        project.moveNodes({{childId, {36, 121}}}, roadmap::LayoutAction::Move);
         QTemporaryDir directory;
         const auto path = directory.filePath("positions.json");
         QString error;
@@ -863,8 +864,8 @@ private slots:
         triggerCommand(window, QKeySequence::Save);
         auto saved = openSaved(path, &error);
         QVERIFY2(saved.project, qPrintable(error));
-        QCOMPARE(saved.project->position(project.scope(), parentId), QPointF(79, 165));
-        QCOMPARE(saved.project->position(parentId, childId), QPointF(36, 121));
+        QCOMPARE(saved.project->position(parentId), QPointF(79, 165));
+        QCOMPARE(saved.project->position(childId), QPointF(36, 121));
         click(window, QStringLiteral("甘特图"));
         click(*detail, QStringLiteral("在图中定位"));
         QVERIFY(graph->isVisible() && title->isEnabled());
@@ -917,11 +918,11 @@ private slots:
         WorkbenchPresenter project;
         QString error;
         const auto plan = project.createPlan("Release", &error);
-        const auto root = project.createNode("Development", "task", plan, {}, plan, {}, &error);
-        const auto front = project.createNode("Frontend", "task", plan, root, root, {}, &error);
+        const auto root = project.createNode("Development", "task", plan, {}, {}, &error);
+        const auto front = project.createNode("Frontend", "task", plan, root, {}, &error);
         for (int i = 0; i < 20; ++i)
-            project.createNode(QString::number(i), "task", plan, front, front, {}, &error);
-        project.createNode("Integration", "task", plan, front, front, {}, &error);
+            project.createNode(QString::number(i), "task", plan, front, {}, &error);
+        project.createNode("Integration", "task", plan, front, {}, &error);
         project.setCanvas(front);
         QTemporaryDir directory;
         const auto path = directory.filePath("branch.json");
@@ -1339,7 +1340,7 @@ private slots:
         auto *detail = window.findChild<DetailPanel *>();
         QVERIFY(graph && detail && !detail->isVisible());
         WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
-        const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        const auto point = graph->mapFromScene(sample.position("T-PACK") + QPointF(60, 40));
         const auto camera = graph->cameraCenter();
         QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(detail->isVisible());
@@ -1740,7 +1741,7 @@ private slots:
         auto *graph = window.findChild<GraphView *>();
         graph->centerOnId("T-PACK");
         WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
-        const auto point = graph->mapFromScene(sample.position("release", "T-PACK") + QPointF(60, 40));
+        const auto point = graph->mapFromScene(sample.position("T-PACK") + QPointF(60, 40));
         QTest::mouseClick(graph->viewport(), Qt::RightButton, Qt::NoModifier, point);
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         QVERIFY(menu && menu->isVisible());
@@ -1782,7 +1783,7 @@ private slots:
         const auto move = [&](const QString &answer) {
             WorkbenchPresenter sample(WorkbenchPresenter::InitialContent::Sample);
             graph->centerOnId("M-RELEASE");
-            const auto point = graph->mapFromScene(sample.position("release", "M-RELEASE") + QPointF(60, 40));
+            const auto point = graph->mapFromScene(sample.position("M-RELEASE") + QPointF(60, 40));
             QTest::mouseClick(graph->viewport(), Qt::RightButton, Qt::NoModifier, point);
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
             QVERIFY(menu && menu->isVisible());
@@ -1913,8 +1914,8 @@ private slots:
         ReleaseTasks tasks;
         tasks.populate();
         auto &project = tasks.project;
-        const auto group = project.createNode("Build", "task", tasks.plan, tasks.development, tasks.development, {}, nullptr);
-        const auto work = project.createNode("Compile", "task", tasks.plan, group, group, {}, nullptr);
+        const auto group = project.createNode("Build", "task", tasks.plan, tasks.development, {}, nullptr);
+        const auto work = project.createNode("Compile", "task", tasks.plan, group, {}, nullptr);
         QVERIFY(!work.isEmpty());
         const WorkbenchPresenter::ListFolds folds{{tasks.plan, {tasks.development, group}}, {tasks.platform, {tasks.platformDevelopment}}};
         QTemporaryDir dir;
@@ -1971,10 +1972,10 @@ private slots:
         project.setSelectedId("T-PACK");
         project.setCanvas("T-PACK");
         project.setSelectedId("T-CHECK");
-        project.moveNodes("T-PACK", {{"T-CHECK", {33, 44}}}, roadmap::LayoutAction::Move);
+        project.moveNodes({{"T-CHECK", {33, 44}}}, roadmap::LayoutAction::Move);
         QVERIFY(project.recordFollowUp("T-CHECK", "Follow-up record", project.today().addDays(2),
                                        false, project.today(), 0.5, nullptr));
-        const auto archived = project.createNode("Archive me", "task", "release", "T-PACK", "T-PACK", {64, 93}, nullptr);
+        const auto archived = project.createNode("Archive me", "task", "release", "T-PACK", {64, 93}, nullptr);
         QVERIFY(!archived.isEmpty());
         QVERIFY(project.undo(nullptr));
         project.setSelectedId("T-CHECK");
@@ -1999,7 +2000,7 @@ private slots:
         QCOMPARE(loaded.project->predecessors("M-RELEASE"), QStringList{"T-CHECK"});
         QCOMPARE(loaded.project->canvas(), QStringLiteral("T-PACK"));
         QCOMPARE(loaded.project->selectedId(), QStringLiteral("T-CHECK"));
-        QCOMPARE(loaded.project->position("T-PACK", "T-CHECK"), QPointF(33, 44));
+        QCOMPARE(loaded.project->position("T-CHECK"), QPointF(33, 44));
         QCOMPARE(loaded.cameras.value("T-PACK").center, QPointF(300, 217));
         loaded.project->setCanvas("release");
         QCOMPARE(loaded.project->selectedId(), QStringLiteral("T-PACK"));

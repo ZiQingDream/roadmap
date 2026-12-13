@@ -10,8 +10,8 @@ struct Canvas {
     WorkbenchPresenter project;
     QString error;
     const QString plan = project.createPlan("Release", &error);
-    const QString first = project.createNode("Build", "task", plan, {}, plan, {0, 0}, &error);
-    const QString second = project.createNode("Ship", "task", plan, {}, plan, {300, 0}, &error);
+    const QString first = project.createNode("Build", "task", plan, {}, {0, 0}, &error);
+    const QString second = project.createNode("Ship", "task", plan, {}, {300, 0}, &error);
     GraphView view{&project};
     QSignalSpy selected{&view, &GraphView::nodeSelected};
     QSignalSpy edit{&view, &GraphView::nodeEditRequested};
@@ -128,7 +128,7 @@ private slots:
             QTest::mouseRelease(c.view.viewport(), Qt::LeftButton, Qt::NoModifier, c.view.mapFromScene(to));
         };
         drag({80, 45}, {80, 125});
-        QCOMPARE(c.project.position(c.plan, c.first), QPointF(0, 80));
+        QCOMPARE(c.project.position(c.first), QPointF(0, 80));
         drag({174, 132}, {300, 52});
         QCOMPARE(connectTasks.count(), 1);
         QCOMPARE(connectTasks.first()[0].toString(), c.first);
@@ -150,7 +150,7 @@ private slots:
         QFETCH(QSize, size);
         Canvas c;
         c.view.resize(size);
-        const QString child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, {42, 30}, &c.error);
+        const QString child = c.project.createNode("Unit", "task", c.plan, c.first, {42, 30}, &c.error);
         QVERIFY2(!child.isEmpty(), qPrintable(c.error));
         c.project.setSelectedId(c.second);
         c.view.restoreCamera(QTransform::fromScale(1.2, 1.2), QPointF(321, 220));
@@ -183,12 +183,12 @@ private slots:
     void newPositionUsesDestinationCanvasEvenBeforeEnteringIt() {
         Canvas c;
         const auto initial = c.view.newNodePosition(c.first);
-        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, initial, &c.error);
+        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, initial, &c.error);
         QVERIFY2(!child.isEmpty(), qPrintable(c.error));
         const auto next = c.view.newNodePosition(c.first);
         const QRectF occupied(initial, QSizeF(174, 105));
         QVERIFY(!occupied.intersects(QRectF(next, QSizeF(188, 112))));
-        QCOMPARE(c.project.position(c.first, child), initial);
+        QCOMPARE(c.project.position(child), initial);
         QCOMPARE(c.project.canvas(), c.plan);
         c.project.setCanvas(c.first);
         QVERIFY(!occupied.intersects(QRectF(c.view.newNodePosition(), QSizeF(188, 112))));
@@ -196,7 +196,7 @@ private slots:
 
     void onlyLocalEdgesAreDrawnAndCardsExplainCrossCanvasLinks() {
         Canvas c;
-        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, {}, &c.error);
+        const auto child = c.project.createNode("Unit", "task", c.plan, c.first, {}, &c.error);
         QVERIFY2(c.project.addEdge(child, c.second, &c.error), qPrintable(c.error));
         QVERIFY2(c.project.addEdge(c.first, c.second, &c.error), qPrintable(c.error));
         WorkbenchPresenter::Edit edit;

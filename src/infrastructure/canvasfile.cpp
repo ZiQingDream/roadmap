@@ -1,4 +1,5 @@
 #include "canvasfile.hpp"
+#include "effort.hpp"
 #include "historycodec.hpp"
 #include "logging.hpp"
 
@@ -10,7 +11,6 @@
 #include <QSaveFile>
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -84,6 +84,28 @@ QJsonObject writeNode(const Project::Node &node) {
     for (const auto &field : nodeStrings) object.insert(QLatin1String(field.key), node.*field.field);
     for (const auto &field : nodeDates) object.insert(QLatin1String(field.key), writeDate(node.*field.field));
     return object;
+}
+
+// Historic links may have been removed or archived, but never leave their plan.
+bool validHistoryReferences(const Project &project, const Project::Node &owner) {
+    const auto samePlan = [&](const roadmap::TaskId &id) {
+        const auto *node = project.node(QString::fromStdString(id.value));
+        return node && node->planId == owner.planId;
+    };
+    for (const auto &event : owner.history) {
+        if (event.dependency && !samePlan(event.dependency->from)) return false;
+        for (const auto &origin : event.sources) {
+            if (!samePlan(origin.source.prerequisite) || !samePlan(origin.source.declaredOn) ||
+                origin.source.prerequisite == origin.source.declaredOn) return false;
+        }
+        for (const auto *value : {&event.before, &event.after}) {
+            const auto *location = std::get_if<roadmap::Location>(value);
+            if (!location) continue;
+            if (QString::fromStdString(location->plan.value) != owner.planId ||
+                (location->parent && (!samePlan(*location->parent) || *location->parent == event.task))) return false;
+        }
+    }
+    return true;
 }
 
 bool readNode(const QJsonObject &object, Project::Node &node) {
@@ -204,6 +226,8 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
     }
     project->reindex();
     if (!project->validateRelations(error)) return {};
+    for (const auto &node : std::as_const(project->nodes_))
+        if (!validHistoryReferences(*project, node)) return invalid(QStringLiteral("任务历史包含无效或跨计划的引用。"));
 
     for (const QJsonValue &value : json.value("efforts").toArray()) {
         const auto object = value.toObject();
@@ -211,7 +235,7 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
         effort.nodeId = object.value("nodeId").toString();
         effort.days = object.value("days").toDouble();
         if (!nodeIds.contains(effort.nodeId) || !readDate(object.value("date"), effort.date) || !effort.date.isValid()
-            || !std::isfinite(effort.days) || effort.days <= 0 || std::fmod(effort.days, 0.5) != 0)
+            || !roadmap::detail::validEffortDays(effort.days))
             return invalid(QStringLiteral("项目包含无效的投入记录。"));
         project->efforts_.append(std::move(effort));
     }

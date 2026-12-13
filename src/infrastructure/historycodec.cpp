@@ -1,10 +1,10 @@
 #include "historycodec.hpp"
+#include "effort.hpp"
 
 #include <QDateTime>
 #include <QJsonArray>
 
 #include <algorithm>
-#include <cmath>
 
 namespace historycodec {
 namespace {
@@ -203,7 +203,7 @@ std::optional<History> decode(const QJsonObject &event, const QString &task) {
     case Fields::Effort: {
         const auto day = readDay(payload["date"]);
         const auto days = payload["days"].toDouble();
-        if (!day || !std::isfinite(days) || days <= 0 || std::fmod(days, 0.5) != 0) return {};
+        if (!day || !roadmap::detail::validEffortDays(days)) return {};
         entry.effort = Effort{*day, days};
         break;
     }

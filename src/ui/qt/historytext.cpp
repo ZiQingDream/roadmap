@@ -76,12 +76,6 @@ QString description(const History &entry) {
     return {};
 }
 
-QString group(FollowUpGroup g) {
-    if (g == FollowUpGroup::Overdue) return QStringLiteral("已逾期");
-    if (g == FollowUpGroup::Today) return QStringLiteral("今日");
-    return QStringLiteral("即将到期");
-}
-
 QString reason(FollowUpReason r) {
     using R = FollowUpReason;
     switch (r) {
@@ -109,7 +103,7 @@ QVector<FollowRow> displayFollowUps(const std::vector<roadmap::FollowUp> &items)
     QVector<FollowRow> rows;
     rows.reserve(static_cast<int>(items.size()));
     for (const auto &item : items) {
-        FollowRow row{text(item.id.value), group(item.group), {}, day(item.date)};
+        FollowRow row{text(item.id.value), item.group, {}, day(item.date)};
         for (auto r : item.reasons) row.reasons << reason(r);
         rows.push_back(std::move(row));
     }

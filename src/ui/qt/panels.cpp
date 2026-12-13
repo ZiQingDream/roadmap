@@ -95,12 +95,16 @@ void FollowPanel::sync() {
     const auto rows = displayFollowUps(project_->followUps(project_->scope()));
     if (rows.isEmpty())
         layout_->addWidget(textLabel(QStringLiteral("当前范围没有近期跟进事项"), 10, QFont::Normal, QStringLiteral("muted")));
-    const QStringList groups = {QStringLiteral("已逾期"), QStringLiteral("今日"), QStringLiteral("即将到期")};
-    for (const QString &group : groups) {
+    using Group = roadmap::FollowUpGroup;
+    const std::pair<Group, QString> groups[] = {{Group::Overdue, QStringLiteral("已逾期")},
+                                                {Group::Today, QStringLiteral("今日")},
+                                                {Group::Upcoming, QStringLiteral("即将到期")}};
+    for (const auto &section : groups) {
+        const auto group = section.first;
         const auto count = std::count_if(rows.cbegin(), rows.cend(), [&](const FollowRow &row) { return row.group == group; });
         if (!count) continue;
-        const bool overdue = group == QStringLiteral("已逾期");
-        auto *heading = textLabel(QStringLiteral("%1 · %2").arg(group).arg(count), 9.5, QFont::Medium,
+        const bool overdue = group == Group::Overdue;
+        auto *heading = textLabel(QStringLiteral("%1 · %2").arg(section.second).arg(count), 9.5, QFont::Medium,
                                   overdue ? QStringLiteral("danger") : QStringLiteral("muted"));
         heading->setContentsMargins(0, 4, 0, 0);
         layout_->addWidget(heading);
@@ -417,7 +421,7 @@ bool DetailPanel::submit() {
     const auto info = project_->analysisOf(lastNode_);
     if (!info.leaf || edit.status == info.status) edit.status.clear();
     QString message, invalidField;
-    const auto confirm = [this](const QStringList &blockers) { return riskDialog(this, project_, lastNode_, blockers); };
+    const auto confirm = [this](const std::vector<roadmap::Source> &blockers) { return riskDialog(this, project_, lastNode_, blockers); };
     if (!project_->editNode(lastNode_, edit, &message, confirm, &invalidField)) {
         if (message.isEmpty()) return false;
         tabs_->setCurrentIndex(0);

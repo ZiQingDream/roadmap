@@ -2,6 +2,9 @@
 #include "qt_values.hpp"
 
 #include <QFileInfo>
+#include <QLoggingCategory>
+
+Q_LOGGING_CATEGORY(resetLog, "roadmap.project")
 
 using namespace display;
 
@@ -56,6 +59,7 @@ void WorkbenchPresenter::replace(roadmap::Session session) {
 
 void WorkbenchPresenter::reset() {
     replace(roadmap::makeApplication()->createProject(InitialContent::Sample).value);
+    qCInfo(resetLog, "operation=project.reset result=success");
 }
 
 QString WorkbenchPresenter::filePath() const {

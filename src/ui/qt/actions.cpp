@@ -19,7 +19,7 @@ std::optional<WorkbenchPresenter::SplitImpact> WorkbenchPresenter::splitImpact(c
 }
 
 QString WorkbenchPresenter::createNode(const QString &name, const QString &kind, const QString &planId,
-                                       const QString &parent, const QString &, const QPointF &position, QString *error,
+                                       const QString &parent, const QPointF &position, QString *error,
                                        const Edit *defaults, const std::string &confirmation) {
     roadmap::CreateTask request{plan(planId), name.toStdString()};
     request.milestone = kind == QLatin1String("milestone");
@@ -76,12 +76,7 @@ bool WorkbenchPresenter::editNode(const QString &id, const Edit &edit, QString *
     auto result = session_->tasks().editTask(request);
     while (!result && result.error.impact && confirm) {
         const auto &impact = *result.error.impact;
-        QStringList blockers;
-        for (const auto &source : impact.blockers) {
-            const auto key = text(source.prerequisite);
-            if (!blockers.contains(key)) blockers << key;
-        }
-        if (!confirm(blockers)) return false;
+        if (!confirm(impact.blockers)) return false;
         request.confirmation = impact.token;
         result = session_->tasks().editTask(request);
     }
@@ -113,16 +108,16 @@ bool WorkbenchPresenter::recordFollowUp(const QString &id, const QString &result
     return succeeded(session_->followUps().recordFollowUp(request).error, error);
 }
 
-QPointF WorkbenchPresenter::position(const QString &, const QString &id) const {
+QPointF WorkbenchPresenter::position(const QString &id) const {
     return point(session_->layout().position(task(id)).value);
 }
 
-std::optional<QPointF> WorkbenchPresenter::samplePosition(const QString &, const QString &id) const {
+std::optional<QPointF> WorkbenchPresenter::samplePosition(const QString &id) const {
     const auto pos = session_->layout().samplePosition(task(id));
     return pos ? std::make_optional(point(*pos)) : std::nullopt;
 }
 
-void WorkbenchPresenter::moveNodes(const QString &, const QHash<QString, QPointF> &positions, roadmap::LayoutAction action) {
+void WorkbenchPresenter::moveNodes(const QHash<QString, QPointF> &positions, roadmap::LayoutAction action) {
     std::vector<roadmap::Placement> moves;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it)
         moves.push_back({task(it.key()), point(it.value())});

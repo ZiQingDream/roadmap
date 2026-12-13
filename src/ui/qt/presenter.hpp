@@ -133,11 +133,11 @@ public:
     QString createPlan(const QString &name, QString *error);
     std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                       const QString &canvas, const QPointF &position, QString *error, const Edit *defaults = nullptr,
+                       const QPointF &position, QString *error, const Edit *defaults = nullptr,
                        const std::string &confirmation = {});
     bool moveBranch(const QString &id, const QString &target, const QPointF &point, QString *error,
                     std::optional<ListMoveState> folds = {}, const std::string &confirmation = {});
-    using ConfirmRisk = std::function<bool(const QStringList &)>;
+    using ConfirmRisk = std::function<bool(const std::vector<roadmap::Source> &)>;
     bool editNode(const QString &id, const Edit &edit, QString *error, ConfirmRisk confirm = {}, QString *field = nullptr);
     bool setMilestone(const QString &id, bool marked, QString *error);
     bool addEdge(const QString &from, const QString &to, QString *error);
@@ -145,9 +145,9 @@ public:
     bool recordFollowUp(const QString &id, const QString &result, const QDate &next, bool clearNext,
                         const QDate &effortDate, double days, QString *error);
 
-    QPointF position(const QString &canvas, const QString &id) const;
-    std::optional<QPointF> samplePosition(const QString &canvas, const QString &id) const;
-    void moveNodes(const QString &canvas, const QHash<QString, QPointF> &positions, roadmap::LayoutAction action);
+    QPointF position(const QString &id) const;
+    std::optional<QPointF> samplePosition(const QString &id) const;
+    void moveNodes(const QHash<QString, QPointF> &positions, roadmap::LayoutAction action);
     QString undoText() const;
     QString redoText() const;
     bool undo(QString *error);
