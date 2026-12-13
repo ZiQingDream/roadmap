@@ -13,7 +13,6 @@ public:
     using Apply = std::function<const char *(bool, QString *)>;
 
     struct Command {
-        QString label;
         const char *operation;
         QString context;
         Apply apply;
@@ -22,7 +21,6 @@ public:
         std::optional<ListMove> list;
     };
 
-    void clear() { entries_.clear(); cursor_ = 0; }
     void append(Command command);
     Command *next(bool undoing);
     const Command *next(bool undoing) const;

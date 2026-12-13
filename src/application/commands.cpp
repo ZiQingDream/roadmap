@@ -126,8 +126,7 @@ Result<TaskId> ProjectSession::createTask(const CreateTask &request) {
     }
     const auto defaults = editFields(fields);
     QString diagnostic;
-    const auto id = model_.createNode(defaults.title, request.milestone ? "milestone" : "task",
-                                      plan, parentId, canvas, location.value, &diagnostic, &defaults, false);
+    const auto id = model_.createNode(defaults, plan, parentId, location.value, &diagnostic);
     if (id.isEmpty()) return {{}, {ErrorCode::RuleViolation, "invalid_relations", "parent", diagnostic.toStdString()}};
     publish(affected(model_, ChangeKind::TaskCreated, {id}));
     return {{id.toStdString()}};
