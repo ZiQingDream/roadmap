@@ -156,6 +156,10 @@ QString pick(QWidget *parent, Project *project, const QString &moving) {
     auto *selector = new TaskTree(project, label, &dialog, moving);
     dialog.fields->addWidget(selector);
     QObject::connect(dialog.confirm, &QPushButton::clicked, &dialog, [&] {
+        if (move && !confirmMoveSplit(&dialog, *project, selector->id(), moving)) {
+            dialog.reject();
+            return;
+        }
         dialog.finish(!selector->id().isEmpty(), QStringLiteral("请选择有效的目标。"));
     });
     if (!move) QObject::connect(selector->tree(), &QTreeWidget::itemDoubleClicked, dialog.confirm, &QPushButton::click);

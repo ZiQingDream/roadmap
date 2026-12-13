@@ -16,6 +16,7 @@ class TimelinePanel;
 class QLabel;
 class QStackedWidget;
 class QButtonGroup;
+class QActionGroup;
 class QDockWidget;
 class QPushButton;
 class QProgressBar;
@@ -117,6 +118,7 @@ private:
     QAction *createTaskAction_ = nullptr;
     QAction *createMilestoneAction_ = nullptr;
     QAction *exportAction_ = nullptr;
+    QActionGroup *editActions_ = nullptr;
     QPushButton *createButton_ = nullptr;
     QPushButton *themeButton_ = nullptr;
     QPushButton *followDockButton_ = nullptr;

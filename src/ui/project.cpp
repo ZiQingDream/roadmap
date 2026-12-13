@@ -366,6 +366,42 @@ bool Project::replayCommand(bool undoing, QString *error) {
     return true;
 }
 
+std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId, const QString &movingId) const {
+    const auto *target = node(parentId);
+    if (!target || target->archived) return std::nullopt;
+    const auto parent = analysisOf(parentId);
+    if (!parent.leaf || !doneStatus(parent.status)) return std::nullopt;
+
+    // Reuse progress and dependency analysis without recording a command or changing the live project.
+    Project preview;
+    preview.nodes_ = nodes_;
+    preview.edges_ = edges_;
+    if (movingId.isEmpty()) {
+        // A new first child always gives its parent the child's initial status.
+        preview.node(parentId)->status = QStringLiteral("todo");
+    } else {
+        auto *moving = preview.node(movingId);
+        if (!moving || moving->archived) return std::nullopt;
+        moving->parentId = parentId;
+        if (!preview.validateRelations(nullptr)) return std::nullopt;
+    }
+    preview.rebuild();
+    SplitImpact impact;
+    impact.parentStatus = preview.analysisOf(parentId).status;
+    for (const auto &item : nodes_) {
+        if (item.archived) continue;
+        const auto after = preview.analysisOf(item.id);
+        const auto before = analysisOf(item.id).blockers;
+        for (const auto &blocker : after.blockers) {
+            if (before.contains(blocker)) continue;
+            if (doneStatus(after.status)) impact.completed << item.id;
+            else impact.waiting << item.id;
+            break;
+        }
+    }
+    return impact;
+}
+
 bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition, QString *error) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
@@ -843,6 +879,7 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
     if (!validateRelations(error)) {
         nodes_.removeLast();
         positions_.remove(layoutKey(canvas, id));
+        qCWarning(projectLog) << "operation=node.create result=rejected reason=invalid_relations";
         return {};
     }
     remember(id, QStringLiteral("新建节点"));
@@ -959,6 +996,8 @@ Project::StatusResult Project::setStatus(const QString &id, const QString &statu
     }
     if (logStatus(status) == QLatin1String("other")) {
         if (error) *error = QStringLiteral("请选择有效的任务状态。");
+        qCWarning(projectLog).noquote()
+            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=invalid_status").arg(id);
         return StatusResult::Rejected;
     }
     const Analysis info = analysisOf(id);
@@ -992,7 +1031,18 @@ void Project::applyStatus(Node &item, const QString &status, bool risk) {
     item.riskAccepted = risk;
     if (doneStatus(status)) {
         item.completedOn = today_;
-        remember(item.id, risk ? QStringLiteral("风险完成") : QStringLiteral("完成任务"));
+        if (risk) {
+            const auto blockers = analysisOf(item.id).blockers;
+            QStringList sources;
+            for (const auto &id : predecessors(item.id))
+                if (blockers.contains(id)) sources << QStringLiteral("自身前置「%1」").arg(path(id));
+            for (const auto &source : inheritedPredecessors(item.id))
+                if (blockers.contains(source.first))
+                    sources << QStringLiteral("前置「%1」继承自「%2」").arg(path(source.first), path(source.second));
+            remember(item.id, QStringLiteral("风险完成，") + sources.join(QStringLiteral("，")));
+        } else {
+            remember(item.id, QStringLiteral("完成任务"));
+        }
     } else {
         item.completedOn = {};
         remember(item.id, doneStatus(previous) ? QStringLiteral("重开任务")

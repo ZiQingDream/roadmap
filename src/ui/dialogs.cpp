@@ -98,6 +98,29 @@ void showError(QDialog *dialog, const QString &message) {
     error->setFocus();
 }
 
+void addSplitWarning(QVBoxLayout *form, const Project &project, const Project::SplitImpact &impact) {
+    const auto change = impact.parentStatus == QLatin1String("done") ? QStringLiteral("保持已完成")
+        : impact.parentStatus == QLatin1String("doing") ? QStringLiteral("从已完成变为进行中")
+                                                        : QStringLiteral("从已完成变为未开始");
+    auto *warning = new QLabel(QStringLiteral("拆分后，父任务将%1，原完成历史保留。").arg(change));
+    warning->setProperty("role", "danger");
+    warning->setWordWrap(true);
+    form->addWidget(warning);
+    QStringList lines;
+    for (const auto &id : impact.waiting) lines << QStringLiteral("将重新等待 · ") + project.path(id);
+    for (const auto &id : impact.completed) lines << QStringLiteral("保留完成记录，提示依赖变化 · ") + project.path(id);
+    if (lines.isEmpty()) return;
+    auto *list = new QScrollArea;
+    list->setWidgetResizable(true);
+    list->setFixedHeight(96);
+    auto *summary = new QLabel(lines.join(QLatin1Char('\n')));
+    summary->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    list->setWidget(summary);
+    form->addWidget(list);
+}
+
 }  // namespace
 
 QString createPlanDialog(QWidget *parent, Project *project) {
@@ -120,6 +143,24 @@ QString createPlanDialog(QWidget *parent, Project *project) {
     parts.dialog->exec();
     delete parts.dialog;
     return id;
+}
+
+bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &target, const QString &moving) {
+    const auto impact = project.splitImpact(target, moving);
+    if (!impact) return true;
+    auto *body = new QWidget;
+    auto *form = new QVBoxLayout(body);
+    auto *preview = new QLabel(QStringLiteral("将「%1」移入「%2」").arg(project.path(moving), project.path(target)), body);
+    preview->setTextFormat(Qt::PlainText);
+    preview->setWordWrap(true);
+    form->addWidget(preview);
+    addSplitWarning(form, project, *impact);
+    const auto title = QStringLiteral("确认拆分");
+    const auto parts = formDialog(parent, title, body, title, false);
+    QObject::connect(parts.accept, &QPushButton::clicked, parts.dialog, &QDialog::accept);
+    const bool accepted = parts.dialog->exec() == QDialog::Accepted;
+    delete parts.dialog;
+    return accepted;
 }
 
 QString createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
@@ -163,40 +204,8 @@ QString createNodeDialog(QWidget *parent, Project *project, const QString &kind,
     form->addWidget(endLabel);
     form->addWidget(endDate);
 
-    const auto info = project->analysisOf(parentId);
-    const bool splitting = parentNode && info.leaf && info.status == QLatin1String("done");
-    if (splitting) {
-        auto *warning = new QLabel(QStringLiteral("拆分后，父任务将从已完成变为未开始，原完成历史保留。"), body);
-        warning->setProperty("role", "danger");
-        warning->setWordWrap(true);
-        form->addWidget(warning);
-        // A completed ancestor may also reopen. Its successors' descendants inherit that dependency.
-        QSet<QString> seen;
-        QStringList impact;
-        for (const auto *source = parentNode; source && project->analysisOf(source->id).status == QLatin1String("done");
-             source = project->node(source->parentId)) {
-            for (const auto &next : project->successors(source->id)) {
-                for (const auto &affected : project->listIds(next)) {
-                    if (seen.contains(affected)) continue;
-                    seen.insert(affected);
-                    const auto state = project->analysisOf(affected).status;
-                    impact << (state == QLatin1String("done") ? QStringLiteral("保留完成记录，提示依赖变化 · ")
-                                                              : QStringLiteral("将重新等待 · ")) + project->path(affected);
-                }
-            }
-        }
-        if (!impact.isEmpty()) {
-            auto *list = new QScrollArea(body);
-            list->setWidgetResizable(true);
-            list->setFixedHeight(96);
-            auto *summary = new QLabel(impact.join(QLatin1Char('\n')));
-            summary->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-            summary->setTextFormat(Qt::PlainText);
-            summary->setWordWrap(true);
-            list->setWidget(summary);
-            form->addWidget(list);
-        }
-    }
+    const auto splitting = project->splitImpact(parentId);
+    if (splitting) addSplitWarning(form, *project, *splitting);
     const auto accept = splitting ? QStringLiteral("确认拆分") : QStringLiteral("创建");
     const DialogParts parts = formDialog(parent, heading, body, accept, !splitting);
     QString id;
