@@ -2,6 +2,7 @@
 
 #include "queries.hpp"
 #include "repository.hpp"
+#include "confirmation.hpp"
 
 namespace roadmap::detail {
 
@@ -31,10 +32,13 @@ private:
     void publish(Change change);
     std::unique_ptr<ISubscription> subscribe(std::function<void(const Change &)> callback) override;
     Result<PlanId> createPlan(const std::string &name) override;
+    Result<QPointF> placement(const QString &canvas, const std::optional<Point> &requested) const;
+    Result<void> applyMove(const MoveBranch &request, const QString &target, const QPointF &point);
 
     Result<std::optional<Impact>> splitImpact(const TaskId &parent, std::optional<TaskId> moving) const override;
     Result<TaskId> createTask(const CreateTask &request) override;
     Result<void> editTask(const EditTask &request) override;
+    Result<void> submitEdit(const EditTask &request, const char *operation);
     Result<void> moveBranch(const MoveBranch &request) override;
     Result<void> setStatus(const TaskId &id, Status status, const std::string &confirmation) override;
     Result<void> setMilestone(const TaskId &id, bool marked) override;
@@ -57,6 +61,7 @@ private:
     ProjectDocument document_;
     Project &model_;
     Queries queries_;
+    Confirmations confirmations_;
     std::string path_;
     bool businessChanged_ = false;
     QHash<QString, QPointF> savedPositions_;
