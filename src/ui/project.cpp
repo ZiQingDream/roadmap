@@ -203,8 +203,11 @@ void Project::inspectTask(const QString &id) {
         setSelectedId(id);
         return;
     }
-    // Lists and follow-ups span the whole plan. Previewing a task from another
-    // layer must not change the canvas, its selection or the new-task parent.
+    previewTask(id);
+}
+
+// Browsing a parent preserves the canvas selection even if its card is visible.
+void Project::previewTask(const QString &id) {
     const auto *task = node(id);
     if (!task || task->archived || task->planId != scope_ || inspectedId_ == id) return;
     inspectedId_ = id;

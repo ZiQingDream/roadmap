@@ -117,6 +117,7 @@ public:
     QString selectedId() const { return selection().primary; }
     QString inspectedId() const { return inspectedId_.isEmpty() ? selectedId() : inspectedId_; }
     void inspectTask(const QString &id);
+    void previewTask(const QString &id);
     void setSelection(Selection selection);
     void setSelectedId(const QString &id);
 
