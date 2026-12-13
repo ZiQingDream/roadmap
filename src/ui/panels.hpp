@@ -97,6 +97,7 @@ public:
     using ListFolds = QHash<QString, QSet<QString>>;
 
     explicit TaskListPanel(Project *project, QWidget *parent = nullptr);
+    QString scope() const;
     const ListFolds &listFolds() const { return collapsedByPlan_; }
     void restoreListFolds(ListFolds folds);
     void setTheme(const Theme &theme);
@@ -109,6 +110,7 @@ public:
 signals:
     void openRequested(const QString &id);
     void editRequested(const QString &id);
+    void menuRequested(const QString &id, const QPoint &globalPosition);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
