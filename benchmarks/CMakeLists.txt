@@ -1,5 +1,5 @@
 add_executable(roadmap-benchmark benchmark.cpp)
-target_link_libraries(roadmap-benchmark PRIVATE roadmap-workbench-ui)
+target_link_libraries(roadmap-benchmark PRIVATE roadmap-ui-qt roadmap-core)
 if(WIN32)
     target_link_libraries(roadmap-benchmark PRIVATE Psapi)
 endif()
