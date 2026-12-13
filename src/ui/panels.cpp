@@ -727,6 +727,7 @@ private:
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
+    table_->viewport()->installEventFilter(this);
     setFocusProxy(table_);
     table_->setColumnCount(6);
     table_->setItemDelegateForColumn(0, new TaskNameDelegate(theme_, table_));
@@ -780,6 +781,22 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
     editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+bool TaskListPanel::eventFilter(QObject *object, QEvent *event) {
+    if (object == table_->viewport() &&
+        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::RightButton) {
+            // Suppress row selection even when the menu is dismissed without an action.
+            if (event->type() == QEvent::MouseButtonRelease) {
+                if (auto *item = table_->itemAt(mouse->pos()))
+                    emit menuRequested(item->data(Qt::UserRole).toString(), table_->viewport()->mapToGlobal(mouse->pos()));
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(object, event);
 }
 
 QString TaskListPanel::scope() const { return filter_->scope(); }

@@ -492,24 +492,13 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     connect(graph_, &GraphView::nodeSelected, this, [this](const QString &id) { inspect(id); });
     connect(graph_, &GraphView::enterRequested, this, &MainWindow::navigate);
     connect(graph_, &GraphView::moveRequested, this, &MainWindow::moveTask);
-    connect(graph_, &GraphView::milestoneRequested, this, [this](const QString &id) {
-        if (!resolveDraft()) return;
-        const auto *task = project_.node(id);
-        if (!task) return;
-        Project::Edit edit{task->title, task->owner, task->notes, task->originalDue, task->startDate,
-                           task->endDate, task->followUp, !task->milestone};
-        QString error;
-        if (!project_.editNode(id, edit, &error)) status_->showMessage(error, 5000);
-    });
+    connect(graph_, &GraphView::milestoneRequested, this, &MainWindow::toggleMilestone);
     connect(graph_, &GraphView::selectionCountChanged, this, [this, fitSelection] {
         fitSelection->setEnabled(graph_->selectionCount() > 0);
         refreshStatus();
     });
     connect(graph_, &GraphView::nodeCreateRequested, this, &MainWindow::createTask);
-    const auto recordFollow = [this](const QString &id) {
-        if (resolveDraft()) followDialog(this, &project_, id);
-    };
-    connect(graph_, &GraphView::followRequested, this, recordFollow);
+    connect(graph_, &GraphView::followRequested, this, &MainWindow::recordFollow);
     connect(graph_, &GraphView::locateRequested, this, &MainWindow::locate);
     connect(graph_, &GraphView::interactionMessage, this, [this](const QString &message) {
         status_->showMessage(message, 5000);
@@ -541,7 +530,7 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
 
     const auto selectTask = [this](const QString &id) { inspect(id); };
     connect(follow_, &FollowPanel::openRequested, this, selectTask);
-    connect(follow_, &FollowPanel::recordRequested, this, recordFollow);
+    connect(follow_, &FollowPanel::recordRequested, this, &MainWindow::recordFollow);
     connect(detail_, &DetailPanel::subtaskRequested, this, [this](const QString &id) {
         createTask(QStringLiteral("task"), id, graph_->newNodePosition(id));
     });
@@ -552,12 +541,13 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
             project_.previewTask(task->parentId);
     });
     connect(detail_, &DetailPanel::locateRequested, this, &MainWindow::locate);
-    connect(detail_, &DetailPanel::followRequested, this, recordFollow);
+    connect(detail_, &DetailPanel::followRequested, this, &MainWindow::recordFollow);
     connect(detail_, &DetailPanel::addDependencyRequested, this, [this](const QString &id) {
         if (resolveDraft()) dependencyDialog(this, &project_, id);
     });
     connect(detail_, &DetailPanel::removeDependencyRequested, this, removeEdge);
     connect(detail_, &DetailPanel::selectRequested, this, &MainWindow::locate);
+    connect(list_, &TaskListPanel::menuRequested, this, &MainWindow::showListMenu);
     connect(list_, &TaskListPanel::openRequested, this, selectTask);
     connect(list_, &TaskListPanel::editRequested, this, editNode);
     connect(timeline_, &TimelinePanel::openRequested, this, selectTask);
@@ -1166,6 +1156,47 @@ void MainWindow::createTask(const QString &kind, const QString &parent, const QP
     if (canvas != project_.canvas()) navigate(canvas);
     inspect(id);
     if (page_ == 0) graph_->centerOnId(id);
+}
+
+void MainWindow::toggleMilestone(const QString &id) {
+    if (!resolveDraft()) return;
+    const auto *task = project_.node(id);
+    if (!task) return;
+    Project::Edit edit{task->title, task->owner, task->notes, task->originalDue, task->startDate,
+                       task->endDate, task->followUp, !task->milestone};
+    QString error;
+    if (!project_.editNode(id, edit, &error)) status_->showMessage(error, 5000);
+}
+
+void MainWindow::recordFollow(const QString &id) {
+    if (resolveDraft()) followDialog(this, &project_, id);
+}
+
+void MainWindow::showListMenu(const QString &id, const QPoint &position) {
+    const auto *task = project_.node(id);
+    if (!task) return;
+    auto *menu = new QMenu(list_);
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    // Finish handling the popup before a command can start a nested dialog loop.
+    const auto add = [this, menu](const QString &label, auto command) {
+        auto *action = menu->addAction(label);
+        connect(action, &QAction::triggered, this, command, Qt::QueuedConnection);
+        return action;
+    };
+    add(QStringLiteral("编辑任务"), [this, id] { inspect(id, true); });
+    add(QStringLiteral("新建子任务"), [this, id] { createTask("task", id, graph_->newNodePosition(id)); });
+    add(QStringLiteral("进入子任务画布"), [this, id] { navigate(id); });
+    add(QStringLiteral("在图中定位"), [this, id] { locate(id); });
+    menu->addSeparator();
+    const bool nested = !task->parentId.isEmpty();
+    add(QStringLiteral("移动到…"), [this, id] { moveTask(id, MoveTarget::Choose); });
+    add(QStringLiteral("提升到上一级"), [this, id] { moveTask(id, MoveTarget::Up); })->setEnabled(nested);
+    add(QStringLiteral("移动到计划顶层"), [this, id] { moveTask(id, MoveTarget::Root); })->setEnabled(nested);
+    menu->addSeparator();
+    add(task->milestone ? QStringLiteral("取消里程碑标记") : QStringLiteral("标记为里程碑"),
+        [this, id] { toggleMilestone(id); });
+    add(QStringLiteral("记录跟进"), [this, id] { recordFollow(id); });
+    menu->popup(position);
 }
 
 void MainWindow::moveTask(const QString &id, MoveTarget action) {

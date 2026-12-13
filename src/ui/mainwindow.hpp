@@ -60,6 +60,9 @@ private:
     void openSearch();
     bool resolveDraft();
     void createTask(const QString &kind, const QString &parent, const QPointF &point);
+    void showListMenu(const QString &id, const QPoint &position);
+    void toggleMilestone(const QString &id);
+    void recordFollow(const QString &id);
     void moveTask(const QString &id, MoveTarget action);
     void inspect(const QString &id, bool focusName = false);
     void navigate(const QString &canvas);

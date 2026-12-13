@@ -102,6 +102,10 @@ public:
 signals:
     void openRequested(const QString &id);
     void editRequested(const QString &id);
+    void menuRequested(const QString &id, const QPoint &globalPosition);
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
     Project *project_;
