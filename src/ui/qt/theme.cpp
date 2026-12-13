@@ -365,12 +365,13 @@ QFont numberFont(qreal pointSize) {
     return font;
 }
 
-QColor statusInk(const QString &status, const Theme &theme) {
-    if (status == QStringLiteral("已完成") || status == QStringLiteral("已确认")) return theme.success;
-    if (status == QStringLiteral("进行中") || status == QStringLiteral("可开始")) return theme.interactive;
-    if (status == QStringLiteral("待确认")) return theme.warning;
-    if (status.startsWith(QStringLiteral("等待")) || status.contains(QStringLiteral("风险")) ||
-        status == QStringLiteral("已逾期") || status == QStringLiteral("日期冲突")) return theme.danger;
+QColor statusInk(StatusTone tone, const Theme &theme) {
+    switch (tone) {
+    case StatusTone::Success: return theme.success;
+    case StatusTone::Danger: return theme.danger;
+    case StatusTone::Interactive: return theme.interactive;
+    case StatusTone::Muted: return theme.muted;
+    }
     return theme.muted;
 }
 

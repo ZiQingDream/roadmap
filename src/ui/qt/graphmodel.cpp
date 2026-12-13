@@ -1,11 +1,11 @@
 #include "graphmodel.hpp"
 
-#include "project.hpp"
+#include "presenter.hpp"
 #include "theme.hpp"
 
 using namespace QtNodes;
 
-GraphModel::GraphModel(Project &project) : project_(project) {}
+GraphModel::GraphModel(WorkbenchPresenter &project) : project_(project) {}
 
 void GraphModel::sync(const QString &canvas) {
     canvas_ = canvas;
@@ -13,16 +13,18 @@ void GraphModel::sync(const QString &canvas) {
     edgeCount_ = 0;
     const auto ids = project_.canvasIds(canvas_);
     for (const QString &id : ids) {
-        const Project::Node *item = project_.node(id);
+        const WorkbenchPresenter::Node *item = project_.node(id);
         if (!item) continue;
         if (!ids_.contains(id)) ids_.insert(id, static_cast<NodeId>(ids_.size()));
 
         Node &node = nodes_[nodeId(id)];
-        const Project::Analysis info = project_.analysisOf(id);
+        const WorkbenchPresenter::Analysis info = project_.analysisOf(id);
         Card &card = node.card;
         card.id = id;
         card.title = item->title;
+        card.tone = project_.tone(id);
         card.badges = project_.statusBadges(id);
+        card.compactBadges = project_.statusBadges(id, true);
         card.milestone = item->milestone;
         card.childCount = info.children.size();
         card.kind = card.milestone ? QStringLiteral("里程碑")
@@ -118,7 +120,6 @@ bool GraphModel::setNodeData(NodeId id, NodeRole role, QVariant value) {
     const auto it = nodes_.find(id);
     if (it == nodes_.end() || role != NodeRole::Position || !value.canConvert<QPointF>()) return false;
     const QPointF pos = value.toPointF();
-    project_.setPosition(canvas_, it->second.card.id, pos);
     previewPosition(id, pos);
     return true;
 }

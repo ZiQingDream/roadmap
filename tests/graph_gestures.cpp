@@ -7,7 +7,7 @@
 
 namespace {
 struct Canvas {
-    Project project;
+    WorkbenchPresenter project;
     QString error;
     const QString plan = project.createPlan("Release", &error);
     const QString first = project.createNode("Build", "task", plan, {}, plan, {0, 0}, &error);
@@ -19,9 +19,9 @@ struct Canvas {
 
     Canvas() {
         project.setSelectedId({});
-        QObject::connect(&project, &Project::changed, &view, &GraphView::sync);
-        QObject::connect(&project, &Project::selectionChanged, &view, &GraphView::setSelected);
-        QObject::connect(&view, &GraphView::nodeSelected, &project, &Project::setSelectedId);
+        QObject::connect(&project, &WorkbenchPresenter::changed, &view, &GraphView::sync);
+        QObject::connect(&project, &WorkbenchPresenter::selectionChanged, &view, &GraphView::setSelected);
+        QObject::connect(&view, &GraphView::nodeSelected, &project, &WorkbenchPresenter::setSelectedId);
         view.resize(800, 500);
         view.show();
         view.sync();
@@ -199,7 +199,7 @@ private slots:
         const auto child = c.project.createNode("Unit", "task", c.plan, c.first, c.first, {}, &c.error);
         QVERIFY2(c.project.addEdge(child, c.second, &c.error), qPrintable(c.error));
         QVERIFY2(c.project.addEdge(c.first, c.second, &c.error), qPrintable(c.error));
-        Project::Edit edit;
+        WorkbenchPresenter::Edit edit;
         edit.title = "Build";
         edit.milestone = true;
         QVERIFY2(c.project.editNode(c.first, edit, &c.error), qPrintable(c.error));
