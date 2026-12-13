@@ -1,18 +1,23 @@
-#include "canvasfile.hpp"
-#include "logging.hpp"
-#include "project.hpp"
+#include <roadmap/application.hpp>
 
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLoggingCategory>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include <algorithm>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+using namespace roadmap;
 
 namespace {
+
+const PlanId release{"release"}, platform{"platform"};
+const TaskId pack{"T-PACK"}, check{"T-CHECK"}, launch{"T-LAUNCH"}, milestone{"M-RELEASE"};
 
 struct LogEntry {
     QtMsgType level;
@@ -32,6 +37,70 @@ bool hasEntry(QtMsgType level, const char *operation, const char *result, const 
     });
 }
 
+template<class T>
+T require(Result<T> result) {
+    if (!result) throw std::runtime_error(result.error.reason + " " + result.error.diagnostic);
+    return std::move(result.value);
+}
+
+bool contains(const std::vector<TaskId> &ids, TaskId id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+struct Document {
+    QTemporaryDir folder;
+    const QString fileName = folder.filePath("test.json");
+    const std::string path = fileName.toStdString();
+
+    Document() {
+        if (!folder.isValid()) throw std::runtime_error("Cannot create test directory");
+    }
+
+    QJsonObject read() const {
+        QFile file(fileName);
+        if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot open test document");
+        const auto doc = QJsonDocument::fromJson(file.readAll());
+        if (!doc.isObject()) throw std::runtime_error("Invalid JSON");
+        return doc.object();
+    }
+
+    void write(const QJsonObject &root) const {
+        QFile file(fileName);
+        const auto data = QJsonDocument(root).toJson();
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush())
+            throw std::runtime_error("Cannot write test document");
+    }
+};
+
+struct Fixture {
+    explicit Fixture(InitialContent content = InitialContent::Empty)
+        : session(require(app->createProject(content))) {}
+
+    std::unique_ptr<IRoadmapApplication> app = makeApplication();
+    Session session;
+
+    PlanId plan(const std::string &name = "发布") { return require(session->plans().createPlan(name)); }
+
+    TaskId add(PlanId plan, std::string title, std::optional<TaskId> parent = {},
+               std::optional<Point> point = {}, bool milestone = false) {
+        CreateTask request{plan, title, parent};
+        request.position = point;
+        request.milestone = milestone;
+        return require(session->tasks().createTask(request));
+    }
+
+    TaskSummary task(TaskId id) const { return require(session->query().task(id)); }
+    std::vector<TaskId> ids(Scope scope) const { return require(session->query().taskIds(scope)); }
+    std::vector<History> history(TaskId id) const { return require(session->query().history(id)); }
+    Relations relations(TaskId id) const { return require(session->query().relations(id)); }
+    Metrics metrics(Scope scope) const { return require(session->analysis().metrics(scope)); }
+
+    bool at(TaskId id, Point point) const {
+        const auto pos = require(session->layout().position(id));
+        return pos.x == point.x && pos.y == point.y;
+    }
+};
+
 }  // namespace
 
 class ProjectLoggingTest : public QObject {
@@ -46,59 +115,68 @@ private slots:
     void cleanup() { qInstallMessageHandler(previousHandler_); }
 
     void followUpDocumentKeepsVerbatimTextAndObservationDay() {
-        Project project;
-        const auto plan = project.createPlan("Plan", nullptr);
-        const auto id = project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
-        QVERIFY(project.recordFollowUp(id, "  A different language  ", {}, true, project.today(), 0.5, nullptr));
-        const auto doc = CanvasFile::encodeProject(project);
-        const auto records = doc["nodes"].toArray().first().toObject()["history"].toArray();
-        bool found = false;
-        for (const auto &entry : records) {
-            auto event = entry.toObject();
-            if (event["type"] != QLatin1String("follow_up_recorded")) continue;
-            found = true;
-            const auto payload = event["payload"].toObject();
-            QCOMPARE(payload["text"].toString(), QString("  A different language  "));
-            QCOMPARE(payload["recordedOn"].toString(), project.today().toString(Qt::ISODate));
+        Fixture f;
+        const auto plan = f.plan("Plan");
+        const auto id = f.add(plan, "Task");
+        const auto today = f.session->query().project().today;
+        const std::string text = "  A different language  ";
+        const Date next{2027, 1, 1};
+        QVERIFY(f.session->followUps().recordFollowUp({id, text, next, false, Effort{today, 0.5}}));
+        QVERIFY(f.session->undoService().undoStep()->kind == ChangeKind::TaskCreated);
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        const auto before = doc.read();
+        f.session = require(f.app->openProject(doc.path));
+        QVERIFY(!f.session->undoService().undoStep());
+        QVERIFY(f.task(id).followUp == next);
+        int records = 0, efforts = 0;
+        for (const auto &event : f.history(id)) {
+            if (event.type == HistoryType::FollowUpRecorded) {
+                ++records;
+                QVERIFY(event.text == text && event.recordedOn == today);
+            } else if (event.type == HistoryType::EffortRecorded) {
+                ++efforts;
+                QVERIFY(event.effort && event.effort->date == today && event.effort->days == 0.5);
+            }
         }
-        QVERIFY(found);
-        QString error;
-        auto reopened = CanvasFile::decodeProject(doc, &error);
-        QVERIFY2(reopened, qPrintable(error));
-        QCOMPARE(reopened->metrics(plan).effort, 0.5);
-        QCOMPARE(CanvasFile::encodeProject(*reopened), doc);
+        QCOMPARE(records, 1);
+        QCOMPARE(efforts, 1);
+        QCOMPARE(f.metrics(Scope::plan(plan)).effort, 0.5);
+        QVERIFY(f.session->save());
+        QCOMPARE(doc.read(), before);
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains("different language"));
     }
 
     void historyPreservesChangeValuesAfterReplayAndReopening() {
-        using namespace roadmap;
-        Project project;
-        const auto plan = project.createPlan("Plan", nullptr);
-        const auto parent = project.createNode("Parent", "task", plan, {}, plan, {}, nullptr);
-        const auto id = project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
-        Project::Edit edit;
-        edit.title = "Renamed";
-        edit.endDate = QDate(2027, 1, 3);
-        edit.status = "done";
-        QVERIFY(project.editNode(id, edit, nullptr));
-        edit.endDate = {};
-        edit.status = "todo";
-        QVERIFY(project.editNode(id, edit, nullptr));
-        QVERIFY(project.moveBranch(id, parent, {}, nullptr));
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.redo(nullptr));
-        edit.title = "Changed";
-        edit.status.clear();
-        QVERIFY(project.editNode(parent, edit, nullptr));
-        QString error;
-        const auto doc = CanvasFile::encodeProject(project);
-        auto opened = CanvasFile::decodeProject(doc, &error);
-        QVERIFY2(opened, qPrintable(error));
-        QCOMPARE(CanvasFile::encodeProject(*opened), doc);
-        const auto &events = opened->node(id)->history;
-        QVERIFY(events.first().type == HistoryType::Created);
+        Fixture f;
+        const auto plan = f.plan("Plan");
+        const auto parent = f.add(plan, "Parent");
+        const auto id = f.add(plan, "Task");
+        EditTask edit{id, "Renamed"};
+        edit.endDate = Date{2027, 1, 3};
+        edit.status = Status::Done;
+        QVERIFY(f.session->tasks().editTask(edit));
+        edit.endDate.reset();
+        edit.status = Status::Todo;
+        QVERIFY(f.session->tasks().editTask(edit));
+        QVERIFY(f.session->tasks().moveBranch({id, plan, parent}));
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.session->undoService().redo());
+        QVERIFY(f.session->tasks().editTask({parent, "Changed"}));
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        const auto before = doc.read();
+        const auto original = f.history(id);
+        f.session = require(f.app->openProject(doc.path));
+        QVERIFY(f.session->save());
+        QCOMPARE(doc.read(), before);
+        const auto events = f.history(id);
+        QVERIFY(!events.empty() && events.front().type == HistoryType::Created);
+        QCOMPARE(events.size(), original.size());
         int dates = 0, statuses = 0, moves = 0;
-        for (const auto &event : events) {
-            QVERIFY(event.task.value == id.toStdString());
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto &event = events[i];
+            QVERIFY(event.task == id && event.at == original[i].at);
             if (event.type == HistoryType::EndDateChanged) {
                 const auto &setDate = dates == 0 ? event.after : event.before;
                 QVERIFY((std::get<Date>(setDate) == Date{2027, 1, 3}));
@@ -111,8 +189,7 @@ private slots:
             } else if (event.type == HistoryType::Moved) {
                 QVERIFY(event.replay == (moves == 0 ? Replay::None : moves == 1 ? Replay::Undo : Replay::Redo));
                 const auto &to = std::get<Location>(moves == 1 ? event.before : event.after);
-                QVERIFY(to.parent && to.parent->value == parent.toStdString());
-                QVERIFY(to.path == "Plan / Parent");
+                QVERIFY(to.parent == parent && to.plan == plan && to.path == "Plan / Parent");
                 QVERIFY(!std::get<Location>(moves == 1 ? event.after : event.before).parent);
                 ++moves;
             }
@@ -123,46 +200,45 @@ private slots:
     }
 
     void recursiveProgressCountsOnlyLeaves() {
-        Project project;
-        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
-        const auto add = [&](const QString &title, const QString &parent) {
-            return project.createNode(title, QStringLiteral("task"), plan, parent,
-                                      parent.isEmpty() ? plan : parent, {}, nullptr);
-        };
-        const auto development = add(QStringLiteral("开发"), {});
-        const auto frontend = add(QStringLiteral("前端"), development);
-        const auto backend = add(QStringLiteral("后端"), development);
-        QVERIFY(!frontend.isEmpty() && !backend.isEmpty());
-        QStringList tasks;
-        for (int i = 0; i < 5; ++i) tasks << add(QString::number(i), frontend);
-        tasks << add(QStringLiteral("接口"), backend);
-        QCOMPARE(project.analysisOf(development).status, QStringLiteral("todo"));
-        QCOMPARE(project.setStatus(tasks.first(), QStringLiteral("doing"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QCOMPARE(project.analysisOf(development).status, QStringLiteral("doing"));
-        for (int i = 0; i < tasks.size(); ++i) {
-            QCOMPARE(project.setStatus(tasks[i], QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        Fixture f;
+        const auto plan = f.plan();
+        const auto development = f.add(plan, "开发");
+        const auto frontend = f.add(plan, "前端", development);
+        const auto backend = f.add(plan, "后端", development);
+        std::vector<TaskId> tasks;
+        for (int i = 0; i < 5; ++i) tasks.push_back(f.add(plan, std::to_string(i), frontend));
+        tasks.push_back(f.add(plan, "接口", backend));
+        QVERIFY(f.task(development).analysis.status == Status::Todo);
+        QVERIFY(f.session->tasks().setStatus(tasks.front(), Status::Doing));
+        QVERIFY(f.task(development).analysis.status == Status::Doing);
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            QVERIFY(f.session->tasks().setStatus(tasks[i], Status::Done));
             if (i == 3) {
-                const auto info = project.analysisOf(development);
-                QCOMPARE(info.children.size(), 2);
+                const auto info = f.task(development).analysis;
+                QCOMPARE(int(info.children.size()), 2);
                 QCOMPARE(info.done, 4);
                 QCOMPARE(info.total, 6);
-                QCOMPARE(project.metrics(plan).completeDone, 4);
-                QCOMPARE(project.metrics(QStringLiteral("all")).completeTotal, 6);
-                QCOMPARE(project.metrics(frontend).completeTotal, 5);
+                QCOMPARE(f.metrics(Scope::plan(plan)).completeDone, 4);
+                QCOMPARE(f.metrics(Scope::project()).completeTotal, 6);
+                QCOMPARE(f.metrics(Scope::branch(frontend)).completeTotal, 5);
             }
         }
-        QCOMPARE(project.analysisOf(development).status, QStringLiteral("done"));
-        QCOMPARE(project.setStatus(tasks.first(), QStringLiteral("todo"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QCOMPARE(project.analysisOf(development).status, QStringLiteral("doing"));
-        QCOMPARE(project.setStatus(frontend, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Rejected);
+        QVERIFY(f.task(development).analysis.status == Status::Done);
+        QVERIFY(f.session->tasks().setStatus(tasks.front(), Status::Todo));
+        QVERIFY(f.task(development).analysis.status == Status::Doing);
+        QVERIFY(f.session->tasks().setStatus(frontend, Status::Done).error.reason == "derived_status");
     }
 
     void loadDeepHierarchyWithoutDependingOnThreadStackSize() {
-        Project project;
-        const auto plan = project.createPlan("Plan", nullptr);
-        project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
-        auto data = CanvasFile::encodeProject(project);
+        Fixture f;
+        const auto plan = f.plan("Plan");
+        f.add(plan, "Task");
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        auto root = doc.read();
+        auto data = root["project"].toObject();
         auto task = data.value("nodes").toArray().first().toObject();
+        task["history"] = QJsonArray{};
         QJsonArray nodes;
         QJsonObject positions;
         QString parent;
@@ -173,579 +249,570 @@ private slots:
             task["parentId"] = parent;
             if (i == depth - 1) task["status"] = "doing";
             nodes.append(task);
-            positions[parent.isEmpty() ? plan : parent] = QJsonObject{{id, QJsonObject{{"x", 1}, {"y", 2}}}};
+            positions[parent.isEmpty() ? QString::fromStdString(plan.value) : parent] =
+                QJsonObject{{id, QJsonObject{{"x", 1}, {"y", 2}}}};
             parent = id;
         }
         data["nodes"] = nodes;
         data["positions"] = positions;
-        QString error;
-        const auto loaded = CanvasFile::decodeProject(data, &error);
-        QVERIFY2(loaded, qPrintable(error));
-        QCOMPARE(loaded->analysisOf("0").status, QStringLiteral("doing"));
-        QCOMPARE(loaded->analysisOf("0").total, 1);
+        root["project"] = data;
+        doc.write(root);
+        f.session = require(f.app->openProject(doc.path));
+        const auto top = f.task({"0"}).analysis;
+        QVERIFY(top.status == Status::Doing);
+        QCOMPARE(top.total, 1);
+        QCOMPARE(int(f.ids(Scope::plan(plan)).size()), depth);
     }
 
     void identicalTitlesStayInTheirOwnPlans() {
-        Project project;
-        const auto first = project.createPlan("Frontend", nullptr);
-        const auto second = project.createPlan("Backend", nullptr);
-        const auto a = project.createNode("Integration", "task", first, {}, first, {}, nullptr);
-        const auto b = project.createNode("Integration", "task", second, {}, second, {}, nullptr);
-        QVERIFY(!a.isEmpty() && !b.isEmpty() && a != b);
-        QCOMPARE(project.search("Integration", project.scope()).size(), 1);
-        QCOMPARE(project.search("Integration", project.scope()).first(), a);
-        QCOMPARE(project.search("Integration", second).size(), 1);
-        QCOMPARE(project.search("Integration", second).first(), b);
-        QCOMPARE(project.scope(), first);
-        QCOMPARE(project.selectedId(), a);
-        project.setScope(second);
-        QCOMPARE(project.search("Integration", project.scope()).size(), 1);
-        QCOMPARE(project.search("Integration", project.scope()).first(), b);
-        QCOMPARE(project.selectedId(), b);
-        QCOMPARE(project.metrics(second).completeTotal, 1);
-        QCOMPARE(project.metrics("all").completeTotal, 2);
-        const auto original = CanvasFile::encodeProject(project);
-        QVERIFY(!project.addEdge(a, b, nullptr));
-        QVERIFY(!project.moveBranch(b, a, {}, nullptr));
-        QCOMPARE(CanvasFile::encodeProject(project), original);
-        project.setScope(first);
-        QCOMPARE(project.selectedId(), a);
+        Fixture f;
+        const auto first = f.plan("Frontend");
+        const auto second = f.plan("Backend");
+        const auto a = f.add(first, "Integration");
+        const auto b = f.add(second, "Integration");
+        QVERIFY(a != b);
+        auto view = f.session->view().state();
+        view.activePlan = first;
+        view.selections[first] = {a, {a}};
+        view.selections[second] = {b, {b}};
+        QVERIFY(f.session->view().setState(view));
+        const auto matches = [&](const PlanId &plan, const TaskId &id) {
+            const auto hits = require(f.session->query().search(plan, "Integration"));
+            QVERIFY(hits.size() == 1 && hits.front().id == id);
+        };
+        matches(first, a);
+        matches(second, b);
+        QVERIFY(f.session->view().state().activePlan == first);
+        QVERIFY(f.session->view().state().selections.at(first).primary == a);
+        view.activePlan = second;
+        QVERIFY(f.session->view().setState(view));
+        matches(second, b);
+        QVERIFY(f.session->view().state().selections.at(second).primary == b);
+        QCOMPARE(f.metrics(Scope::plan(second)).completeTotal, 1);
+        QCOMPARE(f.metrics(Scope::project()).completeTotal, 2);
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        const auto original = doc.read();
+        QVERIFY(f.session->dependencies().addDependency({a, b}).error.reason == "cross_plan");
+        QVERIFY(f.session->tasks().moveBranch({b, first, a}).error.reason == "cross_plan");
+        QVERIFY(!f.session->dirty() && f.session->save());
+        QCOMPARE(doc.read(), original);
+        view.activePlan = first;
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(f.session->view().state().selections.at(first).primary == a);
     }
 
     void eachCanvasOwnsItsSelectionAndPosition() {
-        Project project(Project::InitialContent::Sample);
-        const auto plan = QStringLiteral("release");
-        const auto pack = QStringLiteral("T-PACK");
-        const auto check = QStringLiteral("T-CHECK");
-        const auto platform = QStringLiteral("platform");
-        QCOMPARE(project.canvas(), plan);
-        QVERIFY(project.canvasIds(plan).contains(pack));
-        QVERIFY(!project.canvasIds(plan).contains(check));
-        QCOMPARE(project.canvasOf(check), pack);
-        QCOMPARE(project.path(check), QStringLiteral("发布计划 / 发布准备 / 核对交付清单"));
-        project.setSelectedId(pack);
-        project.setCanvas(pack);
-        QVERIFY(project.selectedId().isEmpty());
-        QCOMPARE(project.canvasIds(pack).size(), 3);
-        QCOMPARE(project.listIds(pack).size(), 4);
-        QCOMPARE(project.timelineIds(pack).size(), 4);
-        project.setSelectedId(check);
-        project.setCanvas(check);
-        QVERIFY(project.canvasIds(check).isEmpty());
-        QVERIFY(project.analysisOf(check).leaf);
-        QCOMPARE(project.analysisOf(check).status, QStringLiteral("done"));
-        project.setScope(platform);
-        QVERIFY(project.search(QStringLiteral("核对"), project.scope()).isEmpty());
-        project.setScope(plan);
-        QCOMPARE(project.canvas(), check);
-        project.setCanvas(pack);
-        QCOMPARE(project.selectedId(), check);
-        QCOMPARE(project.search(QStringLiteral("核对"), project.scope()).value(0), check);
-        project.setCanvas(plan);
-        QCOMPARE(project.selectedId(), pack);
-        QVERIFY(project.undoText().isEmpty());
+        Fixture f(InitialContent::Sample);
+        auto view = f.session->view().state();
+        QVERIFY(view.activePlan == release && view.lastCanvas.at(release) == Canvas{release});
+        QVERIFY(contains(f.ids(Scope::children(release)), pack));
+        QVERIFY(!contains(f.ids(Scope::children(release)), check));
+        QVERIFY(f.task(check).parent == pack);
+        QVERIFY(require(f.session->query().path(check)) == "发布计划 / 发布准备 / 核对交付清单");
+        view.selections[release] = {pack, {pack}};
+        view.lastCanvas[release] = pack;
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(!f.session->view().state().selections.count(pack));
+        QCOMPARE(int(f.ids(Scope::children(pack)).size()), 3);
+        QCOMPARE(int(f.ids(Scope::branch(pack)).size()), 4);
+        QCOMPARE(int(require(f.session->query().timeline(Scope::branch(pack))).size()), 4);
+        view.selections[pack] = {check, {check}};
+        view.lastCanvas[release] = check;
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(f.ids(Scope::children(check)).empty());
+        QVERIFY(f.task(check).analysis.leaf && f.task(check).analysis.status == Status::Done);
+        view.activePlan = platform;
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(require(f.session->query().search(platform, "核对")).empty());
+        view = f.session->view().state();
+        view.activePlan = release;
+        QVERIFY(f.session->view().setState(view));
+        const auto restored = f.session->view().state();
+        QVERIFY(restored.lastCanvas.at(release) == Canvas{check});
+        QVERIFY(restored.selections.at(pack).primary == check);
+        QVERIFY(require(f.session->query().search(release, "核对")).at(0).id == check);
+        QVERIFY(restored.selections.at(release).primary == pack);
+        QVERIFY(!f.session->undoService().undoStep() && !f.session->dirty());
     }
 
     void editChangesSeveralFieldsAsOneCommand() {
-        Project project(Project::InitialContent::Sample);
-        const auto pack = QStringLiteral("T-PACK");
-        const auto check = QStringLiteral("T-CHECK");
-        const auto old = *project.node(check);
-        Project::Edit edit;
-        edit.title = QStringLiteral("新名称");
-        edit.owner = QStringLiteral("新负责人");
-        edit.status = QStringLiteral("doing");
+        Fixture f(InitialContent::Sample);
+        const auto old = f.task(check);
+        EditTask edit{check, "新名称", "新负责人"};
+        edit.status = Status::Doing;
         edit.milestone = true;
-        edit.startDate = project.today();
-        edit.endDate = project.today().addDays(-1);
-        QVERIFY(!project.editNode(check, edit, nullptr));
-        QVERIFY(project.undoText().isEmpty());
-        edit.endDate = project.today().addDays(3);
-        QVERIFY(project.editNode(check, edit, nullptr));
-        QCOMPARE(project.analysisOf(pack).done, 2);
-        QCOMPARE(project.node(check)->title, edit.title);
-        QCOMPARE(project.node(check)->owner, edit.owner);
-        QVERIFY(project.node(check)->milestone);
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.undoText().isEmpty());
-        QCOMPARE(project.node(check)->title, old.title);
-        QCOMPARE(project.node(check)->completedOn, old.completedOn);
-        QCOMPARE(project.node(check)->endDate, old.endDate);
-        QVERIFY(!project.node(check)->milestone);
-        QCOMPARE(project.analysisOf(pack).done, 3);
-        QVERIFY(project.redo(nullptr));
-        QCOMPARE(project.analysisOf(pack).done, 2);
-        QCOMPARE(project.node(check)->endDate, edit.endDate);
-        QVERIFY(project.successors(check).contains(QStringLiteral("M-RELEASE")));
-        edit.status.clear();
-        QVERIFY(project.editNode(pack, edit, nullptr));
-        QVERIFY(project.node(pack)->milestone);
-        QCOMPARE(project.analysisOf(pack).done, 2);
-        QCOMPARE(project.analysisOf(pack).total, 3);
+        edit.startDate = Date{2027, 1, 2};
+        edit.endDate = Date{2027, 1, 1};
+        const auto invalid = f.session->tasks().editTask(edit);
+        QVERIFY(!invalid && invalid.error.field == "startDate" && invalid.error.tasks == std::vector<TaskId>{check});
+        QVERIFY(!f.session->undoService().undoStep() && !f.session->dirty());
+        edit.endDate = Date{2027, 1, 5};
+        QVERIFY(f.session->tasks().editTask(edit));
+        QCOMPARE(f.task(pack).analysis.done, 2);
+        QVERIFY(f.task(check).title == edit.title && f.task(check).owner == edit.owner);
+        QVERIFY(f.task(check).milestone);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(!f.session->undoService().undoStep());
+        QVERIFY(f.task(check).title == old.title && f.task(check).completedOn == old.completedOn);
+        QVERIFY(f.task(check).endDate == old.endDate && !f.task(check).milestone);
+        QCOMPARE(f.task(pack).analysis.done, 3);
+        QVERIFY(f.session->undoService().redo());
+        QCOMPARE(f.task(pack).analysis.done, 2);
+        QVERIFY(f.task(check).endDate == edit.endDate);
+        QVERIFY(contains(f.relations(check).successors, milestone));
+        edit.id = pack;
+        edit.status.reset();
+        QVERIFY(f.session->tasks().editTask(edit));
+        QVERIFY(f.task(pack).milestone);
+        QCOMPARE(f.task(pack).analysis.done, 2);
+        QCOMPARE(f.task(pack).analysis.total, 3);
     }
 
     void splittingACompletedLeafAndUndoPreserveItsHistory() {
-        Project project(Project::InitialContent::Sample);
-        const auto check = QStringLiteral("T-CHECK");
-        const auto release = QStringLiteral("M-RELEASE");
-        QCOMPARE(project.setStatus(release, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        const auto old = *project.node(check);
-        const auto historySize = project.node(release)->history.size();
-        const auto child = project.createNode(QStringLiteral(" 子项 "), QStringLiteral("task"), project.scope(),
-                                              check, check, QPointF(101, 72), nullptr);
-        QVERIFY(!child.isEmpty());
-        QCOMPARE(project.position(check, child), QPointF(101, 72));
-        QCOMPARE(project.node(child)->title, QStringLiteral("子项"));
-        QCOMPARE(project.node(child)->owner, old.owner);
-        QCOMPARE(project.node(child)->endDate, old.endDate);
-        QVERIFY(!project.node(child)->startDate.isValid());
-        QVERIFY(!project.node(child)->originalDue.isValid());
-        QVERIFY(!project.node(child)->followUp.isValid());
-        QVERIFY(!project.node(child)->milestone);
-        QCOMPARE(project.analysisOf(check).status, QStringLiteral("todo"));
-        QCOMPARE(project.analysisOf(release).status, QStringLiteral("done"));
-        QCOMPARE(project.analysisOf(release).blockers, QStringList{check});
-        QVERIFY(project.analysisOf(release).risk);
-        QVERIFY(project.node(release)->history.size() > historySize);
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.analysisOf(check).leaf);
-        QCOMPARE(project.analysisOf(check).status, QStringLiteral("done"));
-        QCOMPARE(project.node(check)->completedOn, old.completedOn);
-        QVERIFY(!project.analysisOf(release).risk);
-        QVERIFY(project.redo(nullptr));
-        QVERIFY(!project.analysisOf(check).leaf);
-        Project::Edit edit;
-        edit.title = old.title;
-        edit.owner = QStringLiteral("另一位");
-        edit.endDate = project.today();
-        QVERIFY(project.editNode(check, edit, nullptr));
-        QCOMPARE(project.node(child)->owner, old.owner);
-        QCOMPARE(project.node(child)->endDate, old.endDate);
+        Fixture f(InitialContent::Sample);
+        auto &tasks = f.session->tasks();
+        QVERIFY(tasks.setStatus(milestone, Status::Done));
+        const auto old = f.task(check);
+        const auto historySize = f.history(milestone).size();
+        CreateTask request{release, " 子项 ", check};
+        request.position = Point{101, 72};
+        const auto preview = tasks.createTask(request);
+        QVERIFY(!preview && preview.error.impact && contains(preview.error.impact->completed, milestone));
+        QVERIFY(f.task(check).analysis.leaf && !f.task(milestone).analysis.risk);
+        request.confirmation = preview.error.impact->token;
+        const auto child = require(tasks.createTask(request));
+        QVERIFY(f.at(child, {101, 72}));
+        const auto created = f.task(child);
+        QVERIFY(created.title == "子项" && created.owner == old.owner && created.endDate == old.endDate);
+        QVERIFY(!created.startDate && !created.originalDue && !created.followUp && !created.milestone);
+        QVERIFY(f.task(check).analysis.status == Status::Todo);
+        const auto downstream = f.task(milestone).analysis;
+        QVERIFY(downstream.status == Status::Done && downstream.risk);
+        QVERIFY(downstream.blockers == std::vector<TaskId>{check});
+        QVERIFY(f.history(milestone).size() > historySize);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(check).analysis.leaf && f.task(check).analysis.status == Status::Done);
+        QVERIFY(f.task(check).completedOn == old.completedOn && !f.task(milestone).analysis.risk);
+        QVERIFY(f.session->undoService().redo());
+        QVERIFY(!f.task(check).analysis.leaf);
+        EditTask edit{check, old.title, "另一位"};
+        edit.endDate = f.session->query().project().today;
+        QVERIFY(tasks.editTask(edit));
+        QVERIFY(f.task(child).owner == old.owner && f.task(child).endDate == old.endDate);
+        CreateTask overrideValues{release, "覆盖", check};
+        overrideValues.owner = "独立";
+        overrideValues.endDate.emplace(Date{2030, 2, 3});
+        const auto other = f.task(require(tasks.createTask(overrideValues)));
+        QVERIFY(other.owner == "独立" && other.endDate == *overrideValues.endDate);
     }
 
     void archivedLeavesDoNotCountButTheirParentsMustRemainValid() {
-        Project project(Project::InitialContent::Sample);
-        const auto pack = QStringLiteral("T-PACK");
-        auto id = project.createNode(QStringLiteral("第四项"), QStringLiteral("task"), project.scope(),
-                                     pack, pack, {}, nullptr);
-        QCOMPARE(project.analysisOf(pack).total, 4);
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.node(id)->archived);
-        QCOMPARE(project.analysisOf(pack).total, 3);
-        QCOMPARE(project.metrics(project.scope()).completeTotal, 6);
-        QVERIFY(project.validateRelations(nullptr));
-        project.node(id)->parentId = id;
-        QString error;
-        QVERIFY(!project.validateRelations(&error));
-        QVERIFY(!error.isEmpty());
+        Fixture f(InitialContent::Sample);
+        const auto id = f.add(release, "第四项", pack);
+        QCOMPARE(f.task(pack).analysis.total, 4);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(id).archived);
+        QCOMPARE(f.task(pack).analysis.total, 3);
+        QCOMPARE(f.metrics(Scope::plan(release)).completeTotal, 6);
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        QVERIFY(f.app->openProject(doc.path));
+        auto root = doc.read();
+        auto data = root["project"].toObject();
+        auto nodes = data["nodes"].toArray();
+        auto archived = nodes.last().toObject();
+        QCOMPARE(archived["id"].toString().toStdString(), id.value);
+        archived["parentId"] = archived.value("id");
+        nodes[nodes.size() - 1] = archived;
+        data["nodes"] = nodes;
+        root["project"] = data;
+        doc.write(root);
+        const auto rejected = f.app->openProject(doc.path);
+        QVERIFY(!rejected && rejected.error.code == ErrorCode::InvalidDocument);
+        QVERIFY(!f.session->dirty() && f.session->undoService().redo());
+        QCOMPARE(f.task(pack).analysis.total, 4);
     }
 
     void milestoneMarksAnOrdinaryTask() {
-        Project project(Project::InitialContent::Sample);
-        const auto milestone = QStringLiteral("M-RELEASE");
-        QVERIFY(project.node(milestone)->milestone);
-        QCOMPARE(project.setStatus(milestone, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(project.analysisOf(QStringLiteral("T-LAUNCH")).blockers.isEmpty());
-        QCOMPARE(project.setStatus(milestone, QStringLiteral("doing"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QCOMPARE(project.analysisOf(QStringLiteral("T-LAUNCH")).blockers, QStringList{milestone});
+        Fixture f(InitialContent::Sample);
+        QVERIFY(f.task(milestone).milestone);
+        QVERIFY(f.session->tasks().setStatus(milestone, Status::Done));
+        QVERIFY(f.task(launch).analysis.blockers.empty());
+        QVERIFY(f.session->tasks().setStatus(milestone, Status::Doing));
+        QVERIFY(f.task(launch).analysis.blockers == std::vector<TaskId>{milestone});
         QVERIFY(hasEntry(QtInfoMsg, "operation=task.status.change", "result=success", "node_id=M-RELEASE"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=task.reopen", "result=success", "node_id=M-RELEASE"));
     }
 
     void nodeEditsAndFollowUpsKeepTextInTheProject() {
-        Project project(Project::InitialContent::Sample);
-        const QString title = QStringLiteral("private-title-c69e");
-        const QString id = project.createNode(title, QStringLiteral("task"), QStringLiteral("release"), {},
-                                              QStringLiteral("release"), QPointF(40, 60), nullptr);
-        QVERIFY(!id.isEmpty());
-        Project::Edit edit;
-        edit.title = title;
-        edit.owner = QStringLiteral("private-owner-3c27");
-        edit.notes = QStringLiteral("private-notes-65a8");
-        QVERIFY(project.editNode(id, edit, nullptr));
-        const QString followUp = QStringLiteral("private-follow-up-f403");
-        QVERIFY(!project.recordFollowUp(id, followUp, {}, false, {}, 0, nullptr));
-        QVERIFY(project.recordFollowUp(id, followUp, {}, true, project.today(), 0.5, nullptr));
-        QCOMPARE(project.node(id)->notes, edit.notes);
-        QCOMPARE(project.metrics(QStringLiteral("release")).effort, 0.5);
+        Fixture f(InitialContent::Sample);
+        const std::string title = "private-title-c69e";
+        const auto id = f.add(release, title, {}, Point{40, 60});
+        EditTask edit{id, title, "private-owner-3c27", "private-notes-65a8"};
+        QVERIFY(f.session->tasks().editTask(edit));
+        const std::string text = "private-follow-up-f403";
+        const auto today = f.session->query().project().today;
+        QVERIFY(!f.session->followUps().recordFollowUp({id, text}));
+        QVERIFY(f.session->followUps().recordFollowUp({id, text, {}, true, Effort{today, 0.5}}));
+        QVERIFY(f.task(id).notes == edit.notes);
+        QCOMPARE(f.metrics(Scope::plan(release)).effort, 0.5);
         QVERIFY(hasEntry(QtInfoMsg, "operation=node.create", "result=success", "kind=task"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=node.edit", "result=success"));
         QVERIFY(hasEntry(QtWarningMsg, "operation=follow_up.record", "result=rejected", "reason=missing_next_date"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=follow_up.record", "result=success"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=effort.record", "result=success", "days=0.5"));
-        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-")));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-"));
     }
 
     void eachAncestorContributesItsOwnPrerequisites() {
-        Project project;
-        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
-        const auto frontend = project.createNode(QStringLiteral("前端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        const auto page = project.createNode(QStringLiteral("页面"), QStringLiteral("task"), plan, frontend, frontend, {}, nullptr);
-        const auto integration = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, page, page, {}, nullptr);
-        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        QVERIFY(project.addEdge(api, frontend, nullptr));
-        QVERIFY(project.addEdge(api, page, nullptr));
-        QVERIFY(project.addEdge(api, integration, nullptr));
-        QCOMPARE(project.predecessors(integration), QStringList{api});
-        const auto inherited = project.inheritedPredecessors(integration);
-        QCOMPARE(inherited.size(), 2);
-        QVERIFY(inherited.contains(qMakePair(api, frontend)));
-        QVERIFY(inherited.contains(qMakePair(api, page)));
-        QCOMPARE(project.analysisOf(integration).blockers, QStringList{api});
-        QVERIFY(project.removeEdge(api, integration, nullptr));
-        QVERIFY(project.removeEdge(api, page, nullptr));
-        QVERIFY(project.predecessors(integration).isEmpty());
-        QCOMPARE(project.analysisOf(integration).blockers, QStringList{api});
-        QStringList blockers;
-        QCOMPARE(project.setStatus(integration, QStringLiteral("done"), false, &blockers, nullptr), Project::StatusResult::Blocked);
-        QCOMPARE(blockers, QStringList{api});
-        Project::Edit edit;
-        edit.title = project.node(integration)->title;
-        edit.status = QStringLiteral("done");
-        QVERIFY(!project.editNode(integration, edit, nullptr));
-        edit.force = true;
-        QVERIFY(project.editNode(integration, edit, nullptr));
-        QVERIFY(project.analysisOf(integration).risk);
-        QVERIFY(project.analysisOf(frontend).risk);
-        QVERIFY(project.removeEdge(api, frontend, nullptr));
-        QVERIFY(project.analysisOf(integration).blockers.isEmpty());
-        QVERIFY(!project.node(integration)->riskAccepted);
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.node(integration)->riskAccepted);
-        QCOMPARE(project.setStatus(api, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(!project.analysisOf(integration).risk);
-        QVERIFY(!project.node(integration)->riskAccepted);
-        QCOMPARE(project.inheritedPredecessors(integration).size(), 1);
+        Fixture f;
+        const auto plan = f.plan();
+        const auto frontend = f.add(plan, "前端");
+        const auto page = f.add(plan, "页面", frontend);
+        const auto integration = f.add(plan, "联调", page);
+        const auto api = f.add(plan, "接口");
+        auto &edges = f.session->dependencies();
+        auto &tasks = f.session->tasks();
+        QVERIFY(edges.addDependency({api, frontend}));
+        QVERIFY(edges.addDependency({api, page}));
+        QVERIFY(edges.addDependency({api, integration}));
+        QVERIFY(f.relations(integration).predecessors == std::vector<TaskId>{api});
+        const auto inherited = f.relations(integration).inherited;
+        QCOMPARE(int(inherited.size()), 2);
+        std::set<TaskId> sources;
+        for (const auto &source : inherited) {
+            QVERIFY(source.prerequisite == api);
+            sources.insert(source.declaredOn);
+        }
+        QVERIFY(sources.count(frontend) && sources.count(page));
+        QVERIFY(f.task(integration).analysis.blockers == std::vector<TaskId>{api});
+        QVERIFY(edges.removeDependency({api, integration}));
+        QVERIFY(edges.removeDependency({api, page}));
+        QVERIFY(f.relations(integration).predecessors.empty());
+        QVERIFY(f.task(integration).analysis.blockers == std::vector<TaskId>{api});
+        const auto first = tasks.setStatus(integration, Status::Done);
+        QVERIFY(!first && first.error.impact && first.error.impact->blockers.size() == 1);
+        const auto &source = first.error.impact->blockers.front();
+        QVERIFY(source.prerequisite == api && source.declaredOn == frontend);
+        EditTask edit{integration, "联调"};
+        edit.status = Status::Done;
+        const auto pending = tasks.editTask(edit);
+        QVERIFY(!pending && pending.error.impact);
+        edit.confirmation = pending.error.impact->token;
+        QVERIFY(tasks.editTask(edit));
+        QVERIFY(f.task(integration).analysis.risk && f.task(frontend).analysis.risk);
+        QVERIFY(edges.removeDependency({api, frontend}));
+        QVERIFY(f.task(integration).analysis.blockers.empty() && !f.task(integration).riskAccepted);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(integration).riskAccepted);
+        QVERIFY(tasks.setStatus(api, Status::Done));
+        QVERIFY(!f.task(integration).analysis.risk && !f.task(integration).riskAccepted);
+        QCOMPARE(int(f.relations(integration).inherited.size()), 1);
     }
 
     void riskHistoryPreservesBlockersAndTheirSourcesAfterRemovingDependencies() {
-        Project project;
-        const auto plan = project.createPlan(QStringLiteral("private-plan"), nullptr);
-        const auto add = [&](const QString &title, const QString &parent = {}) {
-            return project.createNode(title, QStringLiteral("task"), plan, parent,
-                                      parent.isEmpty() ? plan : parent, {}, nullptr);
-        };
-        const auto frontend = add(QStringLiteral("前端"));
-        const auto page = add(QStringLiteral("页面"), frontend);
-        const auto integration = add(QStringLiteral("联调"), page);
-        const auto api = add(QStringLiteral("接口"));
-        const auto design = add(QStringLiteral("设计"));
-        const auto ready = add(QStringLiteral("文档"));
-        QCOMPARE(project.setStatus(ready, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(project.addEdge(api, frontend, nullptr));
-        QVERIFY(project.addEdge(api, page, nullptr));
-        QVERIFY(project.addEdge(design, integration, nullptr));
-        QVERIFY(project.addEdge(ready, integration, nullptr));
-        Project::Edit edit;
-        edit.title = project.node(integration)->title;
-        edit.status = QStringLiteral("done");
-        edit.force = true;
-        QVERIFY(project.editNode(integration, edit, nullptr));
-        QVERIFY(project.removeEdge(api, frontend, nullptr));
-        QVERIFY(project.removeEdge(api, page, nullptr));
-        QVERIFY(project.removeEdge(design, integration, nullptr));
-        QVERIFY(!project.analysisOf(integration).risk);
-        const auto &history = project.node(integration)->history;
+        Fixture f;
+        const auto plan = f.plan("private-plan");
+        const auto frontend = f.add(plan, "前端");
+        const auto page = f.add(plan, "页面", frontend);
+        const auto integration = f.add(plan, "联调", page);
+        const auto api = f.add(plan, "接口");
+        const auto design = f.add(plan, "设计");
+        const auto ready = f.add(plan, "文档");
+        auto &edges = f.session->dependencies();
+        auto &tasks = f.session->tasks();
+        QVERIFY(tasks.setStatus(ready, Status::Done));
+        QVERIFY(edges.addDependency({api, frontend}));
+        QVERIFY(edges.addDependency({api, page}));
+        QVERIFY(edges.addDependency({design, integration}));
+        QVERIFY(edges.addDependency({ready, integration}));
+        EditTask edit{integration, "联调"};
+        edit.status = Status::Done;
+        const auto preview = tasks.editTask(edit);
+        QVERIFY(!preview && preview.error.impact);
+        edit.confirmation = preview.error.impact->token;
+        QVERIFY(tasks.editTask(edit));
+        QVERIFY(edges.removeDependency({api, frontend}));
+        QVERIFY(edges.removeDependency({api, page}));
+        QVERIFY(edges.removeDependency({design, integration}));
+        QVERIFY(!f.task(integration).analysis.risk);
+        const auto history = f.history(integration);
         const auto risk = std::find_if(history.cbegin(), history.cend(), [](const auto &event) {
-            return event.type == roadmap::HistoryType::RiskAccepted;
+            return event.type == HistoryType::RiskAccepted;
         });
         QVERIFY(risk != history.cend());
         QCOMPARE(int(risk->sources.size()), 3);
-        QSet<QString> owners;
+        std::set<TaskId> owners;
         for (const auto &entry : risk->sources) {
-            const auto id = QString::fromStdString(entry.source.prerequisite.value);
+            const auto id = entry.source.prerequisite;
             QVERIFY(id == api || id == design);
-            QCOMPARE(QString::fromStdString(entry.prerequisitePath), project.path(id));
-            const auto owner = QString::fromStdString(entry.source.declaredOn.value);
-            QCOMPARE(QString::fromStdString(entry.declaredOnPath), project.path(owner));
+            QVERIFY(entry.prerequisitePath == require(f.session->query().path(id)));
+            const auto owner = entry.source.declaredOn;
+            QVERIFY(entry.declaredOnPath == require(f.session->query().path(owner)));
             owners.insert(owner);
         }
-        QVERIFY(owners.contains(frontend) && owners.contains(page) && owners.contains(integration));
-        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-plan")));
+        QVERIFY(owners.count(frontend) && owners.count(page) && owners.count(integration));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-plan"));
     }
 
     void rejectInheritedCycleEvenWhenBothLeavesAreDone() {
-        Project project;
-        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
-        const auto frontend = project.createNode(QStringLiteral("前端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        const auto backend = project.createNode(QStringLiteral("后端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        const auto integration = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, frontend, frontend, {}, nullptr);
-        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, backend, backend, {}, nullptr);
-        QVERIFY(project.addEdge(api, frontend, nullptr));
+        Fixture f;
+        const auto plan = f.plan();
+        const auto frontend = f.add(plan, "前端");
+        const auto backend = f.add(plan, "后端");
+        const auto integration = f.add(plan, "联调", frontend);
+        const auto api = f.add(plan, "接口", backend);
+        auto &edges = f.session->dependencies();
+        QVERIFY(edges.addDependency({api, frontend}));
         for (int pass = 0; pass < 2; ++pass) {
-            // Completing the child on the previous iteration records a derived status change.
-            const auto historySize = project.node(backend)->history.size();
+            const auto history = f.history(backend);
             if (pass) {
-                const auto &derived = project.node(backend)->history.last();
-                QVERIFY(derived.type == roadmap::HistoryType::StatusChanged && derived.derived);
+                const auto &derived = history.back();
+                QVERIFY(derived.type == HistoryType::StatusChanged && derived.derived);
             }
-            QString error;
-            const auto conflict = project.checkDependency(integration, backend);
-            QVERIFY(conflict.path.contains(integration));
-            QVERIFY(conflict.path.contains(api));
-            QCOMPARE(conflict.path.first(), conflict.path.last());
-            QVERIFY(!project.addEdge(integration, backend, &error));
-            QVERIFY(error.contains(QStringLiteral("循环")));
-            QVERIFY(error.contains(project.path(integration)));
-            QVERIFY(error.contains(project.path(api)));
-            QVERIFY(project.predecessors(backend).isEmpty());
-            QCOMPARE(project.node(backend)->history.size(), historySize);
-            QCOMPARE(project.predecessors(frontend), QStringList{api});
-            QCOMPARE(project.setStatus(api, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-            QCOMPARE(project.setStatus(integration, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+            const auto conflict = edges.checkDependency({integration, backend});
+            const auto &path = conflict.error.conflictPath;
+            QVERIFY(!conflict && conflict.error.reason == "cycle");
+            QVERIFY(contains(path, integration) && contains(path, api));
+            QVERIFY(path.front() == path.back());
+            const auto rejected = edges.addDependency({integration, backend});
+            QVERIFY(!rejected && rejected.error.reason == "cycle" && rejected.error.conflictPath == path);
+            QVERIFY(f.relations(backend).predecessors.empty());
+            QCOMPARE(f.history(backend).size(), history.size());
+            QVERIFY(f.relations(frontend).predecessors == std::vector<TaskId>{api});
+            QVERIFY(f.session->tasks().setStatus(api, Status::Done));
+            QVERIFY(f.session->tasks().setStatus(integration, Status::Done));
         }
-        QVERIFY(!project.addEdge(api, backend, nullptr));
-        QVERIFY(!project.addEdge(backend, api, nullptr));
-        QVERIFY(!project.addEdge(api, frontend, nullptr));
-        QVERIFY(!project.addEdge(api, api, nullptr));
-        QVERIFY(!project.addEdge(api, QStringLiteral("missing"), nullptr));
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.predecessors(frontend).isEmpty());
-        QVERIFY(project.redo(nullptr));
-        QCOMPARE(project.predecessors(frontend), QStringList{api});
+        QVERIFY(!edges.addDependency({api, backend}));
+        QVERIFY(!edges.addDependency({backend, api}));
+        QVERIFY(!edges.addDependency({api, frontend}));
+        QVERIFY(!edges.addDependency({api, api}));
+        QVERIFY(!edges.addDependency({api, {"missing"}}));
+        auto &undo = f.session->undoService();
+        QVERIFY(undo.undo() && undo.undo());  // Completion of the two leaves.
+        QVERIFY(undo.undoStep() && undo.undoStep()->kind == ChangeKind::DependencyAdded);
+        QVERIFY(undo.undo());
+        QVERIFY(f.relations(frontend).predecessors.empty());
+        QVERIFY(undo.redo());
+        QVERIFY(f.relations(frontend).predecessors == std::vector<TaskId>{api});
     }
 
     void branchTraversalKeepsSiblingOrderAcrossMovesReplayAndReload() {
-        Project project;
-        const auto plan = project.createPlan("Release", nullptr);
-        const auto a = project.createNode("A", "task", plan, {}, plan, {}, nullptr);
-        const auto b = project.createNode("B", "task", plan, {}, plan, {}, nullptr);
-        const auto child = project.createNode("Integration", "task", plan, a, a, {}, nullptr);
-        const auto api = project.createNode("API", "task", plan, b, b, {}, nullptr);
-        QVERIFY(project.addEdge(api, child, nullptr));
-        const auto check = [&](const Project &model, const QString &owner) {
-            const auto order = model.listIds(plan);
-            QCOMPARE(order.size(), 4);
-            QCOMPARE(order.at(0), a);
-            QCOMPARE(order.at(1), owner == a ? child : b);
-            QCOMPARE(order.at(2), owner == a ? b : child);
-            QCOMPARE(order.at(3), api);
-            QCOMPARE(model.listIds(owner).at(1), child);
-            QCOMPARE(model.canvasIds(owner).first(), child);
-            QVERIFY(!model.canvasIds(owner == a ? b : a).contains(child));
-            QCOMPARE(model.node(child)->parentId, owner);
-            QCOMPARE(model.predecessors(child), QStringList{api});
-            QCOMPARE(model.successors(api), QStringList{child});
-            QCOMPARE(model.analysisOf(child).blockers, QStringList{api});
-            QCOMPARE(model.search("Integration", plan).value(0), child);
+        Fixture f;
+        const auto plan = f.plan("Release");
+        const auto a = f.add(plan, "A");
+        const auto b = f.add(plan, "B");
+        const auto child = f.add(plan, "Integration", a);
+        const auto api = f.add(plan, "API", b);
+        QVERIFY(f.session->dependencies().addDependency({api, child}));
+        const auto verify = [&](const TaskId &owner) {
+            const auto order = f.ids(Scope::plan(plan));
+            const std::vector<TaskId> expected{a, owner == a ? child : b, owner == a ? b : child, api};
+            QVERIFY(order == expected);
+            QVERIFY(f.ids(Scope::branch(owner)).at(1) == child);
+            QVERIFY(f.ids(Scope::children(owner)).at(0) == child);
+            QVERIFY(!contains(f.ids(Scope::children(owner == a ? b : a)), child));
+            QVERIFY(f.task(child).parent == owner);
+            QVERIFY(f.relations(child).predecessors == std::vector<TaskId>{api});
+            QVERIFY(f.relations(api).successors == std::vector<TaskId>{child});
+            QVERIFY(f.task(child).analysis.blockers == std::vector<TaskId>{api});
+            QVERIFY(require(f.session->query().search(plan, "Integration")).at(0).id == child);
         };
-        check(project, a);
-        QVERIFY(!project.moveBranch(child, api, {}, nullptr));
-        check(project, a);
-        QVERIFY(project.moveBranch(child, b, {}, nullptr));
-        check(project, b);
-        QVERIFY(project.undo(nullptr));
-        check(project, a);
-        QVERIFY(project.redo(nullptr));
-        check(project, b);
-        QTemporaryDir folder;
-        const auto fileName = folder.filePath("indexed.json");
-        QString error;
-        QVERIFY2(CanvasFile::save(fileName, project, {}, &error), qPrintable(error));
-        auto file = CanvasFile::open(fileName, &error);
-        QVERIFY2(file.project, qPrintable(error));
-        Project opened(Project::InitialContent::Sample);
-        opened.replaceWith(std::move(*file.project));
-        QVERIFY(!opened.node("T-PACK"));
-        check(opened, b);
+        verify(a);
+        QVERIFY(!f.session->tasks().moveBranch({child, plan, api}));
+        verify(a);
+        QVERIFY(f.session->tasks().moveBranch({child, plan, b}));
+        verify(b);
+        QVERIFY(f.session->undoService().undo());
+        verify(a);
+        QVERIFY(f.session->undoService().redo());
+        verify(b);
+        Document doc;
+        QVERIFY(f.session->saveAs(doc.path));
+        f.session = require(f.app->openProject(doc.path));
+        QVERIFY(!f.session->query().task(pack));
+        verify(b);
     }
 
     void movingABranchIsOneUndoableChange() {
-        Project project;
-        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
-        const auto feature = project.createNode(QStringLiteral("开发"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        const auto stage = project.createNode(QStringLiteral("交付"), QStringLiteral("task"), plan, {}, plan, {50, 60}, nullptr);
-        const auto branch = project.createNode(QStringLiteral("前端"), QStringLiteral("milestone"), plan, feature, feature,
-                                               {53, 81}, nullptr);
-        const auto leaf = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, branch, branch,
-                                             {110, 220}, nullptr);
-        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {100, 10}, nullptr);
-        QVERIFY(project.addEdge(api, stage, nullptr));
-        QCOMPARE(project.setStatus(leaf, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
-        QVERIFY(project.recordFollowUp(branch, QStringLiteral("工作记录"), {}, true, project.today(), 0.5, nullptr));
-        const auto firstRecord = project.node(branch)->history.first();
-        const auto targetPosition = QPointF(341, 170);
-        project.setCanvas(feature);
-        QString error;
-        QVERIFY2(project.moveBranch(branch, stage, targetPosition, &error), qPrintable(error));
-        QCOMPARE(project.canvas(), stage);
-        QCOMPARE(project.selectedId(), branch);
-        QCOMPARE(project.position(stage, branch), targetPosition);
-        QCOMPARE(project.position(branch, leaf), QPointF(110, 220));
-        QCOMPARE(project.position(plan, stage), QPointF(50, 60));
-        const auto &preserved = project.node(branch)->history.first();
+        Fixture f;
+        const auto plan = f.plan();
+        const auto feature = f.add(plan, "开发");
+        const auto stage = f.add(plan, "交付", {}, Point{50, 60});
+        const auto branch = f.add(plan, "前端", feature, Point{53, 81}, true);
+        const auto leaf = f.add(plan, "联调", branch, Point{110, 220});
+        const auto api = f.add(plan, "接口", {}, Point{100, 10});
+        QVERIFY(f.session->dependencies().addDependency({api, stage}));
+        QVERIFY(f.session->tasks().setStatus(leaf, Status::Done));
+        const auto today = f.session->query().project().today;
+        QVERIFY(f.session->followUps().recordFollowUp({branch, "工作记录", {}, true, Effort{today, 0.5}}));
+        const auto firstRecord = f.history(branch).at(0);
+        const Point targetPosition{341, 170};
+        auto view = f.session->view().state();
+        view.lastCanvas[plan] = feature;
+        view.selections[feature] = {branch, {branch}};
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(f.session->tasks().moveBranch({branch, plan, stage, targetPosition, true}));
+        const auto verifyMoved = [&]() {
+            const auto moved = f.session->view().state();
+            QVERIFY(moved.lastCanvas.at(plan) == Canvas{stage});
+            QVERIFY(moved.selections.at(stage).primary == branch);
+            QVERIFY(!moved.selections.count(feature));
+            QVERIFY(f.at(branch, targetPosition));
+            QVERIFY(f.at(leaf, {110, 220}));
+            QVERIFY(f.at(stage, {50, 60}));
+        };
+        verifyMoved();
+        const auto preserved = f.history(branch).at(0);
         QVERIFY(preserved.type == firstRecord.type && preserved.task == firstRecord.task &&
                 preserved.text == firstRecord.text && preserved.at == firstRecord.at);
-        QCOMPARE(project.metrics(stage).effort, 0.5);
-        QVERIFY(project.node(branch)->milestone);
-        QVERIFY(project.analysisOf(feature).leaf);
-        QCOMPARE(project.analysisOf(feature).status, QStringLiteral("todo"));
-        QCOMPARE(project.analysisOf(stage).done, 1);
-        QCOMPARE(project.analysisOf(leaf).blockers, QStringList{api});
-        QVERIFY(project.analysisOf(leaf).risk);
-        project.setCanvas(feature);
-        QVERIFY(project.selectedId().isEmpty());
-        QVERIFY(project.undo(nullptr));
-        QCOMPARE(project.canvas(), feature);
-        QCOMPARE(project.selectedId(), branch);
-        QCOMPARE(project.position(feature, branch), QPointF(53, 81));
-        QCOMPARE(project.metrics(feature).effort, 0.5);
-        QCOMPARE(project.analysisOf(feature).status, QStringLiteral("done"));
-        QVERIFY(!project.analysisOf(leaf).risk);
-        QVERIFY(project.redo(nullptr));
-        QCOMPARE(project.canvas(), stage);
-        QCOMPARE(project.selectedId(), branch);
-        QCOMPARE(project.position(stage, branch), targetPosition);
-        QCOMPARE(project.position(branch, leaf), QPointF(110, 220));
+        QCOMPARE(f.metrics(Scope::branch(stage)).effort, 0.5);
+        QVERIFY(f.task(branch).milestone);
+        QVERIFY(f.task(feature).analysis.leaf && f.task(feature).analysis.status == Status::Todo);
+        QCOMPARE(f.task(stage).analysis.done, 1);
+        QVERIFY(f.task(leaf).analysis.blockers == std::vector<TaskId>{api});
+        QVERIFY(f.task(leaf).analysis.risk);
+        view = f.session->view().state();
+        view.lastCanvas[plan] = feature;
+        QVERIFY(f.session->view().setState(view));
+        QVERIFY(f.session->undoService().undo());
+        const auto restored = f.session->view().state();
+        QVERIFY(restored.lastCanvas.at(plan) == Canvas{feature});
+        QVERIFY(restored.selections.at(feature).primary == branch);
+        QVERIFY(f.at(branch, {53, 81}));
+        QCOMPARE(f.metrics(Scope::branch(feature)).effort, 0.5);
+        QVERIFY(f.task(feature).analysis.status == Status::Done && !f.task(leaf).analysis.risk);
+        QVERIFY(f.session->undoService().redo());
+        verifyMoved();
         QVERIFY(hasEntry(QtInfoMsg, "operation=branch.move", "result=success"));
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("前端")));
     }
 
     void movingFromTheListKeepsTheCanvasAcrossUndoAndRedo() {
-        Project project;
-        QString error;
-        const auto plan = project.createPlan("Release", &error);
-        const auto source = project.createNode("Source", "task", plan, {}, plan, {}, &error);
-        const auto target = project.createNode("Target", "task", plan, {}, plan, {}, &error);
-        const QPointF original(27, 36);
-        const auto task = project.createNode("Task", "task", plan, source, source, original, &error);
-        project.setCanvas(plan);
-        project.setSelectedId(source);
-        const QPointF destination(93, 52);
-        QVERIFY2(project.moveBranch(task, target, destination, &error, Project::ListMoveState{}), qPrintable(error));
-        const auto check = [&](const QString &parent, const QPointF &position) {
-            QCOMPARE(project.canvas(), plan);
-            QCOMPARE(project.selectedId(), source);
-            QCOMPARE(project.inspectedId(), task);
-            QCOMPARE(project.canvasOf(task), parent);
-            QCOMPARE(project.position(parent, task), position);
+        Fixture f;
+        const auto plan = f.plan("Release");
+        const auto source = f.add(plan, "Source");
+        const auto target = f.add(plan, "Target");
+        const Point original{27, 36}, destination{93, 52};
+        const auto task = f.add(plan, "Task", source, original);
+        auto view = f.session->view().state();
+        view.lastCanvas[plan] = plan;
+        view.selections[plan] = {source, {source}};
+        QVERIFY(f.session->view().setState(view));
+        std::vector<Change> changes;
+        auto observer = f.session->changes().subscribe([&](const Change &change) { changes.push_back(change); });
+        QVERIFY(f.session->tasks().moveBranch({task, plan, target, destination, false, ListMove{{}, {}, 12}}));
+        const auto verify = [&](TaskId parent, Point position, Replay replay) {
+            const auto state = f.session->view().state();
+            QVERIFY(state.lastCanvas.at(plan) == Canvas{plan});
+            QVERIFY(state.selections.at(plan).primary == source);
+            QVERIFY(!changes.empty() && changes.back().tasks.at(0) == task);
+            QVERIFY(changes.back().replay == replay && changes.back().replayId == 12);
+            QVERIFY(f.task(task).parent == parent && f.at(task, position));
         };
-        check(target, destination);
-        QVERIFY(project.undo(&error));
-        check(source, original);
-        QVERIFY(project.redo(&error));
-        check(target, destination);
+        verify(target, destination, Replay::None);
+        QVERIFY(f.session->undoService().undo());
+        verify(source, original, Replay::Undo);
+        QVERIFY(f.session->undoService().redo());
+        verify(target, destination, Replay::Redo);
+        QCOMPARE(int(changes.size()), 3);
     }
 
     void invalidBranchMovesLeaveTheProjectUntouched() {
-        Project project(Project::InitialContent::Sample);
-        const auto pack = QStringLiteral("T-PACK");
-        const auto check = QStringLiteral("T-CHECK");
-        const auto milestone = QStringLiteral("M-RELEASE");
-        const auto historySize = project.node(check)->history.size();
-        const auto oldPosition = project.position(pack, check);
-        const auto oldSelection = project.selectedId();
-        QString error;
-        QVERIFY(!project.moveBranch(check, milestone, {}, &error));
-        QVERIFY(error.contains(QStringLiteral("祖先")));
-        QVERIFY(!project.moveBranch(check, QStringLiteral("platform"), {}, &error));
-        QVERIFY(!project.moveBranch(pack, check, {}, &error));
-        QVERIFY(error.contains(QStringLiteral("后代")));
-        QVERIFY(!project.moveBranch(pack, pack, {}, &error));
-        QVERIFY(!project.moveBranch(check, pack, {}, &error));
-        QCOMPARE(project.position(pack, check), oldPosition);
-        QCOMPARE(project.node(check)->parentId, pack);
-        QCOMPARE(project.node(check)->history.size(), historySize);
-        QCOMPARE(project.analysisOf(pack).done, 3);
-        QCOMPARE(project.predecessors(milestone), QStringList{check});
-        QCOMPARE(project.selectedId(), oldSelection);
-        QVERIFY(project.undoText().isEmpty());
+        Fixture f(InitialContent::Sample);
+        auto &tasks = f.session->tasks();
+        const auto historySize = f.history(check).size();
+        const auto oldPosition = require(f.session->layout().position(check));
+        const auto oldSelection = f.session->view().state().selections;
+        QVERIFY(tasks.moveBranch({check, release, milestone}).error.reason == "ancestor");
+        QVERIFY(tasks.moveBranch({check, platform}).error.reason == "cross_plan");
+        QVERIFY(tasks.moveBranch({pack, release, check}).error.reason == "descendant");
+        QVERIFY(tasks.moveBranch({pack, release, pack}).error.reason == "descendant");
+        QVERIFY(tasks.moveBranch({check, release, pack}).error.reason == "same_canvas");
+        QVERIFY(f.at(check, oldPosition));
+        QVERIFY(f.task(check).parent == pack);
+        QCOMPARE(f.history(check).size(), historySize);
+        QCOMPARE(f.task(pack).analysis.done, 3);
+        QVERIFY(f.relations(milestone).predecessors == std::vector<TaskId>{check});
+        const auto selections = f.session->view().state().selections;
+        QCOMPARE(selections.size(), oldSelection.size());
+        for (const auto &[canvas, selected] : oldSelection)
+            QVERIFY(selections.at(canvas).primary == selected.primary && selections.at(canvas).ids == selected.ids);
+        QVERIFY(!f.session->undoService().undoStep() && !f.session->dirty());
 
-        const auto plan = project.scope();
-        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        const auto backend = project.createNode(QStringLiteral("后端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
-        QVERIFY(project.addEdge(api, pack, nullptr));
-        QVERIFY(project.addEdge(check, backend, nullptr));
-        const auto conflict = project.checkBranchMove(api, backend);
-        QVERIFY(conflict.path.contains(api));
-        QVERIFY(conflict.path.contains(check));
-        QCOMPARE(project.canvasOf(api), plan);
-        QVERIFY(project.canvasIds(plan).contains(api));
-        QVERIFY(project.canvasIds(backend).isEmpty());
-        QVERIFY(!project.moveBranch(api, backend, {}, &error));
-        QVERIFY(error.contains(QStringLiteral("循环")));
-        QCOMPARE(project.canvasOf(api), plan);
-        QVERIFY(project.analysisOf(backend).leaf);
-        QVERIFY(project.moveBranch(check, plan, {900, 100}, &error));
-        QCOMPARE(project.canvasOf(check), plan);
-        QVERIFY(project.analysisOf(check).blockers.isEmpty());
-        QCOMPARE(project.analysisOf(pack).total, 2);
-        QVERIFY(project.undo(nullptr));
-        QCOMPARE(project.analysisOf(check).blockers, QStringList{api});
-    }
-
-    void replayRejectsInvalidRelationsBeforeChangingLayout() {
-        Project project(Project::InitialContent::Sample);
-        const auto pack = QStringLiteral("T-PACK");
-        const auto check = QStringLiteral("T-CHECK");
-        const auto moved = QPointF(300, 310);
-        project.moveNodes(project.scope(), {{pack, moved}}, QStringLiteral("移动"));
-        project.node(pack)->parentId = check;
-        QString error;
-        QVERIFY(!project.undo(&error));
-        QVERIFY(error.contains(QStringLiteral("循环")));
-        QCOMPARE(project.position(project.scope(), pack), moved);
-        project.node(pack)->parentId.clear();
-        QVERIFY(project.undo(nullptr));
+        const auto api = f.add(release, "接口");
+        const auto backend = f.add(release, "后端");
+        QVERIFY(f.session->dependencies().addDependency({api, pack}));
+        QVERIFY(f.session->dependencies().addDependency({check, backend}));
+        const auto conflict = tasks.splitImpact(backend, api);
+        QVERIFY(!conflict && contains(conflict.error.conflictPath, api) && contains(conflict.error.conflictPath, check));
+        QVERIFY(!f.task(api).parent && contains(f.ids(Scope::children(release)), api));
+        QVERIFY(f.ids(Scope::children(backend)).empty());
+        const auto invalid = tasks.moveBranch({api, release, backend});
+        QVERIFY(!invalid && invalid.error.reason == "cycle" && invalid.error.conflictPath == conflict.error.conflictPath);
+        QVERIFY(!f.task(api).parent && f.task(backend).analysis.leaf);
+        QVERIFY(tasks.moveBranch({check, release, {}, Point{900, 100}}));
+        QVERIFY(!f.task(check).parent && f.task(check).analysis.blockers.empty());
+        QCOMPARE(f.task(pack).analysis.total, 2);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(check).analysis.blockers == std::vector<TaskId>{api});
     }
 
     void dependencyPreviewAndOtherNoOpsStayQuiet() {
-        Project project(Project::InitialContent::Sample);
-        QVERIFY(!project.dependencyError(QStringLiteral("M-RELEASE"), QStringLiteral("T-SEC")).isEmpty());
-        QVERIFY(!project.undo(nullptr));
-        QVERIFY(!project.redo(nullptr));
-        QVERIFY(project.setStatus(QStringLiteral("T-SEC"), QStringLiteral("doing"), false, nullptr, nullptr) ==
-                Project::StatusResult::Ok);
+        Fixture f(InitialContent::Sample);
+        QVERIFY(!f.session->dependencies().checkDependency({milestone, {"T-SEC"}}));
+        QVERIFY(!f.session->undoService().undo());
+        QVERIFY(!f.session->undoService().redo());
+        QVERIFY(f.session->tasks().setStatus({"T-SEC"}, Status::Doing));
         QVERIFY(entries.isEmpty());
     }
 
     void rejectedStatusAndCreationLogOnlyValidationCodes() {
-        Project project(Project::InitialContent::Sample);
-        const auto id = QStringLiteral("T-ROLL");
-        QCOMPARE(project.setStatus(id, QStringLiteral("private-status"), false, nullptr, nullptr),
-                 Project::StatusResult::Rejected);
-        // Simulate invalid data at the command boundary, as in the replay validation test.
-        project.node(id)->parentId = QStringLiteral("private-missing-parent");
-        QVERIFY(project.createNode(QStringLiteral("private-task"), QStringLiteral("task"), project.scope(), {},
-                                   project.scope(), {}, nullptr).isEmpty());
+        Fixture f(InitialContent::Sample);
+        auto &tasks = f.session->tasks();
+        const auto status = tasks.setStatus({"T-ROLL"}, static_cast<Status>(-1));
+        QVERIFY(!status && status.error.reason == "invalid_status");
+        const auto create = tasks.createTask({release, "private-task", TaskId{"private-missing-parent"}});
+        QVERIFY(!create && create.error.reason == "invalid_parent");
         QVERIFY(hasEntry(QtWarningMsg, "operation=task.status.change", "result=rejected", "reason=invalid_status"));
-        QVERIFY(hasEntry(QtWarningMsg, "operation=node.create", "result=rejected", "reason=invalid_relations"));
-        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-")));
+        QVERIFY(hasEntry(QtWarningMsg, "operation=node.create", "result=rejected", "reason=invalid_parent"));
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-"));
     }
 
     void duplicateStatusRequestsKeepExistingResultsAndHistoryWithoutLogs() {
-        Project project(Project::InitialContent::Sample);
-        const QString launch = QStringLiteral("T-LAUNCH");
-        const QString milestone = QStringLiteral("M-RELEASE");
-        const QString done = QStringLiteral("done");
-        QCOMPARE(project.setStatus(launch, done, true, nullptr, nullptr), Project::StatusResult::Ok);
-        const auto riskHistory = project.node(launch)->history.size();
+        Fixture f(InitialContent::Sample);
+        auto &tasks = f.session->tasks();
+        const auto preview = tasks.setStatus(launch, Status::Done);
+        QVERIFY(!preview && preview.error.impact);
+        QVERIFY(tasks.setStatus(launch, Status::Done, preview.error.impact->token));
+        const auto riskHistory = f.history(launch).size();
         entries.clear();
-        QCOMPARE(project.setStatus(launch, done, false, nullptr, nullptr), Project::StatusResult::Blocked);
-        QCOMPARE(project.node(launch)->history.size(), riskHistory);
+        QVERIFY(tasks.setStatus(launch, Status::Done));
+        QVERIFY(f.task(launch).riskAccepted);
+        QCOMPARE(f.history(launch).size(), riskHistory);
         QVERIFY(entries.isEmpty());
 
-        QCOMPARE(project.setStatus(milestone, done, false, nullptr, nullptr), Project::StatusResult::Ok);
-        const auto milestoneHistory = project.node(milestone)->history.size();
+        QVERIFY(tasks.setStatus(milestone, Status::Done));
+        const auto milestoneHistory = f.history(milestone).size();
         entries.clear();
-        QCOMPARE(project.setStatus(milestone, done, false, nullptr, nullptr), Project::StatusResult::Ok);
-        QCOMPARE(project.node(milestone)->history.size(), milestoneHistory);
+        QVERIFY(tasks.setStatus(milestone, Status::Done));
+        QCOMPARE(f.history(milestone).size(), milestoneHistory);
         QVERIFY(entries.isEmpty());
     }
 
     void dependencyRejectionAndCommandReplay() {
-        Project project(Project::InitialContent::Sample);
-        const QString from = QStringLiteral("T-ROLL");
-        const QString to = QStringLiteral("M-RELEASE");
-        QVERIFY(project.addEdge(from, to, nullptr));
-        QString error;
-        QVERIFY(!project.addEdge(to, from, &error));
-        QVERIFY(!error.isEmpty());
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(!project.successors(from).contains(to));
-        QVERIFY(project.redo(nullptr));
-        QVERIFY(project.successors(from).contains(to));
-        QVERIFY(project.removeEdge(from, to, nullptr));
+        Fixture f(InitialContent::Sample);
+        const TaskId from{"T-ROLL"};
+        auto &edges = f.session->dependencies();
+        QVERIFY(edges.addDependency({from, milestone}));
+        const auto cycle = edges.addDependency({milestone, from});
+        QVERIFY(!cycle && cycle.error.reason == "cycle");
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(!contains(f.relations(from).successors, milestone));
+        QVERIFY(f.session->undoService().redo());
+        QVERIFY(contains(f.relations(from).successors, milestone));
+        QVERIFY(edges.removeDependency({from, milestone}));
         QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.add", "result=success", "from_id=T-ROLL to_id=M-RELEASE"));
         QVERIFY(hasEntry(QtWarningMsg, "operation=dependency.add", "result=rejected", "reason=cycle"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=dependency.remove", "result=success", "from_id=T-ROLL to_id=M-RELEASE"));
@@ -755,64 +822,119 @@ private slots:
     }
 
     void redoLogsRiskClear() {
-        Project project(Project::InitialContent::Sample);
-        const QString milestone = QStringLiteral("M-RELEASE");
-        const QString launch = QStringLiteral("T-LAUNCH");
-        QCOMPARE(project.setStatus(launch, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Blocked);
-        QCOMPARE(project.setStatus(launch, QStringLiteral("done"), true, nullptr, nullptr), Project::StatusResult::Ok);
+        Fixture f(InitialContent::Sample);
+        const auto pending = f.session->tasks().setStatus(launch, Status::Done);
+        QVERIFY(!pending && pending.error.impact);
+        QVERIFY(f.session->tasks().setStatus(launch, Status::Done, pending.error.impact->token));
         QVERIFY(hasEntry(QtWarningMsg, "operation=task.status.change", "result=rejected", "reason=blocked"));
         QVERIFY(hasEntry(QtInfoMsg, "operation=task.risk.complete", "result=success", "node_id=T-LAUNCH"));
-        QVERIFY(project.removeEdge(milestone, launch, nullptr));
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.node(launch)->riskAccepted);
+        QVERIFY(f.session->dependencies().removeDependency({milestone, launch}));
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(launch).riskAccepted);
         entries.clear();
-        QVERIFY(project.redo(nullptr));
-        QVERIFY(!project.node(launch)->riskAccepted);
+        QVERIFY(f.session->undoService().redo());
+        QVERIFY(!f.task(launch).riskAccepted);
         QVERIFY(hasEntry(QtInfoMsg, "operation=task.risk.clear", "result=success", "node_id=T-LAUNCH"));
     }
 
-    void undoCreateAndReset() {
-        Project project(Project::InitialContent::Sample);
-        const QString milestone = project.createNode(QStringLiteral("private-milestone"), QStringLiteral("milestone"),
-                                                     QStringLiteral("release"), {}, QStringLiteral("release"),
-                                                     QPointF(40, 60), nullptr);
-        QVERIFY(!milestone.isEmpty());
-        QVERIFY(project.node(milestone)->milestone);
-        QVERIFY(project.undo(nullptr));
-        QVERIFY(project.node(milestone)->archived);
+    void undoCreateAndRestart() {
+        Fixture f(InitialContent::Sample);
+        const auto id = f.add(release, "private-milestone", {}, Point{40, 60}, true);
+        QVERIFY(f.task(id).milestone);
+        QVERIFY(f.session->undoService().undo());
+        QVERIFY(f.task(id).archived);
         QVERIFY(hasEntry(QtInfoMsg, "operation=project.undo", "result=success", "command=node.create"));
-        project.reset();
-        QVERIFY(!project.node(milestone));
-        QVERIFY(hasEntry(QtInfoMsg, "operation=project.reset", "result=success"));
-        for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-milestone")));
+        f.session = require(f.app->createProject(InitialContent::Sample));
+        QVERIFY(!f.session->query().task(id));
+        QVERIFY(!f.session->undoService().undoStep() && !f.session->undoService().redoStep());
+        for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-milestone"));
     }
 
-    void canvasSaveAndOpenProtectTheDestinationFromTheLog() {
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        const auto active = directory.filePath(QStringLiteral("canvas.json"));
-        const auto alias = directory.filePath(QStringLiteral("./canvas.json"));
-        Project project;
-        LogSettings settings;
-        settings.filePath = active;
-        LoggingSession logging;
-        logging.configure(settings);
+    void mixedUndoPreservesTaskIdentityAndHistory() {
+        Fixture f;
+        const auto plan = f.plan();
+        const auto source = f.add(plan, "开发");
+        const auto target = f.add(plan, "交付");
+        auto &undo = f.session->undoService();
+        const auto id = f.add(plan, "初稿", source, Point{20, 30});
+        const auto first = f.history(id).at(0);
+        QVERIFY(f.session->layout().moveNodes({{id, {200, 300}}}));
+        QVERIFY(f.session->tasks().editTask({id, "定稿"}));
+        QVERIFY(f.session->tasks().moveBranch({id, plan, target, Point{100, 400}}));
+        const auto verify = [&](TaskId parent, const std::string &title, Point point) {
+            const auto row = f.task(id);
+            QVERIFY(row.id == id && !row.archived && row.title == title && row.parent == parent);
+            QVERIFY(f.at(id, point));
+            const auto hits = require(f.session->query().search(plan, title));
+            QVERIFY(hits.size() == 1 && hits.front().id == id);
+            QVERIFY(hits.front().path == require(f.session->query().path(parent)) + " / " + title);
+            const auto history = f.history(id);
+            QVERIFY(!history.empty() && history.front().type == HistoryType::Created);
+            QVERIFY(history.front().at == first.at && history.front().text == "初稿");
+        };
+        verify(target, "定稿", {100, 400});
+        QVERIFY(undo.undo());
+        verify(source, "定稿", {200, 300});
+        QVERIFY(undo.undo());
+        verify(source, "初稿", {200, 300});
+        QVERIFY(undo.undo());
+        verify(source, "初稿", {20, 30});
+        QVERIFY(undo.undo());
+        QVERIFY(f.task(id).archived && !f.session->layout().position(id));
+        QVERIFY(f.ids(Scope::children(source)).empty());
+        QVERIFY(require(f.session->query().search(plan, "初稿")).empty());
+        QVERIFY(undo.redo());
+        verify(source, "初稿", {20, 30});
+        QVERIFY(undo.redo());
+        verify(source, "初稿", {200, 300});
+        QVERIFY(undo.redo());
+        verify(source, "定稿", {200, 300});
+        QVERIFY(undo.redo());
+        verify(target, "定稿", {100, 400});
+        QVERIFY(!undo.redoStep());
+    }
 
-        QString error;
-        QVERIFY2(CanvasFile::save(alias, project, {}, &error), qPrintable(error));
-        QFile file(active);
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        const auto original = file.readAll();
-        file.close();
-        const auto document = QJsonDocument::fromJson(original);
-        QCOMPARE(document.object().value(QStringLiteral("version")).toInt(), 2);
-
-        logging.configure(settings);
-        auto reopened = CanvasFile::open(alias, &error);
-        QVERIFY2(reopened.project, qPrintable(error));
-        QCOMPARE(CanvasFile::encodeProject(*reopened.project), CanvasFile::encodeProject(project));
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), original);
+    void failureKeepsTheSavedFileAndInMemoryChanges() {
+        Fixture f(InitialContent::Sample);
+        Document original, candidate;
+        QVERIFY(f.session->saveAs(original.path));
+        const auto before = original.read();
+        const auto added = f.add(release, "待保存");
+        unsigned changes = 0;
+        auto observer = f.session->changes().subscribe([&](const Change &) { ++changes; });
+        auto &undo = f.session->undoService();
+        const auto verify = [&]() {
+            QVERIFY(f.session->dirty() && f.session->filePath() == original.path);
+            QVERIFY(f.task(added).title == "待保存");
+            QVERIFY(undo.undoStep() && undo.undoStep()->kind == ChangeKind::TaskCreated && !undo.redoStep());
+            QCOMPARE(original.read(), before);
+            QCOMPARE(changes, 0u);
+        };
+        QVERIFY(f.app->openProject(candidate.path).error.code == ErrorCode::IoError);
+        verify();
+        auto invalid = before;
+        auto view = invalid["view"].toObject();
+        auto layers = view["lastCanvas"].toObject();
+        layers["platform"] = "T-PACK";
+        view["lastCanvas"] = layers;
+        invalid["view"] = view;
+        candidate.write(invalid);
+        const auto badView = f.app->openProject(candidate.path);
+        QVERIFY(!badView && badView.error.code == ErrorCode::InvalidDocument);
+        verify();
+        QCOMPARE(candidate.read(), invalid);
+        const auto failed = f.session->saveAs(candidate.path + "/nested.json");
+        QVERIFY(!failed && failed.error.code == ErrorCode::IoError);
+        verify();
+        QCOMPARE(candidate.read(), invalid);
+        QVERIFY(f.session->saveAs(candidate.path));
+        QVERIFY(!f.session->dirty() && f.session->filePath() == candidate.path);
+        QCOMPARE(original.read(), before);
+        auto opened = require(f.app->openProject(candidate.path));
+        QVERIFY(require(opened->query().task(added)).title == "待保存");
+        QVERIFY(!opened->undoService().undoStep());
+        QVERIFY(undo.undo() && f.task(added).archived);
+        QCOMPARE(changes, 1u);
     }
 
 private:
