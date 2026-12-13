@@ -10,6 +10,8 @@ namespace roadmap::detail {
 bool validPoint(const QPointF &point);
 bool validScale(double scale);
 
+using ListFolds = QHash<QString, QSet<QString>>;
+
 struct Browsing {
     struct Selection {
         QString primary;
@@ -19,7 +21,6 @@ struct Browsing {
     QHash<QString, QString> lastCanvas;
     QHash<QString, Selection> selections;
 
-    QString canvas() const { return lastCanvas.value(activePlan, activePlan); }
     void forgetSelection(const QString &canvas, const QString &id);
 };
 

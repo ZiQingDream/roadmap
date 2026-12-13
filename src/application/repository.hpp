@@ -13,7 +13,7 @@ struct CanvasCamera {
 struct ProjectDocument {
     std::unique_ptr<Project> project;
     QHash<QString, CanvasCamera> cameras;
-    Project::ListFolds listFolds;
+    ListFolds listFolds;
 };
 
 class IProjectRepository {

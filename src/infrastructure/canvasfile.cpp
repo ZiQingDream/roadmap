@@ -227,7 +227,7 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
             if (!node || node->containingCanvas() != scope.key() || !readPoint(point.value(), position))
                 return invalid(QStringLiteral("画布 %1 上节点 %2 的坐标无效。").arg(scope.key(), point.key()));
             placed.insert(node->id);
-            project->setPosition(scope.key(), node->id, position);
+            project->layout_.place(node->id, position);
         }
     }
     if (placed != nodeIds) return invalid(QStringLiteral("缺少任务在所属画布上的坐标。"));
@@ -290,7 +290,7 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
     }
     for (auto it = selections.begin(); it != selections.end(); ++it) {
         const auto stored = it.value().toObject();
-        Project::Selection selected;
+        roadmap::detail::Browsing::Selection selected;
         selected.primary = stored.value("primary").toString();
         for (const auto &value : stored.value("ids").toArray()) {
             const auto id = value.toString();
@@ -335,7 +335,7 @@ CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, st
 
 bool CanvasFile::save(const QString &path, const Project &project,
                       const QHash<QString, Camera> &cameras, QString *error, SaveMode mode,
-                      const Project::ListFolds &listFolds) {
+                      const roadmap::detail::ListFolds &listFolds) {
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     const auto json = encodeDocument(project, cameras, listFolds);
@@ -348,7 +348,7 @@ bool CanvasFile::save(const QString &path, const Project &project,
 }
 
 QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QString, Camera> &cameras,
-                                      const Project::ListFolds &listFolds) {
+                                      const roadmap::detail::ListFolds &listFolds) {
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it) {
         if (!canvasPlan(project, it.key()).isEmpty())
@@ -371,7 +371,7 @@ QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QStrin
         std::sort(ids.begin(), ids.end());
         selections.insert(it.key(), QJsonObject{{"primary", it->primary}, {"ids", QJsonArray::fromStringList(ids)}});
     }
-    const QJsonObject view{{"activeScope", project.scope()}, {"lastCanvas", lastCanvas},
+    const QJsonObject view{{"activeScope", project.browsing_.activePlan}, {"lastCanvas", lastCanvas},
                            {"selections", selections}, {"cameras", byScope}, {"listFolds", folds}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
                            {"project", encodeProject(project)}, {"view", view}};

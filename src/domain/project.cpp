@@ -70,23 +70,15 @@ QVector<Edge> waitingEdges(const QVector<Project::Node> &tasks, const QVector<Ed
 
 }  // namespace
 
-Project::Project(InitialContent content, QObject *parent) : QObject(parent) {
+Project::Project(InitialContent content) : today_(QDate::currentDate()) {
     if (content == InitialContent::Sample) loadSample();
-    else today_ = QDate::currentDate();
 }
 
 void Project::loadSample() {
-    today_ = QDate::currentDate();
     title_ = QStringLiteral("产品发布");
     browsing_.activePlan = QStringLiteral("release");
     plans_ = {{QStringLiteral("release"), QStringLiteral("发布计划")},
               {QStringLiteral("platform"), QStringLiteral("平台计划")}};
-    nodes_.clear();
-    edges_.clear();
-    efforts_.clear();
-    browsing_.lastCanvas.clear();
-    browsing_.selections.clear();
-    layout_.clear();
 
     const auto day = [this](int offset) { return today_.addDays(offset); };
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
@@ -117,43 +109,14 @@ void Project::loadSample() {
               {QStringLiteral("T-CHECK"), QStringLiteral("M-RELEASE")},
               {QStringLiteral("M-RELEASE"), QStringLiteral("T-LAUNCH")},
               {QStringLiteral("T-LAUNCH"), QStringLiteral("M-SIGN")}};
-    inspectedId_.clear();
     const auto selected = QStringLiteral("M-RELEASE");
     browsing_.selections.insert(browsing_.activePlan, {selected, {selected}});
     reindex();
     rebuild();
 }
 
-void Project::reset() {
-    commands_.clear();
-    emit undoStateChanged();
-    loadSample();
-    qCInfo(projectLog) << "operation=project.reset result=success";
-    emit changed();
-    emit selectionChanged(selectedId());
-}
-
-QString Project::scopeTitle() const {
-    return planName(browsing_.activePlan);
-}
-
 bool Project::hasScope(const QString &scope) const {
     return index_.planNames.contains(scope);
-}
-
-void Project::setScope(const QString &scope) {
-    if (hasScope(scope)) setCanvas(browsing_.lastCanvas.value(scope, scope));
-}
-
-void Project::setCanvas(const QString &target) {
-    if (target == canvas()) return;
-    const Node *owner = node(target);
-    if (owner ? owner->archived : !hasScope(target)) return;
-    browsing_.activePlan = owner ? owner->planId : target;
-    browsing_.lastCanvas.insert(browsing_.activePlan, target);
-    inspectedId_.clear();
-    emit changed();
-    emit selectionChanged(selectedId());
 }
 
 QString Project::canvasOf(const QString &id) const {
@@ -193,69 +156,7 @@ QString Project::createPlan(const QString &name, QString *error) {
     index_.planNames.insert(id, title);
     if (browsing_.activePlan.isEmpty()) browsing_.activePlan = id;
     qCInfo(projectLog).noquote() << QStringLiteral("operation=plan.create result=success plan_id=%1").arg(id);
-    emit changed();
     return id;
-}
-
-void Project::replaceWith(Project &&project) {
-    title_ = std::move(project.title_);
-    today_ = project.today_;
-    browsing_ = std::move(project.browsing_);
-    inspectedId_.clear();
-    plans_ = std::move(project.plans_);
-    nodes_ = std::move(project.nodes_);
-    edges_ = std::move(project.edges_);
-    efforts_ = std::move(project.efforts_);
-    index_ = std::move(project.index_);
-    layout_ = std::move(project.layout_);
-    analysis_ = std::move(project.analysis_);
-    conflictEdges_ = std::move(project.conflictEdges_);
-    commands_.clear();
-    emit undoStateChanged();
-    emit changed();
-    emit selectionChanged(selectedId());
-}
-
-void Project::inspectTask(const QString &id) {
-    if (id.isEmpty() || visibleOnCanvas(canvas(), id)) {
-        setSelectedId(id);
-        return;
-    }
-    previewTask(id);
-}
-
-// Browsing a parent preserves the canvas selection even if its card is visible.
-void Project::previewTask(const QString &id) {
-    const auto *task = node(id);
-    if (!task || task->archived || task->planId != browsing_.activePlan || inspectedId_ == id) return;
-    inspectedId_ = id;
-    emit selectionChanged(selectedId());
-}
-
-void Project::setSelectedId(const QString &id) {
-    if (!id.isEmpty() && !visibleOnCanvas(canvas(), id)) return;
-    setSelection(id.isEmpty() ? Selection{} : Selection{id, {id}});
-}
-
-void Project::setSelection(Selection next) {
-    const auto layer = canvas();
-    for (auto it = next.ids.begin(); it != next.ids.end();) {
-        if (visibleOnCanvas(layer, *it)) ++it;
-        else it = next.ids.erase(it);
-    }
-    if (!next.ids.contains(next.primary))
-        next.primary = next.ids.isEmpty() ? QString() : *std::min_element(next.ids.cbegin(), next.ids.cend());
-    const auto current = selection();
-    if (inspectedId_.isEmpty() && current.primary == next.primary && current.ids == next.ids) return;
-    inspectedId_.clear();
-    if (next.ids.isEmpty()) browsing_.selections.remove(layer);
-    else browsing_.selections.insert(layer, std::move(next));
-    emit selectionChanged(selectedId());
-}
-
-void Project::forgetSelection(const QString &layer, const QString &id) {
-    if (inspectedId_ == id) inspectedId_.clear();
-    browsing_.forgetSelection(layer, id);
 }
 
 void Project::reindex() {
@@ -291,32 +192,6 @@ QString Project::planName(const QString &planId) const {
     return index_.planNames.value(planId, planId);
 }
 
-QString Project::statusLabel(const QString &id) const {
-    const Analysis info = analysisOf(id);
-    const Node *item = node(id);
-    if (!item) return {};
-    if (info.risk) return info.derivedRisk ? QStringLiteral("风险完成（派生）") : QStringLiteral("风险完成");
-    if (info.status == QLatin1String("done")) return QStringLiteral("已完成");
-    if (info.status == QLatin1String("doing")) return QStringLiteral("进行中");
-    if (info.blockers.isEmpty()) return QStringLiteral("可开始");
-    return QStringLiteral("未开始");
-}
-
-QStringList Project::statusBadges(const QString &id) const {
-    QStringList badges;
-    badges << statusLabel(id);
-    const Analysis info = analysisOf(id);
-    if (info.overdue) badges << QStringLiteral("已逾期");
-    if (info.conflict) badges << QStringLiteral("日期冲突");
-    if (!info.blockers.isEmpty() && !doneStatus(info.status)) {
-        const Node *blocker = node(info.blockers.first());
-        if (blocker) badges << QStringLiteral("等待%1").arg(blocker->title);
-    } else if (!info.riskSources.isEmpty() && !info.risk) {
-        badges << QStringLiteral("上游为风险完成");
-    }
-    return badges;
-}
-
 bool Project::inScope(const Node &item, const QString &scope) const {
     if (item.archived || scope.isEmpty()) return false;
     if (scope == QLatin1String("all")) return true;
@@ -330,13 +205,9 @@ QVector<QString> Project::canvasIds(const QString &scope) const {
     return index_.children.value(scope);
 }
 
-bool Project::isExternal(const QString &scope, const QString &id) const {
-    return canvasOf(id) != scope;
-}
-
 bool Project::visibleOnCanvas(const QString &scope, const QString &id) const {
     const auto *item = node(id);
-    return item && !item->archived && !isExternal(scope, id);
+    return item && !item->archived && item->containingCanvas() == scope;
 }
 
 QPointF Project::position(const QString &scope, const QString &id) const {
@@ -347,39 +218,13 @@ std::optional<QPointF> Project::samplePosition(const QString &scope, const QStri
     return layout_.samplePosition(scope, id);
 }
 
-void Project::setPosition(const QString &, const QString &id, const QPointF &pos) {
-    layout_.place(id, pos);
-}
-
-void Project::recordCommand(const QString &label, const char *operation, const QString &context, CommandReplay replay) {
-    commands_.append({label, operation, context, std::move(replay)});
-    emit undoStateChanged();
-}
-
-QString Project::undoText() const {
-    const auto *command = commands_.next(true);
-    return command ? command->label : QString();
-}
-
-QString Project::redoText() const {
-    const auto *command = commands_.next(false);
-    return command ? command->label : QString();
-}
-
-bool Project::undo(QString *error) {
-    return replayCommand(true, error);
-}
-
-bool Project::redo(QString *error) {
-    return replayCommand(false, error);
+void Project::recordCommand(const char *operation, const QString &context, CommandReplay replay) {
+    commands_.append({operation, context, std::move(replay)});
 }
 
 bool Project::replayCommand(bool undoing, QString *error) {
     auto *command = commands_.next(undoing);
     if (!command) return false;
-    const QString previousCanvas = canvas();
-    const auto previousSelection = selection();
-    const auto previousInspection = inspectedId();
     const auto action = undoing ? QLatin1String("project.undo") : QLatin1String("project.redo");
     const auto operation = QLatin1String(command->operation);
     const QString context = command->context;
@@ -392,10 +237,6 @@ bool Project::replayCommand(bool undoing, QString *error) {
     commands_.completed(undoing);
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success command=%2 %3").arg(action, operation, context);
-    emit changed();
-    if (canvas() != previousCanvas || inspectedId() != previousInspection || selection().ids != previousSelection.ids)
-        emit selectionChanged(selectedId());
-    emit undoStateChanged();
     return true;
 }
 
@@ -466,31 +307,26 @@ std::optional<Project::SplitImpact> Project::splitImpact(const QString &parentId
 }
 
 bool Project::moveBranch(const QString &id, const QString &destinationCanvas, const QPointF &targetPosition,
-                         QString *error, std::optional<ListMoveState> listState, bool navigate) {
+                         QString *error, bool navigate) {
     const QString sourceCanvas = canvasOf(id);
     const QPointF sourcePosition = position(sourceCanvas, id);
     const QString context = QStringLiteral("node_id=%1 from_id=%2 to_id=%3").arg(id, sourceCanvas, destinationCanvas);
-    auto apply = [this, id, fromList = listState.has_value(), navigate, changes = StateChanges{}](const QString &target, const QPointF &point,
-                                                     Replay replay, QString *failure) mutable -> const char * {
+    auto apply = [this, id, navigate, changes = StateChanges{}](const QString &target, const QPointF &point,
+                                                              Replay replay, QString *failure) mutable -> const char * {
         const QString previous = canvasOf(id);
         if (const auto rejection = reparent(id, target)) {
             if (failure) *failure = rejection.message;
             return rejection.reason;
         }
         const auto *item = node(id);
-        setPosition(target, id, point);
+        layout_.place(id, point);
         remember(id, Event::Moved, replay, location(previous), location(target));
         normalizeCommand(changes, replay);
-        forgetSelection(previous, id);
-        if (!navigate) return nullptr;
-        browsing_.activePlan = item->planId;
-        // A list move can affect a different layer from the one open in the graph.
-        if (!fromList) browsing_.lastCanvas.insert(browsing_.activePlan, target);
-        if (canvas() == target) {
-            inspectedId_.clear();
+        browsing_.forgetSelection(previous, id);
+        if (navigate) {
+            browsing_.activePlan = item->planId;
+            browsing_.lastCanvas.insert(item->planId, target);
             browsing_.selections.insert(target, {id, {id}});
-        } else {
-            inspectedId_ = id;
         }
         return nullptr;
     };
@@ -499,40 +335,31 @@ bool Project::moveBranch(const QString &id, const QString &destinationCanvas, co
                                               .arg(context, QLatin1String(reason));
         return false;
     }
-    recordCommand(QStringLiteral("移动任务分支"), "branch.move", context,
-                  [this, apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition,
-                   listState = std::move(listState)](bool undoing, QString *failure) mutable {
-        const auto *reason = undoing ? apply(sourceCanvas, sourcePosition, Replay::Undo, failure)
-                                    : apply(destinationCanvas, targetPosition, Replay::Redo, failure);
-        if (!reason && listState) emit listMoveReplayed(undoing ? listState->before : listState->after);
-        return reason;
+    recordCommand("branch.move", context,
+                  [apply = std::move(apply), sourceCanvas, sourcePosition, destinationCanvas, targetPosition]
+                  (bool undoing, QString *failure) mutable {
+        return undoing ? apply(sourceCanvas, sourcePosition, Replay::Undo, failure)
+                       : apply(destinationCanvas, targetPosition, Replay::Redo, failure);
     });
     qCInfo(projectLog).noquote() << QStringLiteral("operation=branch.move result=success %1").arg(context);
-    emit changed();
-    emit selectionChanged(selectedId());
     return true;
 }
 
-void Project::moveNodes(const QString &scope, const QHash<QString, QPointF> &positions, const QString &label) {
+void Project::moveNodes(const QHash<QString, QPointF> &positions) {
     QHash<QString, QPointF> before;
-    QHash<QString, QPointF> after;
+    // The session has already validated all IDs and excluded unchanged positions.
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
-        const Node *item = node(it.key());
-        if (!item || item->archived || (!scope.isEmpty() && isExternal(scope, item->id)) || position(item->containingCanvas(), item->id) == it.value()) continue;
-        before.insert(item->id, position(item->containingCanvas(), item->id));
-        after.insert(item->id, it.value());
-        setPosition(scope, item->id, it.value());
+        before.insert(it.key(), layout_.position(canvasOf(it.key()), it.key()));
+        layout_.place(it.key(), it.value());
     }
-    if (after.isEmpty()) return;
-    const QString context = QStringLiteral("scope_id=%1 node_count=%2").arg(scope, QString::number(after.size()));
-    recordCommand(label, "layout.move", context, [this, scope, before, after](bool undoing, QString *) {
-        const auto &coordinates = undoing ? before : after;
-        for (auto it = coordinates.cbegin(); it != coordinates.cend(); ++it) setPosition(scope, it.key(), it.value());
+    const QString context = QStringLiteral("node_count=%1").arg(positions.size());
+    recordCommand("layout.move", context, [this, before = std::move(before), positions](bool undoing, QString *) {
+        const auto &coordinates = undoing ? before : positions;
+        for (auto it = coordinates.cbegin(); it != coordinates.cend(); ++it) layout_.place(it.key(), it.value());
         return nullptr;
     });
     qCDebug(projectLog).noquote()
         << QStringLiteral("operation=layout.move result=success %1").arg(context);
-    emit changed();
 }
 
 QVector<QString> Project::search(const QString &query, const QString &plan) const {
@@ -545,10 +372,6 @@ QVector<QString> Project::search(const QString &query, const QString &plan) cons
             item.owner.contains(term, Qt::CaseInsensitive)) matches.append(item.id);
     }
     return matches;
-}
-
-QStringList Project::explicitNeighbors(const QString &id) const {
-    return predecessors(id) + successors(id);
 }
 
 QStringList Project::predecessors(const QString &id) const {
@@ -625,9 +448,8 @@ Project::Metrics Project::metrics(const QString &scope) const {
     result.periodStart = today_.addDays(-6);
     result.weekStart = today_.addDays(-((today_.dayOfWeek() + 6) % 7));
     if (scope == QLatin1String("all")) result.scopeTitle = title_;
-    else if (planName(scope) != scope) result.scopeTitle = planName(scope);
+    else if (hasScope(scope)) result.scopeTitle = planName(scope);
     else if (const Node *item = node(scope)) result.scopeTitle = item->title;
-    else result.scopeTitle = scopeTitle();
 
     for (const auto &item : nodes_) {
         const Analysis info = analysisOf(item.id);
@@ -854,7 +676,7 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     StateChanges changes;
     normalizeCommand(changes);
     const auto after = editSnapshot(*item);
-    recordCommand(QStringLiteral("编辑 %1").arg(item->title), "node.edit", QStringLiteral("node_id=%1").arg(id),
+    recordCommand("node.edit", QStringLiteral("node_id=%1").arg(id),
                   [this, id, before, after, changes = std::move(changes)](bool undoing, QString *) mutable -> const char * {
         auto *current = node(id);
         if (!current || current->archived) return "node_not_found";
@@ -882,19 +704,15 @@ bool Project::editNode(const QString &id, const Edit &edit, QString *error) {
     });
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=node.edit result=success node_id=%1").arg(id);
-    emit changed();
     return true;
 }
 
-QString Project::createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
-                            const QString &canvas, const QPointF &point, QString *error, const Edit *defaults,
-                            bool selectCreated) {
+QString Project::createNode(const Edit &fields, const QString &plan, const QString &parent,
+                            const QPointF &point, QString *error) {
     const Node *parentNode = node(parent);
     const char *reason = nullptr;
-    if (title.trimmed().isEmpty()) reason = "empty_title";
+    if (fields.title.trimmed().isEmpty()) reason = "empty_title";
     else if (!hasScope(plan)) reason = "invalid_plan";
-    else if (canvas != (parent.isEmpty() ? plan : parent)) reason = "invalid_scope";
-    else if (kind != QLatin1String("task") && kind != QLatin1String("milestone")) reason = "invalid_node_kind";
     else if (!parent.isEmpty() && (!parentNode || parentNode->archived || parentNode->planId != plan))
         reason = "invalid_parent";
     if (reason) {
@@ -906,23 +724,19 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
 
     Node item;
     item.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    item.title = title.trimmed();
-    item.milestone = kind == QLatin1String("milestone");
+    item.title = fields.title.trimmed();
+    item.milestone = fields.milestone;
     item.planId = plan;
     item.parentId = parent;
-    if (defaults) {
-        item.owner = defaults->owner.trimmed();
-        item.notes = defaults->notes;
-        item.originalDue = defaults->originalDue;
-        item.startDate = defaults->startDate;
-        item.endDate = defaults->endDate;
-        item.followUp = defaults->followUp;
-    } else if (parentNode) {
-        item.owner = parentNode->owner;
-        item.endDate = parentNode->endDate;
-    }
+    item.owner = fields.owner.trimmed();
+    item.notes = fields.notes;
+    item.originalDue = fields.originalDue;
+    item.startDate = fields.startDate;
+    item.endDate = fields.endDate;
+    item.followUp = fields.followUp;
     item.status = QStringLiteral("todo");
-    setPosition(canvas, item.id, point);
+    const QString canvas = item.containingCanvas();
+    layout_.place(item.id, point);
     const QString id = item.id;
     nodes_.append(std::move(item));
     reindex();
@@ -933,13 +747,13 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         qCWarning(projectLog) << "operation=node.create result=rejected reason=invalid_relations";
         return {};
     }
-    remember(id, Event::Created, Replay::None, {}, location(canvas)).text = title.trimmed().toStdString();
+    remember(id, Event::Created, Replay::None, {}, location(canvas)).text = fields.title.trimmed().toStdString();
     StateChanges changes;
     normalizeCommand(changes);
-    recordCommand(QStringLiteral("新建 %1").arg(title.trimmed()), "node.create", QStringLiteral("node_id=%1").arg(id),
-                  [this, id, selectCreated, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
+    recordCommand("node.create", QStringLiteral("node_id=%1").arg(id),
+                  [this, id, changes = std::move(changes)](bool undoing, QString *error) mutable -> const char * {
         Node *item = node(id);
-        if (undoing && (!explicitNeighbors(id).isEmpty() || !canvasIds(id).isEmpty())) {
+        if (undoing && (!predecessors(id).isEmpty() || !successors(id).isEmpty() || !canvasIds(id).isEmpty())) {
             if (error) *error = QStringLiteral("此节点仍有依赖或子任务，无法撤销新建。");
             return "node_has_dependents";
         }
@@ -955,24 +769,16 @@ QString Project::createNode(const QString &title, const QString &kind, const QSt
         if (undoing) remember(id, Event::Archived, replay, place);
         else remember(id, Event::Restored, replay, {}, place);
         normalizeCommand(changes, replay);
-        const QString container = canvasOf(id);
         if (undoing) {
-            forgetSelection(container, id);
-            if (this->canvas() == id) setCanvas(container);
+            const QString container = item->containingCanvas();
+            browsing_.forgetSelection(container, id);
             if (browsing_.lastCanvas.value(item->planId) == id) browsing_.lastCanvas.insert(item->planId, container);
-        } else if (selectCreated) {
-            if (this->canvas() == container) setSelectedId(id);
-            else browsing_.selections.insert(container, {id, {id}});
         }
         return nullptr;
     });
+    const auto kind = fields.milestone ? QLatin1String("milestone") : QLatin1String("task");
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=node.create result=success node_id=%1 kind=%2 plan_id=%3").arg(id, kind, plan);
-    emit changed();
-    if (selectCreated) {
-        if (canvas == this->canvas()) setSelectedId(id);
-        else browsing_.selections.insert(canvas, {id, {id}});
-    }
     return id;
 }
 
@@ -1032,51 +838,13 @@ bool Project::changeDependency(const QString &from, const QString &to, bool pres
                    .arg(QLatin1String(operation), context, QLatin1String(reason));
         return false;
     }
-    recordCommand(present ? QStringLiteral("新增依赖") : QStringLiteral("删除依赖"), operation, context,
+    recordCommand(operation, context,
         [apply = std::move(apply), present](bool undoing, QString *failure) mutable {
             return apply(undoing ? !present : present, undoing ? Replay::Undo : Replay::Redo, failure);
         });
     qCInfo(projectLog).noquote()
         << QStringLiteral("operation=%1 result=success %2").arg(QLatin1String(operation), context);
-    emit changed();
     return true;
-}
-
-Project::StatusResult Project::setStatus(const QString &id, const QString &status, bool force, QStringList *blockers, QString *error) {
-    Node *item = node(id);
-    if (!item || item->archived) {
-        qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=node_not_found").arg(id);
-        return StatusResult::Rejected;
-    }
-    if (logStatus(status) == QLatin1String("other")) {
-        if (error) *error = QStringLiteral("请选择有效的任务状态。");
-        qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=invalid_status").arg(id);
-        return StatusResult::Rejected;
-    }
-    const Analysis info = analysisOf(id);
-    if (!info.leaf) {
-        if (error) *error = QStringLiteral("由子任务汇总。");
-        qCWarning(projectLog).noquote()
-            << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=derived_status").arg(id);
-        return StatusResult::Rejected;
-    }
-    if (status == QLatin1String("done") && !info.blockers.isEmpty() && !force) {
-        if (blockers) *blockers = info.blockers;
-        if (item->status != status) {
-            qCWarning(projectLog).noquote()
-                << QStringLiteral("operation=task.status.change result=rejected node_id=%1 reason=blocked blocker_count=%2")
-                       .arg(id, QString::number(info.blockers.size()));
-        }
-        return StatusResult::Blocked;
-    }
-    const bool risk = force && doneStatus(status) && !info.blockers.isEmpty();
-    if (item->status == status && item->riskAccepted == risk) return StatusResult::Ok;
-    applyStatus(*item, status, risk);
-    normalize();
-    emit changed();
-    return StatusResult::Ok;
 }
 
 void Project::applyStatus(Node &item, const QString &status, bool risk) {
@@ -1135,7 +903,6 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
             << QStringLiteral("operation=effort.record result=success node_id=%1 days=%2")
                    .arg(id, QString::number(effortDays));
     }
-    emit changed();
     return true;
 }
 

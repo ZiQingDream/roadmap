@@ -10,9 +10,6 @@ if(BUILD_TESTING)
     add_subdirectory(tests/api)
 endif()
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-
 option(ROADMAP_BUILD_GUI "Build the Qt desktop workbench" ON)
 set(ROADMAP_QT_COMPONENTS Core)
 if(ROADMAP_BUILD_GUI)
@@ -130,6 +127,8 @@ if(NOT ROADMAP_BUILD_GUI)
     return()
 endif()
 
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/qt)
 add_library(roadmap-ui-qt OBJECT
     ${UI_DIR}/presenter.hpp

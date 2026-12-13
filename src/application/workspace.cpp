@@ -78,7 +78,7 @@ Result<void> ProjectSession::setState(const ViewState &view) {
             return invalidView("cameras");
         cameras[canvasKey(canvas)] = {camera.scale, center};
     }
-    Project::ListFolds folds;
+    ListFolds folds;
     for (const auto &[plan, collapsed] : view.listFolds) {
         if (!model_.hasScope(qt(plan))) return invalidView("listFolds");
         for (const auto &id : collapsed) {
@@ -138,14 +138,14 @@ Result<void> ProjectSession::moveNodes(const std::vector<Placement> &positions, 
         change.tasks.push_back(move.id);
     }
     if (points.isEmpty()) return {};
-    model_.moveNodes({}, points, {});
+    model_.moveNodes(points);
     model_.commands().next(true)->step.action = action;
     publish(std::move(change));
     return {};
 }
 
 namespace {
-void restoreFolds(Project::ListFolds &folds, const QString &plan, const std::vector<TaskId> &collapsed) {
+void restoreFolds(ListFolds &folds, const QString &plan, const std::vector<TaskId> &collapsed) {
     folds.remove(plan);
     for (const auto &id : collapsed) folds[plan].insert(qt(id));
 }
@@ -167,7 +167,7 @@ Result<void> ProjectSession::applyMove(const MoveBranch &request, const QString 
         }
     }
     QString error;
-    if (!model_.moveBranch(qt(request.id), target, point, &error, std::nullopt, request.navigate && !request.listMove))
+    if (!model_.moveBranch(qt(request.id), target, point, &error, request.navigate && !request.listMove))
         return {{ErrorCode::RuleViolation, "invalid_relations", "parent", error.toStdString(), {request.id}}};
     if (request.listMove) {
         model_.commands().next(true)->list = request.listMove;
@@ -224,7 +224,7 @@ Result<void> ProjectSession::replay(bool undoing) {
     if (!command || !command->change)
         return {{ErrorCode::RuleViolation, undoing ? "nothing_to_undo" : "nothing_to_redo"}};
     QString error;
-    if (!(undoing ? model_.undo(&error) : model_.redo(&error)))
+    if (!model_.replayCommand(undoing, &error))
         return {{ErrorCode::RuleViolation, "replay_rejected", {}, error.toStdString(),
                  command->change->tasks, command->change->plans}};
     auto change = *command->change;
