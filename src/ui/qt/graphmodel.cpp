@@ -34,7 +34,7 @@ void GraphModel::sync(const QString &canvas) {
         card.owner = item->owner.isEmpty() ? QStringLiteral("未分配") : item->owner;
         if (card.childCount)
             card.progress = info.total ? QStringLiteral("%1/%2").arg(info.done).arg(info.total) : QStringLiteral("—");
-        node.position = project_.position(canvas_, id);
+        node.position = project_.position(id);
     }
 
     for (const QString &id : ids) {

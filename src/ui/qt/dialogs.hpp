@@ -30,4 +30,4 @@ SearchResult searchNodesDialog(QWidget *parent, WorkbenchPresenter *project, Sea
 void dependencyDialog(QWidget *parent, WorkbenchPresenter *project, const QString &target = {});
 void removeDependencyDialog(QWidget *parent, WorkbenchPresenter *project, const QString &from = {}, const QString &to = {});
 void followDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id);
-bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id, const QStringList &blockers);
+bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id, const std::vector<roadmap::Source> &blockers);

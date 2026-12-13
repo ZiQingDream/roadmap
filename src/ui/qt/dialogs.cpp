@@ -167,7 +167,6 @@ bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const 
 QString createNodeDialog(QWidget *parent, WorkbenchPresenter *project, const QString &kind, const QString &parentId,
                          const QPointF &position) {
     const WorkbenchPresenter::Node *parentNode = project->node(parentId);
-    const QString canvas = parentNode ? parentId : project->scope();
     const QString heading = parentNode ? QStringLiteral("新建子任务") : QStringLiteral("新建任务");
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
@@ -217,7 +216,7 @@ QString createNodeDialog(QWidget *parent, WorkbenchPresenter *project, const QSt
         defaults.owner = owner->text();
         defaults.endDate = endDate->date();
         const auto preset = milestone->isChecked() ? QStringLiteral("milestone") : QStringLiteral("task");
-        id = project->createNode(title->text(), preset, planId, parentId, canvas, position, &error, &defaults,
+        id = project->createNode(title->text(), preset, planId, parentId, position, &error, &defaults,
                                  splitting ? splitting->token : std::string{});
         if (!id.isEmpty()) parts.dialog->accept();
         else showError(parts.dialog, error);
@@ -278,7 +277,7 @@ void followDialog(QWidget *parent, WorkbenchPresenter *project, const QString &i
     delete parts.dialog;
 }
 
-bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id, const QStringList &blockers) {
+bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id, const std::vector<roadmap::Source> &blockers) {
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
     auto *copy = new QLabel(QStringLiteral("「%1」仍在等待以下前置任务。提前完成将放行后续任务，并记录风险来源。")
@@ -286,11 +285,15 @@ bool riskDialog(QWidget *parent, WorkbenchPresenter *project, const QString &id,
     copy->setTextFormat(Qt::PlainText);
     copy->setWordWrap(true);
     form->addWidget(copy);
-    for (const QString &blockerId : blockers) {
+    for (const auto &source : blockers) {
+        const auto blockerId = QString::fromStdString(source.prerequisite.value);
+        const auto owner = QString::fromStdString(source.declaredOn.value);
+        const auto origin = owner == id ? QStringLiteral("直接前置")
+                                        : QStringLiteral("继承自 %1").arg(project->path(owner));
         const auto *blocker = project->node(blockerId);
         if (!blocker) continue;
-        auto *row = new QLabel(QStringLiteral("%1 · %2").arg(project->path(blockerId),
-                               blocker->owner.isEmpty() ? QStringLiteral("未分配跟进人") : blocker->owner), body);
+        auto *row = new QLabel(QStringLiteral("%1 · %2 · %3").arg(project->path(blockerId),
+                               blocker->owner.isEmpty() ? QStringLiteral("未分配跟进人") : blocker->owner, origin), body);
         row->setTextFormat(Qt::PlainText);
         row->setWordWrap(true);
         form->addWidget(row);

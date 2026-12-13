@@ -563,7 +563,7 @@ QPointF GraphView::newNodePosition(const QString &parent) const {
     QPointF point = camera.center - QPointF(kCardWidth, kCardHeight) / 2;
     QVector<QRectF> occupied;
     for (const QString &id : project_->canvasIds(target)) {
-        const auto rect = QRectF(project_->position(target, id), GraphModel::milestoneSize);
+        const auto rect = QRectF(project_->position(id), GraphModel::milestoneSize);
         occupied.append(rect.adjusted(-24, -20, 24, 20));
     }
     auto overlaps = [&](const QPointF &position) {
@@ -623,7 +623,7 @@ void GraphView::arrangeSelection(Qt::Orientation axis, bool distribute) {
         if (axis == Qt::Horizontal) point.setX(first + step * i);
         else point.setY(first + step * i);
     }
-    project_->moveNodes(canvas_, positions, distribute ? roadmap::LayoutAction::Distribute : roadmap::LayoutAction::Align);
+    project_->moveNodes(positions, distribute ? roadmap::LayoutAction::Distribute : roadmap::LayoutAction::Align);
 }
 
 void GraphView::relayout() {
@@ -645,13 +645,13 @@ void GraphView::relayout() {
         const int row = rows[column]++;
         positions.insert(id, {48 + column * (kCardWidth + 72), 72 + row * (kCardHeight + 32)});
     }
-    project_->moveNodes(canvas_, positions, roadmap::LayoutAction::Reflow);
+    project_->moveNodes(positions, roadmap::LayoutAction::Reflow);
 }
 
 bool GraphView::hasSampleLayout() const {
     const auto ids = project_->canvasIds(canvas_);
     return std::any_of(ids.cbegin(), ids.cend(), [this](const QString &id) {
-        return project_->samplePosition(canvas_, id).has_value();
+        return project_->samplePosition(id).has_value();
     });
 }
 
@@ -663,7 +663,7 @@ void GraphView::restoreSampleLayout() {
         return project_->node(id)->milestone ? GraphModel::milestoneSize : GraphModel::taskSize;
     };
     for (const QString &id : project_->canvasIds(canvas_)) {
-        if (const auto point = project_->samplePosition(canvas_, id)) {
+        if (const auto point = project_->samplePosition(id)) {
             positions.insert(id, *point);
             occupied.append(QRectF(*point, sizeOf(id)));
         } else {
@@ -671,14 +671,14 @@ void GraphView::restoreSampleLayout() {
         }
     }
     for (const QString &id : custom) {
-        QPointF point = project_->position(canvas_, id);
+        QPointF point = project_->position(id);
         const QSize size = sizeOf(id);
         while (std::any_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &r) { return r.intersects(QRectF(point, size)); }))
             point.ry() += size.height() + 24;
         occupied.append(QRectF(point, size));
         positions.insert(id, point);
     }
-    project_->moveNodes(canvas_, positions, roadmap::LayoutAction::RestoreSample);
+    project_->moveNodes(positions, roadmap::LayoutAction::RestoreSample);
     fitAll();
 }
 
@@ -1174,7 +1174,7 @@ void GraphView::mouseReleaseEvent(QMouseEvent *event) {
             cancelGesture();
             if (moved) {
                 for (QPointF &point : positions) point += delta;
-                project_->moveNodes(canvas_, positions, roadmap::LayoutAction::Move);
+                project_->moveNodes(positions, roadmap::LayoutAction::Move);
             } else {
                 pendingClick_ = id;
                 clickDelay_.start(QApplication::doubleClickInterval());
