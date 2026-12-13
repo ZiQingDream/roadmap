@@ -1,4 +1,5 @@
 #include "project.hpp"
+#include "effort.hpp"
 
 #include <chrono>
 #include <QDateTime>
@@ -882,7 +883,7 @@ bool Project::recordFollowUp(const QString &id, const QString &result, const QDa
         return reject(QLatin1String("missing_next_date"), QStringLiteral("请填写下次跟进日，或选择暂不安排。"));
     if (effortDays > 0 && !effortDate.isValid())
         return reject(QLatin1String("missing_effort_date"), QStringLiteral("填写投入天数时需要实际发生日。"));
-    if (!std::isfinite(effortDays) || effortDays < 0 || std::fmod(effortDays, 0.5) != 0)
+    if (effortDays != 0 && !roadmap::detail::validEffortDays(effortDays))
         return reject(QLatin1String("invalid_effort_increment"), QStringLiteral("投入以 0.5 天为最小单位。"));
     auto &entry = remember(id, Event::FollowUpRecorded);
     entry.text = result.toStdString();

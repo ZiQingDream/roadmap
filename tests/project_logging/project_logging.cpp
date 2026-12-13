@@ -870,6 +870,39 @@ private slots:
         for (const auto &entry : entries) QVERIFY(!entry.message.contains("private-milestone"));
     }
 
+    void historicalReferencesMustBelongToTheOriginalPlan() {
+        Fixture f;
+        const auto plan = f.plan();
+        const auto parent = f.add(plan, "父任务");
+        const auto task = f.add(plan, "联调", parent);
+        const auto before = f.add(plan, "接口");
+        const auto foreign = f.add(f.plan("平台"), "接口");
+        QVERIFY(f.session->dependencies().addDependency({before, task}));
+        auto risk = f.session->tasks().setStatus(task, Status::Done);
+        QVERIFY(risk.error.impact);
+        QVERIFY(f.session->tasks().setStatus(task, Status::Done, risk.error.impact->token));
+        QVERIFY(f.session->dependencies().removeDependency({before, task}));
+        QVERIFY(f.session->tasks().moveBranch({task, plan}));
+        Document file;
+        QVERIFY(f.session->saveAs(file.path));
+        QVERIFY(f.app->openProject(file.path));
+        const auto saved = QJsonDocument(file.read()).toJson(QJsonDocument::Compact);
+        const auto corrupt = [&](QByteArray key, TaskId id, TaskId replacement) {
+            auto content = saved;
+            const auto field = "\"" + key + "\":\"";
+            content.replace(field + QByteArray::fromStdString(id.value) + '"',
+                            field + QByteArray::fromStdString(replacement.value) + '"');
+            QVERIFY(content != saved);
+            file.write(QJsonDocument::fromJson(content).object());
+            const auto opened = f.app->openProject(file.path);
+            QVERIFY(!opened && opened.error.code == ErrorCode::InvalidDocument);
+        };
+        corrupt("from", before, {"missing"});
+        corrupt("prerequisite", before, foreign);
+        corrupt("declaredOn", task, {"missing"});
+        corrupt("parent", parent, foreign);
+    }
+
     void failureKeepsTheSavedFileAndInMemoryChanges() {
         Fixture f(InitialContent::Sample);
         Document original, candidate;

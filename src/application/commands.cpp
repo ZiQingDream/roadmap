@@ -1,7 +1,7 @@
 #include "session.hpp"
+#include "effort.hpp"
 
 #include <QLoggingCategory>
-#include <cmath>
 #include <string_view>
 
 namespace roadmap::detail {
@@ -253,7 +253,7 @@ Result<void> ProjectSession::recordFollowUp(const RecordFollowUp &request) {
         if (!validDay(request.effort->date))
             return invalid("missing_effort_date", "effort.date", "填写投入天数时需要实际发生日。");
         const auto days = request.effort->days;
-        if (!std::isfinite(days) || days <= 0 || std::fmod(days, 0.5) != 0)
+        if (!validEffortDays(days))
             return invalid("invalid_effort_increment", "effort.days", "投入以 0.5 天为最小单位。");
     }
     const auto effort = request.effort.value_or(Effort{});
