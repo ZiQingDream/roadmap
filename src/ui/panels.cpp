@@ -620,16 +620,20 @@ public:
         connect(milestones_, &QCheckBox::toggled, this, refresh);
     }
 
+    void reset() {
+        QSignalBlocker scopeBlocker(scope_);
+        QSignalBlocker markerBlocker(milestones_);
+        scope_->setCurrentIndex(0);
+        milestones_->setChecked(false);
+    }
+
     void sync() {
         if (canvas_ == project_->canvas()) {
             scope_->setToolTip(project_->path(canvas_));
             return;
         }
         canvas_ = project_->canvas();
-        QSignalBlocker scopeBlocker(scope_);
-        QSignalBlocker markerBlocker(milestones_);
-        scope_->setCurrentIndex(0);
-        milestones_->setChecked(false);
+        reset();
         if (scope_->count() > 1) scope_->removeItem(1);
         if (project_->node(canvas_)) scope_->addItem(QStringLiteral("当前分支"));
         scope_->setToolTip(project_->path(canvas_));
@@ -802,6 +806,11 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
     editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+void TaskListPanel::restoreListFolds(ListFolds folds) {
+    collapsedByPlan_ = std::move(folds);
+    filter_->reset();
 }
 
 QSet<QString> &TaskListPanel::collapsedTasks() {

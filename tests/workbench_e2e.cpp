@@ -286,6 +286,7 @@ class WorkbenchE2E : public QObject {
 private:
 #include "inspector_slots.inc"
 #include "list_slots.inc"
+#include "list_file_slots.inc"
 
 private slots:
     void savesVersionTwoAndRejectsOtherVersions() {

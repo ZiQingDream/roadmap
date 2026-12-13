@@ -614,6 +614,7 @@ void MainWindow::buildToolbar() {
             forwardHistory_.clear();
             canvasPath_.clear();
             detailDock_->hide();
+            list_->restoreListFolds({});
             project_.reset();
             rebuildPlanButtons();
             metrics_->followScope(project_.scope(), true);
@@ -1064,6 +1065,7 @@ void MainWindow::openCanvas() {
     forwardHistory_.clear();
     canvasPath_ = path;
     detailDock_->hide();
+    list_->restoreListFolds(std::move(file.listFolds));
     project_.replaceWith(std::move(*file.project));
     rebuildPlanButtons();
     metrics_->followScope(project_.scope(), true);
@@ -1084,7 +1086,7 @@ bool MainWindow::saveCanvas(bool choosePath) {
     if (path.isEmpty()) return false;
     QString error;
     const auto mode = choosePath ? CanvasFile::SaveMode::SaveAs : CanvasFile::SaveMode::Save;
-    if (!CanvasFile::save(path, project_, graph_->cameras(), &error, mode)) {
+    if (!CanvasFile::save(path, project_, graph_->cameras(), &error, mode, list_->listFolds())) {
         prompt(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
         return false;
     }

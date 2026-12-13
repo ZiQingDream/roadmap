@@ -98,6 +98,9 @@ public:
     void sync();
     void updateSelection();
     void setBranchCollapsed(const QString &id, bool collapsed);
+    using ListFolds = QHash<QString, QSet<QString>>;
+    const ListFolds &listFolds() const { return collapsedByPlan_; }
+    void restoreListFolds(ListFolds folds);
 
 signals:
     void openRequested(const QString &id);
@@ -114,7 +117,7 @@ private:
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
-    QHash<QString, QSet<QString>> collapsedByPlan_;
+    ListFolds collapsedByPlan_;
     int minimumNameWidth_ = 0;
     bool guard_ = false;
 };
