@@ -53,6 +53,40 @@ void childDefaultsAndSplit() {
     child.endDate.reset();
     CHECK(tasks.createTask(child).error.reason == "invalid_date_range");
     CHECK(count == 2);
+    child.startDate.reset();
+    child.owner = "李";
+    const Date earlier{2026, 11, 30};
+    child.endDate.emplace(earlier);
+    const auto overridden = tasks.createTask(child);
+    CHECK(overridden && tasks.editTask({parent, "开发", "赵"}));
+    auto stored = session->query().task(overridden.value).value;
+    CHECK(stored.endDate == earlier && stored.owner == "李");
+    auto original = session->query().task(created.value).value;
+    CHECK(original.endDate == limit && original.owner == "王");
+}
+
+void directAndInheritedWaitingAreIndependent() {
+    auto session = makeMemoryApplication()->createProject().value;
+    auto &tasks = session->tasks();
+    auto &edges = session->dependencies();
+    const auto plan = session->plans().createPlan("发布").value;
+    const auto front = tasks.createTask({plan, "前端"}).value;
+    const auto child = tasks.createTask({plan, "联调", front}).value;
+    const auto api = tasks.createTask({plan, "接口"}).value;
+    const auto current = [&] { return session->query().task(child).value.analysis; };
+    CHECK(edges.addDependency({api, front}) && edges.addDependency({api, child}));
+    CHECK(edges.removeDependency({api, child}));
+    CHECK(current().blockers == std::vector<TaskId>{api});
+    CHECK(edges.removeDependency({api, front}));
+    CHECK(current().blockers.empty());
+    CHECK(session->undoService().undo());
+    auto preview = tasks.setStatus(child, Status::Done);
+    CHECK(!preview && preview.error.impact && preview.error.impact->blockers.size() == 1);
+    CHECK(preview.error.impact->blockers.front().declaredOn == front);
+    CHECK(current().status == Status::Todo);
+    CHECK(tasks.setStatus(child, Status::Done, preview.error.impact->token));
+    CHECK(current().risk && tasks.setStatus(api, Status::Done));
+    CHECK(current().status == Status::Done && current().blockers.empty() && !current().risk);
 }
 
 void inheritedConfirmationAndNotifications() {
@@ -137,6 +171,10 @@ void branchAndDependencyFailuresLeaveNoTraces() {
     CHECK(session->query().task(child).value.parent == api);
     CHECK(session->query().task(front).value.analysis.leaf);
     CHECK(session->query().task(front).value.analysis.blockers == std::vector<TaskId>{api});
+    CHECK(session->undoService().undo());
+    CHECK(session->query().task(child).value.parent == front);
+    CHECK(session->query().task(api).value.analysis.status == Status::Done);
+    CHECK(session->query().task(child).value.analysis.blockers.empty());
 }
 
 void invalidInputAndFollowUps() {
@@ -195,6 +233,7 @@ int staleRiskConfirmation() {
 int main() {
     try {
         childDefaultsAndSplit();
+        directAndInheritedWaitingAreIndependent();
         inheritedConfirmationAndNotifications();
         branchAndDependencyFailuresLeaveNoTraces();
         invalidInputAndFollowUps();
