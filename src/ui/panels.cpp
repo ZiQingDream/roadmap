@@ -673,6 +673,14 @@ public:
 
     bool milestonesOnly() const { return milestones_->isChecked(); }
 
+    void includeTarget(bool inScope, bool matchesMilestones) {
+        // The caller refreshes once after expanding the path in the resulting view.
+        QSignalBlocker scopeBlocker(scope_);
+        QSignalBlocker markerBlocker(milestones_);
+        if (!inScope) scope_->setCurrentIndex(0);
+        if (!matchesMilestones) milestones_->setChecked(false);
+    }
+
     bool accepts(const Project::Node &node) const {
         return !milestonesOnly() || node.milestone;
     }
@@ -863,6 +871,7 @@ void TaskListPanel::reveal(const QString &id) {
         ancestors.insert(task->parentId);
         task = project_->node(task->parentId);
     }
+    filter_->includeTarget(scope == project_->scope() || (task && task->id == scope), matchesMilestoneFilter(id));
     collapsedTasks().subtract(ancestors);
     sync();
     table_->scrollToItem(table_->currentItem(), QAbstractItemView::PositionAtCenter);
