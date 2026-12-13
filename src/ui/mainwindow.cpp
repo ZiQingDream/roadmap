@@ -1265,9 +1265,18 @@ void MainWindow::locate(const QString &id) {
     graph_->setFocus(Qt::OtherFocusReason);
 }
 
+void MainWindow::locateInList(const QString &id) {
+    const auto *node = project_.node(id);
+    if (!node || node->archived || node->planId != project_.scope() || !resolveDraft()) return;
+    setPage(1);
+    inspect(id);
+}
+
 void MainWindow::openSearch() {
-    const QString id = searchNodesDialog(this, &project_);
-    if (!id.isEmpty()) locate(id);
+    const auto result = searchNodesDialog(this, &project_, page_ == 1 ? SearchTarget::TaskList : SearchTarget::Canvas);
+    if (result.id.isEmpty()) return;
+    if (result.target == SearchTarget::TaskList) locateInList(result.id);
+    else locate(result.id);
 }
 
 void MainWindow::visitHistory(bool forward) {

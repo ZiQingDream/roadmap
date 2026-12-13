@@ -496,6 +496,52 @@ private slots:
         QCOMPARE(reopened.findChild<GraphView *>()->selectionCount(), 2);
     }
 
+    void searchDefaultsToTheOriginatingViewAndAllowsAnExplicitDestination() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *graph = window.findChild<GraphView *>();
+        auto *table = window.findChild<QTableWidget *>();
+        const auto task = QStringLiteral("验证回滚步骤");
+        const auto search = [&](const QString &destination, bool doubleClick = false, bool fromTree = false) {
+            withDialog(QStringLiteral("搜索任务"), [&] { click(window, QStringLiteral("搜索节点")); }, [&](QDialog &dialog) {
+                auto *input = dialog.findChild<QLineEdit *>();
+                auto *tree = dialog.findChild<QTreeWidget *>();
+                QVERIFY(input && tree);
+                input->setText(task);
+                QVERIFY(button(dialog, QStringLiteral("在清单中定位")));
+                QVERIFY(button(dialog, QStringLiteral("在图中定位")));
+                QVERIFY(tree->currentItem());
+                if (!destination.isEmpty()) click(dialog, destination);
+                else if (doubleClick) {
+                    const auto point = tree->visualItemRect(tree->currentItem()).center();
+                    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                } else if (fromTree) QTest::keyClick(tree, Qt::Key_Return);
+                else QTest::keyClick(input, Qt::Key_Return);
+            });
+        };
+        click(window, QStringLiteral("任务清单"));
+        search({});
+        QVERIFY(table->isVisible());
+        QCOMPARE(table->currentRow(), rowFor(*table, task));
+        search({}, true);
+        QVERIFY(table->isVisible());
+        search({}, false, true);
+        QVERIFY(table->isVisible());
+        search(QStringLiteral("在图中定位"));
+        QVERIFY(graph->isVisible());
+        QCOMPARE(graph->nodeCount(), 3);
+        search(QStringLiteral("在清单中定位"));
+        QVERIFY(table->isVisible());
+        QCOMPARE(table->currentRow(), rowFor(*table, task));
+        click(window, QStringLiteral("甘特图"));
+        search({});
+        QVERIFY(graph->isVisible());
+        search({}, true);
+        QVERIFY(graph->isVisible());
+        QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), task);
+    }
+
     void dependenciesAndSearchStayInPlan() {
         MainWindow window(Project::InitialContent::Sample);
         show(window);

@@ -21,7 +21,12 @@ QString createPlanDialog(QWidget *parent, Project *project);
 bool confirmMoveSplit(QWidget *parent, const Project &project, const QString &target, const QString &moving);
 QString createNodeDialog(QWidget *parent, Project *project, const QString &kind, const QString &parentId,
                          const QPointF &position);
-QString searchNodesDialog(QWidget *parent, Project *project);
+enum class SearchTarget { Canvas, TaskList };
+struct SearchResult {
+    QString id;
+    SearchTarget target;
+};
+SearchResult searchNodesDialog(QWidget *parent, Project *project, SearchTarget defaultTarget);
 void dependencyDialog(QWidget *parent, Project *project, const QString &target = {});
 void removeDependencyDialog(QWidget *parent, Project *project, const QString &from = {}, const QString &to = {});
 void followDialog(QWidget *parent, Project *project, const QString &id);
