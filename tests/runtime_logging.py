@@ -68,12 +68,12 @@ class RuntimeLoggingTest(unittest.TestCase):
         self.assertEqual(
             check.stdout.splitlines(),
             [
-                "release 3/4 late 0/3",
+                "release 3/6 late 0/3",
                 "platform 1/2 late 1/2",
-                "project 4/6 late 1/5",
+                "project 4/8 late 1/5",
                 "focus M-RELEASE",
                 "platform-follow 1 截止逾期,漏跟进",
-                "release-canvas 5",
+                "release-canvas 4",
             ],
         )
         self.assertIn("INFO [roadmap.app] operation=app.start result=success", check.stderr)
@@ -141,7 +141,7 @@ class RuntimeLoggingTest(unittest.TestCase):
         config_path.write_text("logging: {file: null}\n", encoding="utf-8")
         check = self.launch("--grab", "--config", "--check", "--config", config_path.name)
         self.assertEqual(check.returncode, 0, check.stderr)
-        self.assertIn("release 3/4", check.stdout)
+        self.assertIn("release 3/6", check.stdout)
         self.assertNotIn("operation=app.grab", check.stderr)
         self.assertFalse(self.log_file.exists())
 
@@ -239,7 +239,7 @@ class RuntimeLoggingTest(unittest.TestCase):
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assertIn("ERROR [roadmap.log] operation=log.file result=failed stage=open", check.stderr)
         self.assertNotIn("[roadmap.app]", check.stderr)
-        self.assertIn("release 3/4", check.stdout)
+        self.assertIn("release 3/6", check.stdout)
 
     def test_rotation_failure_keeps_active_log_and_uses_stderr(self):
         config_path = self.directory / "rotation.yaml"

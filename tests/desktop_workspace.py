@@ -179,10 +179,10 @@ def exercise(executable, screenshots):
         directory = Path(temporary)
         canvas_path = directory / "desktop.json"
         canvas_path.write_text(json.dumps({
-            "format": "roadmap-canvas", "version": 1,
+            "format": "roadmap-canvas", "version": 2,
             "project": {"title": "Desktop UI", "plans": [], "nodes": [], "dependencies": [],
-                        "efforts": [], "positions": {}, "expanded": []},
-            "view": {"activeScope": "", "selectedId": "", "cameras": {}},
+                        "efforts": [], "positions": {}},
+            "view": {"activeScope": "", "lastCanvas": {}, "selections": {}, "cameras": {}},
         }), encoding="utf-8")
 
         with launch(executable, directory) as (app, process):
