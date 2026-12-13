@@ -1,5 +1,5 @@
 #include "mainwindow.hpp"
-#include "../logging.hpp"
+#include "logging.hpp"
 
 #include "canvasfile.hpp"
 #include "dialogs.hpp"

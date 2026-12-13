@@ -1,6 +1,6 @@
 #include "canvasfile.hpp"
 #include "historycodec.hpp"
-#include "../logging.hpp"
+#include "logging.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -236,15 +236,11 @@ std::unique_ptr<Project> CanvasFile::decodeProject(const QJsonObject &json, QStr
     return project;
 }
 
-CanvasFile CanvasFile::open(const QString &path, QString *error) {
+CanvasFile CanvasFile::open(const QString &path, QString *error, std::string *reason) {
     LoggingSession::protectFile(path);
-    const auto invalid = [error](const char *phase, const char *reason, const QString &message) -> CanvasFile {
-        qCCritical(canvasLog, "operation=canvas.open result=failed phase=%s reason=%s", phase, reason);
-        fail(error, message);
-        return {};
-    };
     QFile file(path);
     const auto ioFailure = [&](const char *phase) -> CanvasFile {
+        if (reason) *reason = "device_error";
         fileFailure("canvas.open", phase, file, error);
         return {};
     };
@@ -252,6 +248,16 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     const auto data = file.readAll();
     if (file.error() != QFileDevice::NoError) return ioFailure("read");
 
+    return decodeDocument(data, error, reason);
+}
+
+CanvasFile CanvasFile::decodeDocument(const QByteArray &data, QString *error, std::string *failure) {
+    const auto invalid = [error, failure](const char *phase, const char *reason, const QString &message) -> CanvasFile {
+        qCCritical(canvasLog, "operation=canvas.open result=failed phase=%s reason=%s", phase, reason);
+        if (failure) *failure = reason;
+        fail(error, message);
+        return {};
+    };
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError)
@@ -316,7 +322,7 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
         const auto camera = it.value().toObject();
-        GraphView::Camera state;
+        Camera state;
         state.scale = camera.value("scale").toDouble();
         constexpr qreal minimumScale = 1.0 / std::numeric_limits<int>::max();
         if (canvasPlan(project, it.key()).isEmpty() || !(state.scale >= minimumScale && state.scale <= 2.4)
@@ -330,10 +336,21 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
 }
 
 bool CanvasFile::save(const QString &path, const Project &project,
-                      const QHash<QString, GraphView::Camera> &cameras, QString *error, SaveMode mode,
+                      const QHash<QString, Camera> &cameras, QString *error, SaveMode mode,
                       const Project::ListFolds &listFolds) {
     LoggingSession::protectFile(path);
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
+    const auto json = encodeDocument(project, cameras, listFolds);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return fileFailure(operation, "open", file, error);
+    if (file.write(json) != json.size()) return fileFailure(operation, "write", file, error);
+    if (!file.commit()) return fileFailure(operation, "commit", file, error);
+    qCInfo(canvasLog, "operation=%s result=success", operation);
+    return true;
+}
+
+QByteArray CanvasFile::encodeDocument(const Project &project, const QHash<QString, Camera> &cameras,
+                                      const Project::ListFolds &listFolds) {
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it) {
         if (!canvasPlan(project, it.key()).isEmpty())
@@ -360,11 +377,5 @@ bool CanvasFile::save(const QString &path, const Project &project,
                            {"selections", selections}, {"cameras", byScope}, {"listFolds", folds}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
                            {"project", encodeProject(project)}, {"view", view}};
-    const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) return fileFailure(operation, "open", file, error);
-    if (file.write(json) != json.size()) return fileFailure(operation, "write", file, error);
-    if (!file.commit()) return fileFailure(operation, "commit", file, error);
-    qCInfo(canvasLog, "operation=%s result=success", operation);
-    return true;
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
