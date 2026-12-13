@@ -621,7 +621,8 @@ private slots:
         QTest::mouseClick(graph->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(detail->isVisible());
         QVERIFY(QLineF(camera, graph->cameraCenter()).length() < 4.0);
-        QTest::keyClick(graph, Qt::Key_F2);
+        QTRY_VERIFY(graph->hasFocus());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_F2);
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
         QVERIFY(title && title->hasFocus());
         title->clear();
@@ -635,7 +636,8 @@ private slots:
         QCOMPARE(graph->nodeCount(), 3);
         QVERIFY(!detail->isVisible());
         click(window, QStringLiteral("返回上级"));
-        QTest::keyClick(graph, Qt::Key_F2);
+        QCOMPARE(window.focusWidget(), static_cast<QWidget *>(graph));
+        QTest::keyClick(window.focusWidget(), Qt::Key_F2);
         QTRY_VERIFY(title->isVisible());
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -677,12 +679,12 @@ private slots:
         MainWindow window(Project::InitialContent::Sample);
         show(window);
         auto *dock = window.findChild<QDockWidget *>(QStringLiteral("detailDock"));
-        auto *graph = window.findChild<GraphView *>();
-        QVERIFY(dock && graph);
-        QTest::keyClick(graph, Qt::Key_F2);
+        QVERIFY(dock && QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_F2);
         QTRY_VERIFY(dock->isVisible());
-        dock->setFloating(true);
         auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QVERIFY(title && title->hasFocus());
+        dock->setFloating(true);
         QVERIFY(title && title->isVisible());
         title->setText("Draft");
         QAction *reset = nullptr;
@@ -745,7 +747,8 @@ private slots:
         canvasFileDialog(restored, false, path);
         graph = restored.findChild<GraphView *>();
         QCOMPARE(graph->nodeCount(), 4);
-        QTest::keyClick(graph, Qt::Key_F2);
+        QCOMPARE(restored.focusWidget(), static_cast<QWidget *>(graph));
+        QTest::keyClick(restored.focusWidget(), Qt::Key_F2);
         click(restored, QStringLiteral("进入子任务"));
         graph->zoomBy(1.12);
         triggerCommand(restored, QKeySequence::Save);

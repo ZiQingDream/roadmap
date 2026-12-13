@@ -1031,7 +1031,6 @@ void MainWindow::createPlan() {
     openScope(id);
     rebuildPlanButtons();
     setPage(0);
-    graph_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::openCanvas() {
@@ -1251,7 +1250,6 @@ void MainWindow::navigate(const QString &canvas) {
     detailDock_->hide();
     project_.setCanvas(canvas);
     setPage(0);
-    graph_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::locate(const QString &id) {
@@ -1288,7 +1286,7 @@ void MainWindow::visitHistory(bool forward) {
         graph_->setSelected(project_.selectedId());
         graph_->setHighlight(location.highlight);
         graph_->restoreCamera(location.transform, location.center);
-        (page_ == 0 ? static_cast<QWidget *>(graph_) : stack_->currentWidget())->setFocus(Qt::OtherFocusReason);
+        if (page_ != 0) stack_->currentWidget()->setFocus(Qt::OtherFocusReason);
         break;
     }
     refreshPath();
@@ -1303,6 +1301,7 @@ void MainWindow::openScope(const QString &scope) {
     rememberLocation();
     detailDock_->hide();
     project_.setScope(scope);
+    if (page_ == 0) graph_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::setPage(int index) {
@@ -1317,7 +1316,10 @@ void MainWindow::setPage(int index) {
     detail_->setReadOnly(index == 2);
     follow_->setReadOnly(index == 2);
     refreshChrome();
-    if (index == 0 && !project_.scope().isEmpty()) graph_->showReady();
+    if (index == 0 && !project_.scope().isEmpty()) {
+        graph_->showReady();
+        graph_->setFocus(Qt::OtherFocusReason);
+    }
     refreshStatus();
 }
 
@@ -1335,6 +1337,7 @@ void MainWindow::showEvent(QShowEvent *event) {
     laidOut_ = true;
     fitDockWidths();
     resizeDocks({detailDock_, followDock_}, {550, 260}, Qt::Vertical);
+    if (page_ == 0 && !project_.scope().isEmpty()) graph_->setFocus(Qt::OtherFocusReason);
     QTimer::singleShot(0, this, [this] {
         graph_->showReady();
         defaultDocks_ = saveState();
