@@ -972,6 +972,12 @@ void TaskListPanel::setTheme(const Theme &theme) {
 
 void TaskListPanel::sync() {
     filter_->sync();
+    // A filtered move can remove the last child of a normally collapsed parent.
+    for (auto *folds : {&collapsedByPlan_[project_->scope()], &filteredCollapsed_}) {
+        QMutableSetIterator<QString> it(*folds);
+        while (it.hasNext())
+            if (project_->analysisOf(it.next()).leaf) it.remove();
+    }
     // Match across the plan so a task can be located even outside the visible branch.
     milestonePathIds_.clear();
     if (!filter_->milestonesOnly()) {

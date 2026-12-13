@@ -1350,6 +1350,76 @@ private slots:
         QVERIFY(progress().isEmpty());
     }
 
+    void aFormerLeafDoesNotRecoverItsOldFoldWhenItGetsAChildAgain() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        const auto validation = QStringLiteral("系统验证");
+        const auto testing = QStringLiteral("软件测试");
+        Project::Edit marker;
+        marker.title = validation;
+        marker.milestone = true;
+        QVERIFY(tasks.project.editNode(tasks.validation, marker, &tasks.error));
+        QTemporaryDir dir;
+        const auto path = dir.filePath("last-child.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        auto *filter = window.findChild<TaskListPanel *>()->findChild<QCheckBox *>();
+        clickListArrow(*table, testing);
+        QTest::keyClick(filter, Qt::Key_Space);
+        auto *menu = taskMenu(*table, validation);
+        QVERIFY(menu);
+        clickMenuAction(*menu, QStringLiteral("移动到计划顶层"));
+        QTRY_COMPARE_WITH_TIMEOUT(rowFor(*table, testing), -1, 500);
+        menu = taskMenu(*table, validation);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &dialog) {
+            selectTask(dialog.findChild<QTreeWidget *>(), testing);
+            click(dialog, QStringLiteral("确认移动"));
+        });
+        QVERIFY(filter->isChecked());
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.validation)), rowFor(*table, testing) + 1);
+    }
+
+    void cancelledListMoveKeepsTheBranchAndItsFolds() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir dir;
+        const auto path = dir.filePath("cancel-move.json");
+        QVERIFY(CanvasFile::save(path, tasks.project, {}, &tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<QTableWidget *>();
+        const auto testing = QStringLiteral("软件测试");
+        selectRow(*table, QStringLiteral("前端开发"));
+        clickListArrow(*table, testing);
+        auto *menu = taskMenu(*table, testing);
+        QVERIFY(menu);
+        withDialog(QStringLiteral("移动到"), [&] { clickMenuAction(*menu, QStringLiteral("移动到…")); }, [&](QDialog &picker) {
+            auto *tree = picker.findChild<QTreeWidget *>();
+            const auto match = Qt::MatchExactly | Qt::MatchRecursive;
+            const auto children = tree->findItems(QStringLiteral("系统验证"), match);
+            QCOMPARE(children.size(), 1);
+            QVERIFY(children.first()->isDisabled());
+            QCOMPARE(tree->findItems(QStringLiteral("软件开发"), match).size(), 1);
+            selectTask(tree, QStringLiteral("页面设计"));
+            withDialog(QStringLiteral("确认拆分"), [&] { click(picker, QStringLiteral("确认移动")); },
+                       [](QDialog &warning) { click(warning, QStringLiteral("取消")); });
+        });
+        QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), tasks.project.path(tasks.frontend));
+        QCOMPARE(rowFor(*table, tasks.project.path(tasks.testing)), 9);
+        QCOMPARE(rowFor(*table, QStringLiteral("系统验证")), -1);
+        for (auto *action : window.actions())
+            if (action->shortcuts().contains(QKeySequence::Undo)) QVERIFY(!action->isEnabled());
+        QVERIFY(window.close());
+    }
+
     void undoListMoveRestoresTemporaryFoldsWithoutChangingNormalFolds() {
         ReleaseTasks tasks;
         tasks.populate();
