@@ -3,6 +3,7 @@
 #include "project.hpp"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
@@ -77,6 +78,34 @@ private slots:
         QCOMPARE(project.setStatus(tasks.first(), QStringLiteral("todo"), false, nullptr, nullptr), Project::StatusResult::Ok);
         QCOMPARE(project.analysisOf(development).status, QStringLiteral("doing"));
         QCOMPARE(project.setStatus(frontend, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Rejected);
+    }
+
+    void loadDeepHierarchyWithoutDependingOnThreadStackSize() {
+        Project project;
+        const auto plan = project.createPlan("Plan", nullptr);
+        project.createNode("Task", "task", plan, {}, plan, {}, nullptr);
+        auto data = project.toJson();
+        auto task = data.value("nodes").toArray().first().toObject();
+        QJsonArray nodes;
+        QJsonObject positions;
+        QString parent;
+        constexpr int depth = 2500;
+        for (int i = 0; i < depth; ++i) {
+            const QString id = QString::number(i);
+            task["id"] = id;
+            task["parentId"] = parent;
+            if (i == depth - 1) task["status"] = "doing";
+            nodes.append(task);
+            positions[parent.isEmpty() ? plan : parent] = QJsonObject{{id, QJsonObject{{"x", 1}, {"y", 2}}}};
+            parent = id;
+        }
+        data["nodes"] = nodes;
+        data["positions"] = positions;
+        QString error;
+        const auto loaded = Project::fromJson(data, &error);
+        QVERIFY2(loaded, qPrintable(error));
+        QCOMPARE(loaded->analysisOf("0").status, QStringLiteral("doing"));
+        QCOMPARE(loaded->analysisOf("0").total, 1);
     }
 
     void eachCanvasOwnsItsSelectionAndPosition() {

@@ -139,7 +139,7 @@ void Project::setCanvas(const QString &target) {
 QString Project::canvasOf(const QString &id) const {
     const Node *item = node(id);
     if (!item) return {};
-    return item->parentId.isEmpty() ? item->planId : item->parentId;
+    return item->containingCanvas();
 }
 
 QString Project::path(const QString &id) const {
@@ -269,7 +269,7 @@ QString Project::layoutKey(const QString &scope, const QString &id) const {
 QVector<QString> Project::canvasIds(const QString &scope) const {
     QVector<QString> ids;
     for (const auto &item : nodes_) {
-        if (!item.archived && (item.parentId.isEmpty() ? item.planId : item.parentId) == scope)
+        if (!item.archived && item.containingCanvas() == scope)
             ids.push_back(item.id);
     }
     return ids;
@@ -1125,79 +1125,70 @@ void Project::normalize(const QHash<QString, NodeState> *beforeCommand) {
 void Project::rebuild() {
     analysis_.clear();
     conflictEdges_.clear();
-    QHash<QString, QStringList> incoming;
-    QHash<QString, QStringList> children;
-    for (const auto &item : nodes_) incoming.insert(item.id, {});
+    QHash<QString, const Node *> tasks;
+    QHash<QString, QStringList> incoming, dependents;
+    QSet<QString> conflicts;
     for (const auto &item : nodes_) {
-        if (!item.archived && !item.parentId.isEmpty()) children[item.parentId].push_back(item.id);
+        tasks.insert(item.id, &item);
+        analysis_.insert(item.id, {});
     }
-    const auto waits = waitingEdges(nodes_, edges_);
-    for (const auto &edge : waits) incoming[edge.second].push_back(edge.first);
-
+    for (const auto &item : nodes_) {
+        if (item.archived || item.parentId.isEmpty()) continue;
+        analysis_[item.parentId].children.append(item.id);
+        dependents[item.id].append(item.parentId);
+    }
+    for (const auto &edge : waitingEdges(nodes_, edges_)) {
+        incoming[edge.second].append(edge.first);
+        dependents[edge.first].append(edge.second);
+    }
     for (const auto &edge : edges_) {
-        const Node *from = node(edge.first);
-        const Node *to = node(edge.second);
-        if (!from || !to || !from->endDate.isValid() || !to->endDate.isValid()) continue;
-        if (from->endDate > to->endDate) conflictEdges_.insert(pairKey(edge.first, edge.second));
+        const auto *from = tasks.value(edge.first);
+        const auto *to = tasks.value(edge.second);
+        if (from->endDate.isValid() && to->endDate.isValid() && from->endDate > to->endDate) {
+            conflictEdges_.insert(pairKey(edge.first, edge.second));
+            conflicts.insert(edge.first);
+            conflicts.insert(edge.second);
+        }
     }
 
-    QHash<QString, int> state;
-    std::function<Analysis(const QString &)> evaluate = [&](const QString &id) {
-        if (state.value(id) == 2) return analysis_.value(id);
-        if (state.value(id) == 1) return Analysis{};
-        state[id] = 1;
-        const Node *item = node(id);
-        Analysis info;
-        if (!item) return info;
-        info.children = children.value(id);
+    // Validation guarantees a DAG. Evaluate each task once, after all children and
+    // prerequisites, without putting the whole branch on the GUI thread's stack.
+    QHash<QString, int> pending;
+    QVector<QString> ready;
+    for (const auto &item : nodes_) {
+        const int count = analysis_.value(item.id).children.size() + incoming.value(item.id).size();
+        if (count) pending.insert(item.id, count);
+        else ready.append(item.id);
+    }
+    while (!ready.isEmpty()) {
+        const auto id = ready.takeLast();
+        const auto *item = tasks.value(id);
+        auto &info = analysis_[id];
         info.leaf = info.children.isEmpty();
-        int finished = 0;
-        int leaves = 0;
         bool anyStarted = false;
-        for (const QString &child : info.children) {
-            const Analysis childInfo = evaluate(child);
-            leaves += childInfo.leaf ? 1 : childInfo.total;
-            finished += childInfo.leaf ? int(doneStatus(childInfo.status)) : childInfo.done;
-            if (childInfo.status != QLatin1String("todo")) anyStarted = true;
+        for (const auto &child : info.children) {
+            const auto &subtask = analysis_.constFind(child).value();
+            info.total += subtask.leaf ? 1 : subtask.total;
+            info.done += subtask.leaf ? int(doneStatus(subtask.status)) : subtask.done;
+            if (subtask.status != QLatin1String("todo")) anyStarted = true;
         }
-        info.done = finished;
-        info.total = leaves;
-        for (const QString &before : incoming.value(id)) {
-            if (!doneStatus(evaluate(before).status)) info.blockers.push_back(before);
-        }
-        if (!info.leaf) {
-            if (info.done == info.total) info.status = QStringLiteral("done");
-            else if (anyStarted) info.status = QStringLiteral("doing");
-            else info.status = QStringLiteral("todo");
-        } else {
-            info.status = item->status;
+        if (info.leaf) info.status = item->status;
+        else if (info.done == info.total) info.status = QStringLiteral("done");
+        else info.status = anyStarted ? QStringLiteral("doing") : QStringLiteral("todo");
+
+        for (const auto &before : incoming.value(id)) {
+            const auto &prerequisite = analysis_.constFind(before).value();
+            if (!doneStatus(prerequisite.status)) info.blockers.append(before);
+            if (prerequisite.risk && !info.riskSources.contains(before)) info.riskSources.append(before);
+            for (const auto &source : prerequisite.riskSources)
+                if (!info.riskSources.contains(source)) info.riskSources.append(source);
         }
         info.overdue = !item->archived && item->endDate.isValid() && item->endDate < today_ && !doneStatus(info.status);
-        info.conflict = false;
-        for (const QString &edge : conflictEdges_) {
-            const QStringList parts = edge.split(QLatin1Char('>'));
-            if (parts.size() == 2 && (parts[0] == id || parts[1] == id)) info.conflict = true;
-        }
+        info.conflict = conflicts.contains(id);
         info.derivedRisk = !info.leaf || !item->riskAccepted;
         info.risk = !item->archived && doneStatus(info.status) && !info.blockers.isEmpty();
-        analysis_.insert(id, info);
-        state[id] = 2;
-        return info;
-    };
-    for (const auto &item : nodes_) evaluate(item.id);
-
-    QHash<QString, QStringList> sources;
-    for (int pass = 0; pass < nodes_.size(); ++pass) {
-        for (const auto &edge : waits) {
-            if (analysis_.value(edge.first).risk && !sources[edge.second].contains(edge.first))
-                sources[edge.second].push_back(edge.first);
-            for (const QString &source : sources.value(edge.first))
-                if (!sources[edge.second].contains(source)) sources[edge.second].push_back(source);
+        for (const auto &next : dependents.value(id)) {
+            if (--pending[next] == 0) ready.append(next);
         }
-    }
-    for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
-        Analysis info = analysis_.value(it.key());
-        info.riskSources = it.value();
-        analysis_.insert(it.key(), info);
     }
 }

@@ -44,6 +44,8 @@ public:
         bool riskAccepted = false;
         bool archived = false;
         QVector<History> history;
+
+        QString containingCanvas() const { return parentId.isEmpty() ? planId : parentId; }
     };
     struct Analysis {
         QString status;
