@@ -82,7 +82,10 @@ void FollowPanel::updateSelection() {
 void FollowPanel::sync() {
     const int previous = scroll_->verticalScrollBar()->value();
     while (QLayoutItem *item = layout_->takeAt(0)) {
-        delete item->widget();
+        if (auto *widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        }
         delete item;
     }
     const auto rows = project_->followUps(project_->scope());
@@ -124,6 +127,7 @@ void FollowPanel::sync() {
             contents->addWidget(textLabel(meta.join(QStringLiteral(" · ")), 8.5, QFont::Normal, QStringLiteral("muted")), 1, 1, 1, 2);
             contents->setColumnStretch(1, 1);
             summary->setAccessibleName(QStringLiteral("%1，%2，%3").arg(node->title, dateText(row.date), meta.join(QStringLiteral("，"))));
+            summary->setToolTip(project_->path(row.id));
             for (auto *label : summary->findChildren<QLabel *>()) label->setAttribute(Qt::WA_TransparentForMouseEvents);
             rowLayout->addWidget(summary, 1);
             connect(summary, &QPushButton::clicked, this, [this, id = row.id] {
@@ -140,7 +144,7 @@ void FollowPanel::sync() {
                 rowLayout->addWidget(record, 0, Qt::AlignTop);
                 connect(record, &QPushButton::clicked, this, [this, id = row.id] {
                     emit openRequested(id);
-                    emit recordRequested(id);
+                    if (project_->selectedId() == id) emit recordRequested(id);
                 });
             }
             layout_->addWidget(line);
@@ -450,19 +454,67 @@ void DetailPanel::showRelations(QVBoxLayout *layout, const Project::Analysis &in
         connect(add, &QPushButton::clicked, this, [this, id] { emit addDependencyRequested(id); });
         layout->addWidget(add);
     }
-    const auto section = [&](const QString &heading, const QStringList &ids) {
-        layout->addWidget(textLabel(heading, 11, QFont::Medium));
-        if (ids.isEmpty()) layout->addWidget(textLabel(QStringLiteral("无"), 10, QFont::Normal, QStringLiteral("muted")));
-        for (const auto &otherId : ids) {
-            auto *link = makeButton(project_->node(otherId)->title, QStringLiteral("link"), this);
-            connect(link, &QPushButton::clicked, this, [this, otherId] { emit selectRequested(otherId); });
-            layout->addWidget(link);
-        }
+
+    const auto section = [layout](const QString &heading, int count) {
+        layout->addWidget(textLabel(QStringLiteral("%1 · %2").arg(heading).arg(count), 11, QFont::Medium));
     };
-    section(QStringLiteral("自身前置"), project_->predecessors(id));
-    section(QStringLiteral("后续"), project_->successors(id));
-    section(QStringLiteral("直接子任务"), info.children);
-    if (!info.riskSources.isEmpty()) section(QStringLiteral("风险来源"), info.riskSources);
+    const auto row = [&](const QString &otherId, const QString &from = {}, const QString &to = {}) {
+        const auto *other = project_->node(otherId);
+        if (!other || other->archived) return;
+        const auto path = project_->path(otherId);
+        const auto state = project_->analysisOf(otherId);
+        const bool inherited = !to.isEmpty() && to != id && from != id;
+        auto *group = new QWidget;
+        auto *fields = new QVBoxLayout(group);
+        fields->setContentsMargins(5, 0, 0, 4);
+        fields->setSpacing(2);
+        fields->addWidget(textLabel(path, 10.5, QFont::Medium));
+        QStringList summary{project_->statusLabel(otherId), other->owner.isEmpty() ? QStringLiteral("未分配") : other->owner};
+        if (!state.leaf) summary << ratioText(state.done, state.total);
+        if (info.blockers.contains(otherId)) summary << QStringLiteral("阻塞者");
+        fields->addWidget(textLabel(summary.join(QStringLiteral(" · ")), 10, QFont::Normal,
+                                    info.blockers.contains(otherId) ? QStringLiteral("danger") : QStringLiteral("muted")));
+        if (inherited) {
+            fields->addWidget(textLabel(QStringLiteral("继承自 · %1").arg(project_->path(to)),
+                                        9.5, QFont::Normal, QStringLiteral("muted")));
+        }
+        auto *buttons = new QHBoxLayout;
+        const auto locate = [&](const QString &label, const QString &target) {
+            auto *button = makeButton(label, QStringLiteral("link"), group);
+            button->setMinimumHeight(25);
+            button->setAccessibleName(label + QStringLiteral("，") + project_->path(target));
+            connect(button, &QPushButton::clicked, this, [this, target] { emit selectRequested(target); });
+            buttons->addWidget(button);
+        };
+        locate(QStringLiteral("定位"), otherId);
+        if (inherited) locate(QStringLiteral("定位来源"), to);
+        buttons->addStretch();
+        if (!from.isEmpty() && !readOnly_) {
+            auto *remove = makeButton(QStringLiteral("解除依赖"), QStringLiteral("quiet"), group);
+            remove->setMinimumHeight(25);
+            remove->setAccessibleName(QStringLiteral("解除依赖，%1 → %2").arg(project_->path(from), project_->path(to)));
+            remove->setToolTip(remove->accessibleName());
+            connect(remove, &QPushButton::clicked, this, [this, from, to] { emit removeDependencyRequested(from, to); });
+            buttons->addWidget(remove);
+        }
+        fields->addLayout(buttons);
+        layout->addWidget(group);
+    };
+    const auto own = project_->predecessors(id);
+    section(QStringLiteral("自身前置"), own.size());
+    for (const auto &from : own) row(from, from, id);
+    const auto inherited = project_->inheritedPredecessors(id);
+    section(QStringLiteral("继承的前置"), inherited.size());
+    for (const auto &source : inherited) row(source.first, source.first, source.second);
+    const auto next = project_->successors(id);
+    section(QStringLiteral("后续"), next.size());
+    for (const auto &to : next) row(to, id, to);
+    section(QStringLiteral("直接子任务"), info.children.size());
+    for (const auto &child : info.children) row(child);
+    if (!info.riskSources.isEmpty()) {
+        section(QStringLiteral("风险来源"), info.riskSources.size());
+        for (const auto &source : info.riskSources) row(source);
+    }
 }
 
 MetricsPanel::MetricsPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project), theme_(Theme::light()) {
@@ -521,12 +573,62 @@ void MetricsPanel::sync() {
          QStringLiteral("%1 起 · 按实际发生日 · 周一起").arg(dateText(metrics.weekStart)));
 }
 
+class TaskFilter : public QWidget {
+public:
+    TaskFilter(Project *project, const QString &label, QWidget *parent, std::function<void()> refresh)
+        : QWidget(parent), project_(project) {
+        auto *row = new QHBoxLayout(this);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(12);
+        scope_ = new QComboBox(this);
+        scope_->setAccessibleName(label);
+        scope_->addItem(QStringLiteral("整个计划"));
+        milestones_ = new QCheckBox(QStringLiteral("仅里程碑"), this);
+        row->addWidget(scope_);
+        row->addWidget(milestones_);
+        connect(scope_, qOverload<int>(&QComboBox::currentIndexChanged), this, refresh);
+        connect(milestones_, &QCheckBox::toggled, this, refresh);
+    }
+
+    void sync() {
+        // Selecting a row can change the backing canvas. Keep the open view's branch while inspecting its rows.
+        const auto *branch = project_->node(canvas_);
+        if (isVisible() && branch && !branch->archived && branch->planId == project_->scope()) {
+            scope_->setToolTip(project_->path(canvas_));
+            return;
+        }
+        if (canvas_ == project_->canvas()) return;
+        canvas_ = project_->canvas();
+        QSignalBlocker scopeBlocker(scope_);
+        QSignalBlocker markerBlocker(milestones_);
+        scope_->setCurrentIndex(0);
+        milestones_->setChecked(false);
+        if (scope_->count() > 1) scope_->removeItem(1);
+        if (project_->node(canvas_)) scope_->addItem(QStringLiteral("当前分支"));
+        scope_->setToolTip(project_->path(canvas_));
+    }
+
+    QString scope() const {
+        return scope_->currentIndex() == 1 ? canvas_ : project_->scope();
+    }
+
+    bool accepts(const Project::Node &node) const {
+        return !milestones_->isChecked() || node.milestone;
+    }
+
+private:
+    Project *project_;
+    QComboBox *scope_;
+    QCheckBox *milestones_;
+    QString canvas_;
+};
+
 TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent), project_(project) {
     table_ = new QTableWidget(this);
     table_->setAccessibleName(QStringLiteral("任务清单"));
     setFocusProxy(table_);
     table_->setColumnCount(6);
-    table_->setHorizontalHeaderLabels({QStringLiteral("节点名称"), QStringLiteral("计划"), QStringLiteral("状态"),
+    table_->setHorizontalHeaderLabels({QStringLiteral("任务名称"), QStringLiteral("计划"), QStringLiteral("状态"),
                                        QStringLiteral("跟进人"), QStringLiteral("当前日期区间"), QStringLiteral("原定截止日")});
     table_->verticalHeader()->setVisible(false);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -546,11 +648,17 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
     table_->setFont(appFont(10));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    filter_ = new TaskFilter(project_, QStringLiteral("清单范围"), this, [this] { sync(); });
+    filter_->setContentsMargins(12, 8, 12, 0);
+    layout->addWidget(filter_, 0, Qt::AlignLeft);
     layout->addWidget(table_);
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
         if (guard_) return;
         const auto selected = table_->selectedItems();
-        if (!selected.isEmpty()) emit openRequested(selected.first()->data(Qt::UserRole).toString());
+        if (selected.isEmpty()) return;
+        const auto id = selected.first()->data(Qt::UserRole).toString();
+        if (id != project_->selectedId()) emit openRequested(id);
+        if (id != project_->selectedId()) updateSelection();
     });
     const auto edit = [this](int row, int) {
         if (const auto *item = table_->item(row, 0)) emit editRequested(item->data(Qt::UserRole).toString());
@@ -567,13 +675,15 @@ void TaskListPanel::setTheme(const Theme &theme) {
 }
 
 void TaskListPanel::sync() {
+    filter_->sync();
     guard_ = true;
     table_->setRowCount(0);
     int row = 0;
-    for (const QString &id : project_->listIds(project_->scope())) {
+    for (const QString &id : project_->listIds(filter_->scope())) {
         const auto *node = project_->node(id);
+        if (!filter_->accepts(*node)) continue;
         const auto info = project_->analysisOf(id);
-        const auto icon = node->kind == QLatin1String("milestone") ? SketchIcon::Diamond
+        const auto icon = node->milestone ? SketchIcon::Diamond
                         : info.leaf ? SketchIcon::Task : SketchIcon::Folder;
         table_->insertRow(row);
         table_->setRowHeight(row, 45);
@@ -598,6 +708,7 @@ void TaskListPanel::sync() {
             item->setToolTip(item->text());
         }
         status->setToolTip(fullBadges);
+        name->setToolTip(project_->path(id));
         table_->item(row, 4)->setToolTip(dateRangeText(node->startDate, node->endDate));
         table_->item(row, 5)->setToolTip(dateText(node->originalDue));
         ++row;
@@ -630,7 +741,7 @@ QString ganttDate(const QDate &date) {
 }
 
 void drawGanttDependency(QPainter &painter, const QPointF &from, const QPointF &to,
-                         const QColor &color, bool crossingPlans, bool conflict) {
+                         const QColor &color, bool conflict) {
     constexpr qreal gap = 12;
     QPainterPath path(from);
     if (to.x() - from.x() >= 2 * gap) {
@@ -646,7 +757,7 @@ void drawGanttDependency(QPainter &painter, const QPointF &from, const QPointF &
         path.lineTo(to.x() - gap, to.y());
     }
     path.lineTo(to);
-    QPen pen(color, conflict ? 2 : 1.5, crossingPlans ? Qt::DashLine : Qt::SolidLine,
+    QPen pen(color, conflict ? 2 : 1.5, Qt::SolidLine,
              Qt::RoundCap, Qt::RoundJoin);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
@@ -664,7 +775,6 @@ void drawGanttLegend(QPainter &painter, const QRect &bounds, const Theme &theme)
         QPen pen;
     } items[] = {
         {QStringLiteral("依赖"), QPen(theme.link, 1.5)},
-        {QStringLiteral("跨计划"), QPen(theme.cross, 1.5, Qt::DashLine)},
         {QStringLiteral("日期冲突"), QPen(theme.conflict, 2)},
     };
     const QFontMetrics metrics = painter.fontMetrics();
@@ -701,12 +811,13 @@ TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
     modes->setExclusive(true);
     modes->addButton(currentButton_);
     modes->addButton(originalButton_);
-    filterBox_ = new QComboBox(this);
+    const auto fitDates = [this] { fitPending_ = true; update(); };
+    filter_ = new TaskFilter(project_, QStringLiteral("甘特图范围"), this, fitDates);
     auto *fit = makeButton(QStringLiteral("适配"), QStringLiteral("quiet"), this);
     bar->addWidget(currentButton_);
     bar->addWidget(originalButton_);
     bar->addSpacing(12);
-    bar->addWidget(filterBox_);
+    bar->addWidget(filter_);
     bar->addStretch();
     bar->addWidget(fit);
     auto *layout = new QVBoxLayout(this);
@@ -714,7 +825,6 @@ TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
     layout->setSpacing(0);
     layout->addLayout(bar);
     layout->addStretch();
-    const auto fitDates = [this] { fitPending_ = true; update(); };
     connect(currentButton_, &QPushButton::clicked, this, [this, fitDates] {
         if (!original_) return;
         original_ = false;
@@ -725,25 +835,14 @@ TimelinePanel::TimelinePanel(Project *project, QWidget *parent)
         original_ = true;
         fitDates();
     });
-    connect(filterBox_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, fitDates] {
-        filter_ = filterBox_->currentData().toString();
-        fitDates();
-    });
     connect(fit, &QPushButton::clicked, this, fitDates);
 }
 
 void TimelinePanel::setTheme(const Theme &theme) { theme_ = theme; update(); }
 
 void TimelinePanel::sync() {
-    QSignalBlocker blocker(filterBox_);
-    filterBox_->clear();
-    filterBox_->addItem(QStringLiteral("当前范围"), QString());
-    for (const auto &plan : project_->plans()) filterBox_->addItem(plan.second, plan.first);
-    filterBox_->addItem(QStringLiteral("整个项目"), QStringLiteral("all"));
-    const int index = filterBox_->findData(filter_);
-    if (index < 0) filter_.clear();
-    filterBox_->setCurrentIndex(qMax(0, index));
-    const QString scope = filter_.isEmpty() ? project_->scope() : filter_;
+    filter_->sync();
+    const QString scope = filter_->scope();
     if (displayedScope_ != scope) fitPending_ = true;
     displayedScope_ = scope;
     update();
@@ -765,8 +864,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     rows_.clear();
     if (chart.isEmpty()) return;
 
-    const QString scope = filter_.isEmpty() ? project_->scope() : filter_;
-    const QVector<QString> ids = project_->timelineIds(scope);
+    const QVector<QString> ids = project_->timelineIds(filter_->scope());
     QDate minDate;
     QDate maxDate;
     struct Mark {
@@ -778,13 +876,13 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         QPointF startPoint;
         QPointF endPoint;
 
-        bool milestone() const { return node->kind == QLatin1String("milestone"); }
-        bool pending() const { return milestone() && info.status == QLatin1String("pending"); }
+        bool milestone() const { return node->milestone; }
     };
     QVector<Mark> marks;
     marks.reserve(ids.size());
     for (const QString &id : ids) {
         const Project::Node *node = project_->node(id);
+        if (!filter_->accepts(*node)) continue;
         const QDate start = original_ ? QDate() : node->startDate;
         const QDate end = original_ ? node->originalDue : node->endDate;
         if (!start.isValid() && !end.isValid()) continue;
@@ -861,10 +959,8 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         painter.drawText(QRectF(12, top + 4, rail - 24, 20), Qt::AlignVCenter,
                          painter.fontMetrics().elidedText(mark.node->title, Qt::ElideRight, rail - 24));
         QStringList metadata;
-        const QString owner = scope == QLatin1String("all") || mark.node->planId != scope
-            ? project_->planName(mark.node->planId) : mark.node->owner;
-        if (!owner.isEmpty()) metadata << owner;
-        if (mark.pending()) metadata << QStringLiteral("待确认");
+        if (!mark.node->owner.isEmpty()) metadata << mark.node->owner;
+        if (!mark.info.leaf) metadata << ratioText(mark.info.done, mark.info.total);
         if (mark.info.overdue) metadata << QStringLiteral("已逾期");
         if (mark.info.conflict) metadata << QStringLiteral("日期冲突");
         painter.setFont(appFont(10.5));
@@ -923,16 +1019,15 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
             const auto it = byId.constFind(next);
             if (it == byId.cend()) continue;
             const auto &target = marks.at(it.value());
-            const bool cross = mark.node->planId != target.node->planId;
             const bool conflict = project_->edgeConflict(mark.node->id, next);
-            const QColor color = conflict ? theme_.conflict : cross ? theme_.cross : theme_.link;
-            drawGanttDependency(painter, source, QPointF(target.shape.left(), target.startPoint.y()), color, cross, conflict);
+            const QColor color = conflict ? theme_.conflict : theme_.link;
+            drawGanttDependency(painter, source, QPointF(target.shape.left(), target.startPoint.y()), color, conflict);
         }
     }
     for (const Mark &mark : marks) {
         if (!mark.shape.adjusted(-24, -24, 24, 8).intersects(chart)) continue;
         const QColor color = mark.info.conflict ? theme_.conflict : mark.info.overdue ? theme_.danger
-                            : mark.pending() ? theme_.warning : mark.info.status == QLatin1String("done")
+                            : mark.info.status == QLatin1String("done")
                             ? theme_.success : theme_.focus;
         painter.setPen(QPen(color, 2));
         painter.setBrush(color);
@@ -942,7 +1037,6 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
                 painter.drawLine(mark.startPoint, mark.endPoint);
                 painter.drawLine(mark.startPoint - QPointF(0, 5), mark.startPoint + QPointF(0, 5));
             }
-            if (mark.pending()) painter.setBrush(theme_.warningSoft);
             const QPointF center = mark.endPoint;
             QPolygonF diamond;
             diamond << center + QPointF(0, -7) << center + QPointF(7, 0)

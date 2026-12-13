@@ -136,3 +136,122 @@
         QCOMPARE(project.analysisOf(task).status, QStringLiteral("todo"));
         QVERIFY(!project.node(task)->endDate.isValid());
     }
+
+    Q_SLOT void listScopeAndMilestonesDoNotRestrictPlanFollowUps() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Release", &error);
+        const auto branch = project.createNode("Frontend", "task", plan, {}, plan, {}, &error);
+        const auto child = project.createNode("Screen", "milestone", plan, branch, branch, {}, &error);
+        const auto other = project.createNode("Backend", "task", plan, {}, plan, {}, &error);
+        Project::Edit edit;
+        edit.title = "Backend";
+        edit.endDate = project.today().addDays(-1);
+        QVERIFY(project.editNode(other, edit, &error));
+        project.setCanvas(branch);
+        TaskListPanel list(&project);
+        list.sync();
+        list.show();
+        auto *table = list.findChild<QTableWidget *>();
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 3);
+        auto *scope = list.findChild<QComboBox *>();
+        QVERIFY(scope);
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(table->rowCount(), 2);
+        auto *milestones = list.findChild<QCheckBox *>();
+        QVERIFY(milestones);
+        QTest::keyClick(milestones, Qt::Key_Space);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), project.node(child)->title);
+        QCOMPARE(table->item(0, 0)->toolTip(), project.path(child));
+
+        FollowPanel follow(&project);
+        follow.sync();
+        follow.show();
+        QVERIFY(button(follow, QStringLiteral("Backend")));
+        QCOMPARE(project.canvas(), branch);
+    }
+
+    Q_SLOT void timelineFiltersDatedTasksWithoutChangingThem() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Release", &error);
+        Project::Edit dates;
+        dates.endDate = project.today();
+        const auto branch = project.createNode("Frontend", "task", plan, {}, plan, {}, &error, &dates);
+        dates.endDate = project.today().addDays(1);
+        const auto child = project.createNode("Screen", "milestone", plan, branch, branch, {}, &error, &dates);
+        dates.endDate = project.today().addDays(2);
+        const auto outside = project.createNode("Backend", "milestone", plan, {}, plan, {}, &error, &dates);
+        project.setCanvas(branch);
+        TimelinePanel timeline(&project);
+        timeline.resize(900, 560);
+        timeline.sync();
+        timeline.show();
+        QSignalSpy opened(&timeline, &TimelinePanel::openRequested);
+        QSignalSpy changed(&project, &Project::changed);
+        const auto expectRow = [&](Qt::Key key, const QString &id) {
+            timeline.repaint();
+            QApplication::processEvents();
+            QTest::keyClick(&timeline, key);
+            QCOMPARE(opened.size(), 1);
+            QCOMPARE(opened.takeFirst().first().toString(), id);
+        };
+        expectRow(Qt::Key_End, outside);
+        auto *scope = timeline.findChild<QComboBox *>();
+        QVERIFY(scope);
+        choose(*scope, QStringLiteral("当前分支"));
+        expectRow(Qt::Key_Home, branch);
+        expectRow(Qt::Key_End, child);
+        auto *milestones = timeline.findChild<QCheckBox *>();
+        QVERIFY(milestones);
+        QTest::keyClick(milestones, Qt::Key_Space);
+        expectRow(Qt::Key_Home, child);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(project.canvas(), branch);
+    }
+
+    Q_SLOT void dependenciesShowBothSourcesAndLocateThePrerequisiteById() {
+        Project project;
+        QString error;
+        const auto plan = project.createPlan("Plan", &error);
+        const auto parent = project.createNode("Frontend", "task", plan, {}, plan, {}, &error);
+        const auto task = project.createNode("Test", "task", plan, parent, parent, {}, &error);
+        const auto other = project.createNode("Backend", "task", plan, {}, plan, {}, &error);
+        Project::Edit defaults;
+        defaults.owner = "Bob";
+        const auto api = project.createNode("API", "task", plan, other, other, {}, &error, &defaults);
+        QVERIFY(project.addEdge(api, task, &error));
+        QVERIFY(project.addEdge(api, parent, &error));
+        project.setCanvas(parent);
+        project.setSelectedId(task);
+        DetailPanel panel(&project);
+        panel.sync(true);
+        panel.show();
+        auto *tabs = panel.findChild<QTabBar *>();
+        QVERIFY(tabs);
+        QTest::mouseClick(tabs, Qt::LeftButton, Qt::NoModifier, tabs->tabRect(1).center());
+        QCOMPARE(tabs->currentIndex(), 1);
+        QApplication::processEvents();
+        int paths = 0;
+        bool source = false;
+        bool ownerAndStatus = false;
+        for (auto *label : panel.findChildren<QLabel *>()) {
+            if (!label->isVisible()) continue;
+            if (label->text() == project.path(api)) ++paths;
+            if (label->text().contains(project.path(parent)) && label->text().contains(QStringLiteral("继承自"))) source = true;
+            if (label->text().contains("Bob") && label->text().contains(project.statusLabel(api))) ownerAndStatus = true;
+        }
+        QCOMPARE(paths, 2);
+        QVERIFY(source && ownerAndStatus);
+        QSignalSpy located(&panel, &DetailPanel::selectRequested);
+        click(panel, QStringLiteral("定位，") + project.path(api));
+        QCOMPARE(located.size(), 1);
+        QCOMPARE(located.first().first().toString(), api);
+        QSignalSpy removed(&panel, &DetailPanel::removeDependencyRequested);
+        click(panel, QStringLiteral("解除依赖，") + project.path(api) + QStringLiteral(" → ") + project.path(parent));
+        QCOMPARE(removed.size(), 1);
+        QCOMPARE(removed.first().at(0).toString(), api);
+        QCOMPARE(removed.first().at(1).toString(), parent);
+    }
