@@ -8,6 +8,8 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -25,9 +27,12 @@ struct LogEntry {
 };
 
 QList<LogEntry> entries;
+bool failedAtCommit = false;
 
 void capture(QtMsgType level, const QMessageLogContext &context, const QString &message) {
     if (qstrcmp(context.category, "roadmap.project") == 0) entries.append({level, message});
+    if (qstrcmp(context.category, "roadmap.canvas") == 0 && message.contains("phase=commit"))
+        failedAtCommit = true;
 }
 
 bool hasEntry(QtMsgType level, const char *operation, const char *result, const char *context = "") {
@@ -890,6 +895,20 @@ private slots:
         QVERIFY(!failed && failed.error.code == ErrorCode::IoError);
         verify();
         QCOMPARE(candidate.read(), invalid);
+#ifdef Q_OS_WIN
+        // A Windows file handle without delete sharing permits the temporary
+        // write, but prevents the final atomic replacement of the candidate.
+        {
+            std::ifstream reader(std::filesystem::u8path(candidate.path));
+            QVERIFY(reader.is_open());
+            failedAtCommit = false;
+            const auto commit = f.session->saveAs(candidate.path);
+            QVERIFY(!commit && commit.error.code == ErrorCode::IoError);
+            QVERIFY(failedAtCommit);
+            verify();
+            QCOMPARE(candidate.read(), invalid);
+        }
+#endif
         QVERIFY(f.session->saveAs(candidate.path));
         QVERIFY(!f.session->dirty() && f.session->filePath() == candidate.path);
         QCOMPARE(original.read(), before);
