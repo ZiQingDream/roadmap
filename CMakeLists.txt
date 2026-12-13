@@ -121,6 +121,8 @@ target_link_libraries(roadmap-core PUBLIC roadmap-api PRIVATE roadmap-applicatio
 
 if(BUILD_TESTING)
     add_subdirectory(tests/core)
+    add_subdirectory(examples/consumer)
+    add_test(NAME consumer COMMAND roadmap-example)
 endif()
 
 if(NOT ROADMAP_BUILD_GUI)
