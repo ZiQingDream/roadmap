@@ -517,6 +517,243 @@ private slots:
         QCOMPARE(reopened.findChild<GraphView *>()->selectionCount(), 2);
     }
 
+    void searchDefaultsToTheOriginatingViewAndAllowsAnExplicitDestination() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        QTemporaryDir directory;
+        const auto path = directory.filePath("release.json");
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        auto *graph = window.findChild<GraphView *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+        const auto backend = QStringLiteral("发布计划 / 软件开发 / 后端开发 / 联调");
+        enum class Action { FieldReturn, ResultReturn, DoubleClick, List, Canvas };
+        const auto search = [&](Action action, QWidget *destination) {
+            withDialog(QStringLiteral("搜索任务"), [&] { click(window, QStringLiteral("搜索节点")); }, [&](QDialog &dialog) {
+                auto *input = dialog.findChild<QLineEdit *>();
+                auto *tree = dialog.findChild<QTreeWidget *>();
+                QVERIFY(input && tree);
+                input->setText(QStringLiteral("联调"));
+                QCOMPARE(tree->topLevelItemCount(), 2);
+                selectTask(tree, backend);
+                if (action == Action::List) click(dialog, QStringLiteral("在清单中定位"));
+                else if (action == Action::Canvas) click(dialog, QStringLiteral("在图中定位"));
+                else if (action == Action::DoubleClick) {
+                    const auto point = tree->visualItemRect(tree->currentItem()).center();
+                    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                } else if (action == Action::ResultReturn) QTest::keyClick(tree, Qt::Key_Return);
+                else {
+                    input->setFocus();
+                    QTest::keyClick(input, Qt::Key_Return);
+                }
+            });
+            QVERIFY(destination->isVisible());
+            auto *link = button(window, QStringLiteral("父任务"));
+            QVERIFY(link);
+            QCOMPARE(link->toolTip(), backend);
+            if (destination == table) QCOMPARE(table->currentIndex().row(), rowFor(*table, backend));
+            else QCOMPARE(graph->nodeCount(), 3);
+        };
+        click(window, QStringLiteral("任务清单"));
+        search(Action::FieldReturn, table);
+        search(Action::DoubleClick, table);
+        search(Action::ResultReturn, table);
+        search(Action::Canvas, graph);
+        search(Action::DoubleClick, graph);
+        search(Action::ResultReturn, graph);
+        search(Action::List, table);
+        click(window, QStringLiteral("甘特图"));
+        search(Action::FieldReturn, graph);
+        click(window, QStringLiteral("甘特图"));
+        search(Action::DoubleClick, graph);
+        click(window, QStringLiteral("甘特图"));
+        search(Action::List, table);
+    }
+
+    void locateHiddenTaskExpandsAndScrollsOnlyWithinTheActiveBranch() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        for (int i = 0; i < 20; ++i)
+            project.createNode(QString::number(i), "task", tasks.plan, tasks.frontend, tasks.frontend, {}, &tasks.error);
+        project.setCanvas(tasks.frontend);
+        QTemporaryDir directory;
+        const auto path = directory.filePath("scroll.json");
+        QVERIFY2(CanvasFile::save(path, project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        window.resize(1024, 680);
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *scope = list->findChild<QComboBox *>();
+        click(*list, QStringLiteral("全部折叠"));
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(table->model()->rowCount(), 1);
+        table->horizontalScrollBar()->setValue(table->horizontalScrollBar()->maximum());
+        withDialog(QStringLiteral("搜索任务"), [&] { click(window, QStringLiteral("搜索节点")); }, [](QDialog &dialog) {
+            auto *input = dialog.findChild<QLineEdit *>();
+            input->setText("19");
+            QTest::keyClick(input, Qt::Key_Return);
+        });
+        QCOMPARE(scope->currentText(), QStringLiteral("当前分支"));
+        QCOMPARE(table->currentIndex().data().toString(), QStringLiteral("19"));
+        QVERIFY(table->selectionModel()->isSelected(table->currentIndex()));
+        QTRY_VERIFY(table->viewport()->rect().contains(table->visualRect(table->currentIndex()).center()));
+        QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), QStringLiteral("19"));
+        choose(*scope, QStringLiteral("整个计划"));
+        QCOMPARE(table->model()->rowCount(), 2);
+    }
+
+    void listLocationRelaxesOnlyFiltersThatExcludeTheTarget() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        tasks.project.setCanvas(tasks.frontend);
+        QTemporaryDir directory;
+        const auto path = directory.filePath("filtered.json");
+        QVERIFY2(CanvasFile::save(path, tasks.project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *scope = list->findChild<QComboBox *>();
+        auto *filter = list->findChild<QCheckBox *>();
+        const auto branch = QStringLiteral("当前分支");
+        const auto plan = QStringLiteral("整个计划");
+        const auto frontend = QStringLiteral("前端开发");
+        const auto backend = QStringLiteral("后端开发");
+        const auto search = [&](const QString &query, const QString &target) {
+            withDialog(QStringLiteral("搜索任务"), [&] { click(window, QStringLiteral("搜索节点")); }, [&](QDialog &dialog) {
+                dialog.findChild<QLineEdit *>()->setText(query);
+                selectTask(dialog.findChild<QTreeWidget *>(), target);
+                click(dialog, QStringLiteral("在清单中定位"));
+            });
+            QCOMPARE(table->currentIndex().data(Qt::ToolTipRole).toString(), target);
+            QVERIFY(table->selectionModel()->isSelected(table->currentIndex()));
+        };
+        const auto integration = QStringLiteral("发布计划 / 软件开发 / 后端开发 / 联调");
+        selectRow(*table, integration);
+        click(*list, QStringLiteral("全部折叠"));
+        choose(*scope, branch);
+        QTest::keyClick(filter, Qt::Key_Space);
+        clickListArrow(*table, frontend);
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        title->clear();
+        for (const auto &choice : {QStringLiteral("取消"), QStringLiteral("保存")}) {
+            withDialog(QStringLiteral("未保存的属性"), [&] { click(*detail, QStringLiteral("在清单中定位")); },
+                       [&](QDialog &dialog) { click(dialog, choice); });
+            QVERIFY(title->text().isEmpty() && detail->hasDraft());
+            QCOMPARE(scope->currentText(), branch);
+            QVERIFY(filter->isChecked());
+            QCOMPARE(table->model()->rowCount(), 1);
+            QVERIFY(table->selectionModel()->selectedRows().isEmpty());
+        }
+        click(*detail, QStringLiteral("取消"));
+        search(frontend, QStringLiteral("发布计划 / 软件开发 / 前端开发"));
+        QCOMPARE(scope->currentText(), branch);
+        QVERIFY(filter->isChecked());
+        QCOMPARE(table->model()->rowCount(), 1);
+        search(QStringLiteral("前端验收"), QStringLiteral("发布计划 / 软件开发 / 前端开发 / 前端验收"));
+        QCOMPARE(scope->currentText(), branch);
+        QVERIFY(filter->isChecked());
+        search(backend, QStringLiteral("发布计划 / 软件开发 / 后端开发"));
+        QCOMPARE(scope->currentText(), plan);
+        QVERIFY(filter->isChecked());
+        choose(*scope, branch);
+        search(QStringLiteral("联调"), integration);
+        QCOMPARE(scope->currentText(), plan);
+        QVERIFY(!filter->isChecked());
+        QCOMPARE(rowFor(*table, QStringLiteral("页面设计")), -1);
+        QCOMPARE(rowFor(*table, QStringLiteral("系统验证")), -1);
+        click(window, QStringLiteral("画布"));
+        QCOMPARE(window.findChild<GraphView *>()->nodeCount(), 3);
+        click(window, QStringLiteral("任务清单"));
+        choose(*scope, branch);
+        QCOMPARE(rowFor(*table, frontend), 0);
+        QCOMPARE(rowFor(*table, backend), -1);
+    }
+
+    void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
+        MainWindow window(Project::InitialContent::Sample);
+        window.resize(1024, 680);
+        show(window);
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *graph = window.findChild<GraphView *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+        const auto parent = QStringLiteral("发布准备");
+        click(window, QStringLiteral("任务清单"));
+        selectRow(*table, QStringLiteral("核对交付清单"));
+        click(*detail, QStringLiteral("父任务"));
+        click(window, QStringLiteral("甘特图"));
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        QCOMPARE(title->text(), parent);
+        QVERIFY(!title->isEnabled());
+        auto *scroll = detail->findChild<QScrollArea *>();
+        QVERIFY(scroll);
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        QApplication::processEvents();
+        QCOMPARE(window.size(), QSize(1024, 680));
+        for (const auto &label : {QStringLiteral("在清单中定位"), QStringLiteral("在图中定位")}) {
+            auto *target = button(*detail, label);
+            QVERIFY(target && target->visibleRegion().contains(target->rect().center()));
+        }
+        click(*detail, QStringLiteral("在清单中定位"));
+        QVERIFY(table->isVisible() && title->isEnabled());
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, parent));
+        click(window, QStringLiteral("甘特图"));
+        click(*detail, QStringLiteral("在图中定位"));
+        QVERIFY(graph->isVisible() && title->isEnabled());
+        QCOMPARE(title->text(), parent);
+        QCOMPARE(graph->selectionCount(), 1);
+        QCOMPARE(graph->nodeCount(), 4);
+        click(*detail, QStringLiteral("进入子任务"));
+        QCOMPARE(graph->nodeCount(), 3);
+    }
+
+    void protectDraftWhenLocatingTheSameTaskFromDetails() {
+        MainWindow window(Project::InitialContent::Sample);
+        show(window);
+        auto *detail = window.findChild<DetailPanel *>();
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QAbstractItemView *>();
+        auto *graph = window.findChild<GraphView *>();
+        click(window, QStringLiteral("任务清单"));
+        const auto child = QStringLiteral("核对交付清单");
+        selectRow(*table, child);
+        auto *title = propertyField<QLineEdit>(window, QStringLiteral("名称"));
+        for (const auto &action : {QStringLiteral("在图中定位"), QStringLiteral("在清单中定位")}) {
+            const bool fromList = table->isVisible();
+            const auto locate = [&](const QString &answer) {
+                withDialog(QStringLiteral("未保存的属性"), [&] { click(*detail, action); },
+                           [&](QDialog &dialog) { click(dialog, answer); });
+            };
+            const auto camera = graph->cameraCenter();
+            title->setText("Draft");
+            locate(QStringLiteral("取消"));
+            QCOMPARE(title->text(), QStringLiteral("Draft"));
+            QCOMPARE(table->isVisible(), fromList);
+            QCOMPARE(graph->cameraCenter(), camera);
+            title->clear();
+            locate(QStringLiteral("保存"));
+            QVERIFY(title->isVisible() && title->text().isEmpty() && detail->hasDraft());
+            QCOMPARE(table->isVisible(), fromList);
+            QCOMPARE(graph->cameraCenter(), camera);
+            title->setText(fromList ? "Revised" : "Discarded");
+            locate(fromList ? QStringLiteral("保存") : QStringLiteral("放弃修改"));
+            QCOMPARE(title->text(), QStringLiteral("Revised"));
+            QVERIFY(!detail->hasDraft());
+            QCOMPARE(table->isVisible(), !fromList);
+        }
+        QCOMPARE(table->currentIndex().row(), rowFor(*table, "Revised"));
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(rowFor(*table, child) >= 0);
+    }
+
     void browseParentsOutsideTheCurrentBranchAndInReadOnlyGantt() {
         Project project;
         QString error;
