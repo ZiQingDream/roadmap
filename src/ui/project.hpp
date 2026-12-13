@@ -35,7 +35,6 @@ public:
         QString notes;
         QString parentId;
         bool milestone = false;
-        QString kind = QStringLiteral("task");
         QString status;
         QDate originalDue;
         QDate startDate;

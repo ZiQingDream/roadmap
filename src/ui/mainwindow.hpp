@@ -54,9 +54,15 @@ private:
     void refreshStatus();
     void refreshDetailActions();
     void fitDockWidths();
-    void locate(const QString &id, bool switchPlan);
+    void locate(const QString &id);
     void openSearch();
-    void returnToCanvas();
+    bool resolveDraft();
+    void createTask(const QString &kind, const QString &parent, const QPointF &point);
+    void moveTask(const QString &id, const QString &action);
+    void inspect(const QString &id, bool focusName = false);
+    void navigate(const QString &canvas);
+    void refreshPath();
+    void visitHistory(bool forward);
     void createPlan();
     void openCanvas();
     bool saveCanvas(bool choosePath);
@@ -64,14 +70,21 @@ private:
     bool confirmSaveChanges();
 
     struct CanvasLocation {
-        QString scope;
+        QString canvas;
         int page;
         QString id;
         QTransform transform;
         QPointF center;
         QStringList highlight;
     };
+    CanvasLocation currentLocation() const;
+    void rememberLocation();
     QVector<CanvasLocation> canvasHistory_;
+    QVector<CanvasLocation> forwardHistory_;
+    QStringList ancestors_;
+    QPushButton *forwardButton_ = nullptr;
+    QPushButton *upButton_ = nullptr;
+    QPushButton *addChild_ = nullptr;
 
     Project project_;
     QString canvasPath_;

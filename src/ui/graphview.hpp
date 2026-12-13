@@ -76,7 +76,7 @@ signals:
     void selectionCountChanged();
     void nodeCreateRequested(const QString &kind, const QString &parent, const QPointF &point);
     void followRequested(const QString &id);
-    void locateRequested(const QString &id, bool switchPlan);
+    void locateRequested(const QString &id);
     void interactionMessage(const QString &message);
 
 protected:

@@ -5,6 +5,7 @@
 #include "dialogs.hpp"
 #include "graphview.hpp"
 #include "panels.hpp"
+#include "taskpicker.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -23,7 +24,7 @@
 #include <QLoggingCategory>
 #include <QMenu>
 #include <QMenuBar>
-#include <QMessageBox>
+#include <QDialog>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
@@ -169,7 +170,7 @@ class LegendBar : public ThemeHook {
 public:
     explicit LegendBar(QWidget *parent = nullptr) : ThemeHook(parent) {
         setFixedHeight(44);
-        setToolTip(QStringLiteral("任务、里程碑、引用节点／跨计划后续、依赖、跨计划依赖"));
+        setToolTip(QStringLiteral("任务、里程碑、同一画布上的依赖"));
     }
     void apply(const Theme &theme) override { theme_ = theme; update(); }
 
@@ -203,17 +204,8 @@ protected:
             diamond << QPointF(cx, cy - 6) << QPointF(cx + 6, cy) << QPointF(cx, cy + 6) << QPointF(cx - 6, cy);
             painter.drawPolygon(diamond);
         });
-        key(QStringLiteral("引用节点"), [&](int cx, int cy) {
-            painter.setPen(QPen(theme_.reference, 1, Qt::DashLine));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(QRectF(cx - 7, cy - 5, 14, 10), 2, 2);
-        });
         key(QStringLiteral("依赖"), [&](int cx, int cy) {
             painter.setPen(QPen(theme_.link, 1.4));
-            painter.drawLine(cx - 8, cy, cx + 6, cy);
-        });
-        key(QStringLiteral("跨计划"), [&](int cx, int cy) {
-            painter.setPen(QPen(theme_.cross, 1.4, Qt::DashLine));
             painter.drawLine(cx - 8, cy, cx + 6, cy);
         });
     }
@@ -265,6 +257,41 @@ QHBoxLayout *dockHeading(QDockWidget *dock, SketchIcon icon) {
     return layout;
 }
 
+enum class Decision { Cancel, Accept, Discard };
+
+Decision prompt(QWidget *parent, const QString &title, const QString &message,
+                const QString &accept = {}, const QString &discard = {}) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(title);
+    dialog.setMinimumWidth(420);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(20, 16, 20, 16);
+    layout->setSpacing(18);
+    auto *body = new QLabel(message, &dialog);
+    body->setTextFormat(Qt::PlainText);
+    body->setWordWrap(true);
+    body->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(body);
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    layout->addLayout(buttons);
+    const auto add = [&](const QString &text, const QString &role, Decision result) {
+        auto *button = makeButton(text, role, &dialog);
+        buttons->addWidget(button);
+        QObject::connect(button, &QPushButton::clicked, &dialog, [&dialog, result] { dialog.done(int(result)); });
+        return button;
+    };
+    auto *confirm = add(accept.isEmpty() ? QStringLiteral("确定") : accept, QStringLiteral("primary"), Decision::Accept);
+    if (!discard.isEmpty()) add(discard, QStringLiteral("secondary"), Decision::Discard);
+    if (!accept.isEmpty()) {
+        auto *cancel = add(QStringLiteral("取消"), QStringLiteral("quiet"), Decision::Cancel);
+        auto *safe = discard.isEmpty() ? cancel : confirm;
+        safe->setDefault(true);
+        safe->setFocus();
+    }
+    return static_cast<Decision>(dialog.exec());
+}
+
 QString chooseSavePath(QWidget *parent, const QString &title, const QString &suggestion,
                        const QString &filter, const QString &suffix) {
     QFileDialog dialog(parent, title);
@@ -306,12 +333,32 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     heading->addWidget(pageLabel_);
     heading->addWidget(pageTitle_);
     headerLayout->addLayout(heading, 1);
-    backButton_ = makeButton(QStringLiteral("返回原视角"), QStringLiteral("quiet"), header);
-    bindIcon(backButton_, SketchIcon::Back);
+    pageLabel_->setTextFormat(Qt::RichText);
+    pageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    pageLabel_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    connect(pageLabel_, &QLabel::linkActivated, this, [this](const QString &index) {
+        if (index == QStringLiteral("more")) {
+            QMenu menu(this);
+            for (const auto &id : ancestors_)
+                menu.addAction(project_.path(id), this, [this, id] { navigate(id); });
+            menu.exec(pageLabel_->mapToGlobal(pageLabel_->rect().bottomLeft()));
+        } else {
+            navigate(ancestors_.value(index.toInt()));
+        }
+    });
+    backButton_ = iconButton(QStringLiteral("后退"), SketchIcon::Back, header);
     backButton_->setToolTip(QStringLiteral("返回原画布和视角（Alt+←）"));
-    backButton_->hide();
+    forwardButton_ = iconButton(QStringLiteral("前进"), SketchIcon::Arrow, header);
+    forwardButton_->setToolTip(QStringLiteral("前进（Alt+→）"));
+    upButton_ = makeButton(QStringLiteral("上级"), QStringLiteral("quiet"), header);
+    upButton_->setAccessibleName(QStringLiteral("返回上级"));
+    upButton_->setToolTip(QStringLiteral("返回上级画布"));
     headerLayout->addWidget(backButton_);
-    connect(backButton_, &QPushButton::clicked, this, &MainWindow::returnToCanvas);
+    headerLayout->addWidget(forwardButton_);
+    headerLayout->addWidget(upButton_);
+    connect(backButton_, &QPushButton::clicked, this, [this] { visitHistory(false); });
+    connect(forwardButton_, &QPushButton::clicked, this, [this] { visitHistory(true); });
+    connect(upButton_, &QPushButton::clicked, this, [this] { navigate(project_.canvasOf(project_.canvas())); });
 
     graphActions_ = new QWidget(header);
     auto *graphActions = new QHBoxLayout(graphActions_);
@@ -330,15 +377,19 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
     graphLayout->setContentsMargins(0, 0, 0, 0);
     graphLayout->setSpacing(0);
     graph_ = new GraphView(&project_, graphPage);
-    auto *create = createButton_;
-    auto *createMenu = new QMenu(create);
-    create->setMenu(createMenu);
-    createTaskAction_ = createMenu->addAction(QStringLiteral("任务…"), this, [this] {
-        createNodeDialog(this, &project_, QStringLiteral("task"), {}, graph_->newNodePosition());
-    });
-    createMilestoneAction_ = createMenu->addAction(QStringLiteral("里程碑…"), this, [this] {
-        createNodeDialog(this, &project_, QStringLiteral("milestone"), {}, graph_->newNodePosition());
-    });
+    auto *overlay = new QVBoxLayout(graph_->viewport());
+    addChild_ = makeButton(QStringLiteral("新建子任务"), QStringLiteral("primary"), graph_->viewport());
+    bindIcon(addChild_, SketchIcon::Plus);
+    overlay->addWidget(addChild_, 0, Qt::AlignCenter);
+    auto *createMenu = new QMenu(createButton_);
+    createButton_->setMenu(createMenu);
+    const auto createHere = [this](const QString &kind) {
+        const auto parent = project_.canvas() == project_.scope() ? QString() : project_.canvas();
+        createTask(kind, parent, graph_->newNodePosition());
+    };
+    createTaskAction_ = createMenu->addAction(QStringLiteral("任务…"), this, [createHere] { createHere("task"); });
+    createMilestoneAction_ = createMenu->addAction(QStringLiteral("里程碑…"), this, [createHere] { createHere("milestone"); });
+    connect(addChild_, &QPushButton::clicked, createTaskAction_, &QAction::trigger);
     createMenu->addSeparator();
     createMenu->addAction(createPlanAction_);
     auto *addEdge = makeButton(QStringLiteral("新增依赖"), QStringLiteral("secondary"), graphActions_);
@@ -437,82 +488,84 @@ MainWindow::MainWindow(Project::InitialContent content, QWidget *parent)
         timeline_->update();
         refreshStatus();
     });
-    connect(graph_, &GraphView::nodeSelected, &project_, &Project::setSelectedId);
+    graph_->allowChange = [this] { return resolveDraft(); };
+    connect(graph_, &GraphView::nodeSelected, this, [this](const QString &id) { inspect(id); });
+    connect(graph_, &GraphView::enterRequested, this, &MainWindow::navigate);
+    connect(graph_, &GraphView::moveRequested, this, &MainWindow::moveTask);
+    connect(graph_, &GraphView::milestoneRequested, this, [this](const QString &id) {
+        if (!resolveDraft()) return;
+        const auto *task = project_.node(id);
+        if (!task) return;
+        Project::Edit edit{task->title, task->owner, task->notes, task->originalDue, task->startDate,
+                           task->endDate, task->followUp, !task->milestone};
+        QString error;
+        if (!project_.editNode(id, edit, &error)) status_->showMessage(error, 5000);
+    });
     connect(graph_, &GraphView::selectionCountChanged, this, [this, fitSelection] {
         fitSelection->setEnabled(graph_->selectionCount() > 0);
         refreshStatus();
     });
-    connect(graph_, &GraphView::nodeCreateRequested, this, [this](const QString &kind, const QString &parent, const QPointF &point) {
-        createNodeDialog(this, &project_, kind, parent, point);
-    });
-    connect(graph_, &GraphView::followRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
+    connect(graph_, &GraphView::nodeCreateRequested, this, &MainWindow::createTask);
+    const auto recordFollow = [this](const QString &id) {
+        if (resolveDraft()) followDialog(this, &project_, id);
+    };
+    connect(graph_, &GraphView::followRequested, this, recordFollow);
     connect(graph_, &GraphView::locateRequested, this, &MainWindow::locate);
     connect(graph_, &GraphView::interactionMessage, this, [this](const QString &message) {
         status_->showMessage(message, 5000);
     });
-    const auto editNode = [this](const QString &id) {
-        project_.setSelectedId(id);
-        editNodeDialog(this, &project_, id);
-    };
+    const auto editNode = [this](const QString &id) { inspect(id, true); };
     connect(graph_, &GraphView::nodeEditRequested, this, editNode);
     connect(graph_, &GraphView::dependencyAddRequested, this, [this](const QString &from, const QString &to) {
+        if (!resolveDraft()) return;
         QString error;
         if (project_.addEdge(from, to, &error))
             status_->showMessage(QStringLiteral("依赖已添加，可撤销"), 5000);
         else
             status_->showMessage(error, 5000);
     });
-    connect(graph_, &GraphView::dependencyRemoveRequested, this, [this](const QString &from, const QString &to) {
-        removeDependencyDialog(this, &project_, from, to);
-    });
+    const auto removeEdge = [this](const QString &from, const QString &to) {
+        if (resolveDraft()) removeDependencyDialog(this, &project_, from, to);
+    };
+    connect(graph_, &GraphView::dependencyRemoveRequested, this, removeEdge);
     connect(graph_, &GraphView::zoomChanged, this, [this](qreal scale) {
         zoomButton_->setText(QStringLiteral("%1%").arg(qRound(scale * 100)));
         refreshStatus();
     });
-    connect(addEdge, &QPushButton::clicked, this, [this] { dependencyDialog(this, &project_); });
+    connect(addEdge, &QPushButton::clicked, this, [this] { if (resolveDraft()) dependencyDialog(this, &project_); });
     connect(zoomIn, &QPushButton::clicked, this, [this] { graph_->zoomBy(1.12); });
     connect(zoomOut, &QPushButton::clicked, this, [this] { graph_->zoomBy(1 / 1.12); });
     connect(fit, &QPushButton::clicked, graph_, &GraphView::fitAll);
     connect(fitSelection, &QPushButton::clicked, graph_, &GraphView::fitSelection);
     connect(zoomButton_, &QPushButton::clicked, graph_, &GraphView::resetZoom);
 
-    connect(follow_, &FollowPanel::openRequested, &project_, &Project::setSelectedId);
-    connect(follow_, &FollowPanel::recordRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
+    const auto selectTask = [this](const QString &id) { inspect(id); };
+    connect(follow_, &FollowPanel::openRequested, this, selectTask);
+    connect(follow_, &FollowPanel::recordRequested, this, recordFollow);
     connect(detail_, &DetailPanel::subtaskRequested, this, [this](const QString &id) {
-        const auto *node = project_.node(id);
-        if (node) createNodeDialog(this, &project_, QStringLiteral("task"), id, graph_->newNodePosition(id));
+        createTask(QStringLiteral("task"), id, graph_->newNodePosition(id));
     });
-    connect(detail_, &DetailPanel::locateRequested, this, [this](const QString &id) { locate(id, false); });
-    connect(detail_, &DetailPanel::openPlanRequested, this, [this](const QString &id) { locate(id, true); });
-    connect(detail_, &DetailPanel::followRequested, this, [this](const QString &id) { followDialog(this, &project_, id); });
-    connect(detail_, &DetailPanel::confirmRequested, this, [this](const QString &id) {
-        QString error;
-        if (!project_.confirmMilestone(id, &error) && !error.isEmpty())
-            QMessageBox::information(this, QStringLiteral("还不能确认"), error);
+    connect(detail_, &DetailPanel::enterRequested, this, &MainWindow::navigate);
+    connect(detail_, &DetailPanel::locateRequested, this, &MainWindow::locate);
+    connect(detail_, &DetailPanel::followRequested, this, recordFollow);
+    connect(detail_, &DetailPanel::addDependencyRequested, this, [this](const QString &id) {
+        if (resolveDraft()) dependencyDialog(this, &project_, id);
     });
-    connect(detail_, &DetailPanel::statusRequested, this, [this](const QString &id, const QString &status) {
-        QStringList blockers;
-        QString error;
-        const auto result = project_.setStatus(id, status, false, &blockers, &error);
-        if (result == Project::StatusResult::Blocked) riskDialog(this, &project_, id, blockers);
-        else if (result == Project::StatusResult::Rejected) QMessageBox::warning(this, QStringLiteral("无法保存改动"), error);
-    });
-    connect(detail_, &DetailPanel::metricsRequested, this, [this](const QString &id) {
-        metrics_->showMilestone(id);
-        revealMetrics();
-    });
-    connect(detail_, &DetailPanel::selectRequested, &project_, &Project::setSelectedId);
-    connect(list_, &TaskListPanel::openRequested, &project_, &Project::setSelectedId);
+    connect(detail_, &DetailPanel::removeDependencyRequested, this, removeEdge);
+    connect(detail_, &DetailPanel::selectRequested, this, &MainWindow::locate);
+    connect(list_, &TaskListPanel::openRequested, this, selectTask);
     connect(list_, &TaskListPanel::editRequested, this, editNode);
-    connect(timeline_, &TimelinePanel::openRequested, &project_, &Project::setSelectedId);
+    connect(timeline_, &TimelinePanel::openRequested, this, selectTask);
 
     auto *searchShortcut = new QShortcut(QKeySequence::Find, this);
     connect(searchShortcut, &QShortcut::activated, this, &MainWindow::openSearch);
     auto *backShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Left), this);
-    connect(backShortcut, &QShortcut::activated, this, &MainWindow::returnToCanvas);
+    connect(backShortcut, &QShortcut::activated, this, [this] { visitHistory(false); });
+    auto *forwardShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Right), this);
+    connect(forwardShortcut, &QShortcut::activated, this, [this] { visitHistory(true); });
     auto *locateShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this);
     connect(locateShortcut, &QShortcut::activated, this, [this] {
-        if (!project_.selectedId().isEmpty()) locate(project_.selectedId(), false);
+        if (!project_.selectedId().isEmpty()) locate(project_.selectedId());
     });
     auto *fitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
     connect(fitShortcut, &QShortcut::activated, graph_, &GraphView::fitAll);
@@ -545,23 +598,17 @@ void MainWindow::buildToolbar() {
     file->addSeparator();
     file->addAction(QStringLiteral("打开画布…"), this, &MainWindow::openCanvas)->setShortcut(QKeySequence::Open);
     file->addAction(QStringLiteral("保存画布"), this, [this] { saveCanvas(false); })->setShortcut(QKeySequence::Save);
-    file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); })->setShortcut(QKeySequence::SaveAs);
+    file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); })->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
     exportAction_ = file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
     file->addSeparator();
     resetAction_ = file->addAction(QStringLiteral("重置示例"), this, [this] {
-        auto box = new QMessageBox(QMessageBox::Warning, QStringLiteral("重置示例"),
-                                   QStringLiteral("将打开内置示例。尚未保存的任务修改、跟进与投入记录以及画布布局将被清除。"),
-                                   QMessageBox::Cancel, this);
-        auto *confirm = box->addButton(QStringLiteral("确认重置"), QMessageBox::AcceptRole);
-        box->button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
-        box->setDefaultButton(qobject_cast<QPushButton *>(box->button(QMessageBox::Cancel)));
-        box->exec();
-        const bool accepted = box->clickedButton() == confirm;
-        delete box;
-        if (accepted) {
+        if (!confirmSaveChanges()) return;
+        if (prompt(this, QStringLiteral("重置示例"), QStringLiteral("将关闭当前项目，打开内置的产品发布示例。"),
+                   QStringLiteral("确认重置")) == Decision::Accept) {
             canvasHistory_.clear();
-            backButton_->hide();
+            forwardHistory_.clear();
             canvasPath_.clear();
+            detailDock_->hide();
             project_.reset();
             rebuildPlanButtons();
             metrics_->followScope(project_.scope(), true);
@@ -584,6 +631,7 @@ void MainWindow::buildToolbar() {
     redo->setShortcuts(redoKeys);
     redo->setEnabled(false);
     auto replay = [this](bool undoing) {
+        if (!resolveDraft()) return;
         QString error;
         const bool applied = undoing ? project_.undo(&error) : project_.redo(&error);
         if (!applied && !error.isEmpty()) status_->showMessage(error, 5000);
@@ -599,7 +647,7 @@ void MainWindow::buildToolbar() {
         redo->setText(redoText.isEmpty() ? QStringLiteral("重做") : QStringLiteral("重做 %1").arg(redoText));
     });
     edit->addSeparator();
-    edit->addAction(QStringLiteral("删除依赖…"), this, [this] { removeDependencyDialog(this, &project_); });
+    edit->addAction(QStringLiteral("删除依赖…"), this, [this] { if (resolveDraft()) removeDependencyDialog(this, &project_); });
 
     auto *view = menu->addMenu(QStringLiteral("视图"));
     auto *appearance = new QActionGroup(this);
@@ -623,14 +671,14 @@ void MainWindow::buildToolbar() {
 
     auto *help = menu->addMenu(QStringLiteral("帮助"));
     help->addAction(QStringLiteral("画布操作"), this, [this] {
-        QMessageBox::information(this, QStringLiteral("画布操作"),
-            QStringLiteral("左键点击选择节点，Ctrl+单击增减选区，Ctrl+拖动空白处框选。\n"
+        prompt(this, QStringLiteral("画布操作"),
+            QStringLiteral("单击打开属性，双击或点击 › 进入子任务，Ctrl+单击增减选区，Ctrl+拖动空白处框选。\n"
                            "拖动空白处平移，右键打开菜单。滚轮围绕指针缩放。\n"
                            "方向键选择节点，F2 编辑，回车定位，Shift+F10 打开节点菜单。\n"
-                           "Ctrl+F 搜索，Ctrl+0 适配全部，Alt+← 返回跳转前的视角。"));
+                           "Ctrl+F 搜索，Ctrl+0 适配全部，Alt+← / → 后退或前进。"));
     });
     help->addAction(QStringLiteral("关于"), this, [this] {
-        QMessageBox::information(this, QStringLiteral("项目路线图工作台"),
+        prompt(this, QStringLiteral("项目路线图工作台"),
                                  QStringLiteral("当前项目为「%1」。").arg(project_.title()));
     });
 
@@ -801,16 +849,11 @@ void MainWindow::buildDocks() {
     detailDock_->setWidget(detail_);
     detailDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
     auto *detailTitle = dockHeading(detailDock_, SketchIcon::Page);
-    auto *edit = iconButton(QStringLiteral("编辑节点"), SketchIcon::Edit, detailDock_, 27);
-    edit->setObjectName(QStringLiteral("detailEdit"));
     auto *close = iconButton(QStringLiteral("关闭详情"), SketchIcon::Close, detailDock_, 27);
-    close->setObjectName(QStringLiteral("detailClose"));
-    edit->setMinimumHeight(28);
     close->setMinimumHeight(28);
-    detailTitle->addWidget(edit);
     detailTitle->addWidget(close);
-    connect(edit, &QPushButton::clicked, this, [this] { editNodeDialog(this, &project_, project_.selectedId()); });
-    connect(close, &QPushButton::clicked, this, [this] { project_.setSelectedId({}); });
+    connect(close, &QPushButton::clicked, this, [this] { inspect({}); });
+    detailDock_->hide();
 
     follow_ = new FollowPanel(&project_, this);
     followDock_ = new QDockWidget(QStringLiteral("近期跟进"), this);
@@ -930,9 +973,7 @@ void MainWindow::refreshChrome() {
     const bool hasPlan = !project_.scope().isEmpty();
     projectTitle_->setText(project_.title());
     projectTitle_->setToolTip(project_.title());
-    pageTitle_->setText(hasPlan ? scope : project_.title());
-    pageLabel_->setText(page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
-                         : QStringLiteral("计划图"));
+    refreshPath();
     setWindowTitle(QStringLiteral("%1 — 项目路线图工作台")
                        .arg(hasPlan ? project_.title() + QStringLiteral(" — ") + scope : project_.title()));
     for (auto *button : plans_->buttons()) {
@@ -959,9 +1000,7 @@ void MainWindow::refreshChrome() {
 }
 
 void MainWindow::refreshDetailActions() {
-    const bool selected = project_.node(project_.selectedId());
-    detailDock_->findChild<QPushButton *>(QStringLiteral("detailEdit"))->setVisible(selected && page_ != 2);
-    detailDock_->findChild<QPushButton *>(QStringLiteral("detailClose"))->setVisible(selected);
+    if (project_.selectedId().isEmpty()) detailDock_->hide();
 }
 
 void MainWindow::refreshStatus() {
@@ -982,9 +1021,9 @@ void MainWindow::refreshStatus() {
 }
 
 void MainWindow::createPlan() {
+    if (!resolveDraft()) return;
     const QString id = createPlanDialog(this, &project_);
     if (id.isEmpty()) return;
-    project_.setSelectedId({});
     openScope(id);
     rebuildPlanButtons();
     setPage(0);
@@ -994,17 +1033,29 @@ void MainWindow::createPlan() {
 void MainWindow::openCanvas() {
     const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("打开画布"), canvasPath_,
                                                       QStringLiteral("画布文件 (*.json)"));
-    if (path.isEmpty() || !confirmSaveChanges()) return;
+    if (path.isEmpty()) return;
 
+    // Validate the candidate before asking the user to give up any unsaved work.
     QString error;
     auto file = CanvasFile::open(path, &error);
     if (!file.project) {
-        QMessageBox::warning(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
+        prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
         return;
     }
+    const bool maySave = detail_->hasDraft() || savedProject_ != project_.toJson();
+    if (!confirmSaveChanges()) return;
+    // The user may have just saved into the very file they asked to open.
+    if (maySave && QFileInfo(canvasPath_) == QFileInfo(path)) {
+        file = CanvasFile::open(path, &error);
+        if (!file.project) {
+            prompt(this, QStringLiteral("无法打开画布"), QStringLiteral("%1\n%2").arg(path, error));
+            return;
+        }
+    }
     canvasHistory_.clear();
-    backButton_->hide();
+    forwardHistory_.clear();
     canvasPath_ = path;
+    detailDock_->hide();
     project_.replaceWith(std::move(*file.project));
     rebuildPlanButtons();
     metrics_->followScope(project_.scope(), true);
@@ -1015,6 +1066,7 @@ void MainWindow::openCanvas() {
 }
 
 bool MainWindow::saveCanvas(bool choosePath) {
+    if (detail_->hasDraft() && !detail_->submit()) return false;
     QString path = canvasPath_;
     if (choosePath || path.isEmpty()) {
         const QString suggestion = path.isEmpty() ? project_.title() + QStringLiteral(".json") : path;
@@ -1025,7 +1077,7 @@ bool MainWindow::saveCanvas(bool choosePath) {
     QString error;
     const auto mode = choosePath ? CanvasFile::SaveMode::SaveAs : CanvasFile::SaveMode::Save;
     if (!CanvasFile::save(path, project_, graph_->cameras(), &error, mode)) {
-        QMessageBox::warning(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
+        prompt(this, QStringLiteral("无法保存画布"), QStringLiteral("%1\n%2").arg(path, error));
         return false;
     }
     canvasPath_ = path;
@@ -1069,7 +1121,7 @@ void MainWindow::exportCanvas() {
         }
     }
     if (error) {
-        QMessageBox::warning(this, QStringLiteral("无法导出图片"), QStringLiteral("%1\n%2").arg(path, *error));
+        prompt(this, QStringLiteral("无法导出图片"), QStringLiteral("%1\n%2").arg(path, *error));
         return;
     }
     qCInfo(canvasExportLog, "operation=canvas.export_png result=success");
@@ -1077,32 +1129,138 @@ void MainWindow::exportCanvas() {
 }
 
 bool MainWindow::confirmSaveChanges() {
+    if (!resolveDraft()) return false;
     if (savedProject_ == project_.toJson()) return true;
-    QMessageBox box(QMessageBox::Question, QStringLiteral("保存画布"),
-                    QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
-                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
-    box.button(QMessageBox::Save)->setText(QStringLiteral("保存"));
-    box.button(QMessageBox::Discard)->setText(QStringLiteral("放弃更改"));
-    box.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
-    box.setDefaultButton(QMessageBox::Save);
-    const int choice = box.exec();
-    return choice == QMessageBox::Discard || (choice == QMessageBox::Save && saveCanvas(false));
+    const auto choice = prompt(this, QStringLiteral("保存画布"), QStringLiteral("项目数据或布局有未保存的修改。要先保存画布吗？"),
+                               QStringLiteral("保存"), QStringLiteral("放弃更改"));
+    return choice == Decision::Discard || (choice == Decision::Accept && saveCanvas(false));
 }
 
-void MainWindow::locate(const QString &id, bool switchPlan) {
-    const Project::Node *node = project_.node(id);
-    if (!node || node->archived) return;
-    const CanvasLocation original{project_.scope(), page_, project_.selectedId(), graph_->transform(),
-                                  graph_->cameraCenter(), graph_->highlightedIds()};
-    project_.reveal(id);
-    const bool changePlan = (switchPlan && node->planId != project_.scope()) || !project_.visibleOnCanvas(project_.scope(), id);
-    if (changePlan || page_ != 0) {
-        canvasHistory_.append(original);
-        backButton_->show();
+bool MainWindow::resolveDraft() {
+    if (!detail_->hasDraft()) return true;
+    const auto choice = prompt(this, QStringLiteral("未保存的属性"), QStringLiteral("当前任务有尚未提交的修改。要保存这些属性吗？"),
+                               QStringLiteral("保存"), QStringLiteral("放弃修改"));
+    if (choice == Decision::Accept) return detail_->submit();
+    if (choice != Decision::Discard) return false;
+    detail_->discard();
+    return true;
+}
+
+void MainWindow::createTask(const QString &kind, const QString &parent, const QPointF &point) {
+    if (!resolveDraft()) return;
+    const auto id = createNodeDialog(this, &project_, kind, parent, point);
+    if (id.isEmpty()) return;
+    const QString canvas = project_.canvasOf(id);
+    if (canvas != project_.canvas()) navigate(canvas);
+    inspect(id);
+    if (page_ == 0) graph_->centerOnId(id);
+}
+
+void MainWindow::moveTask(const QString &id, const QString &action) {
+    if (!resolveDraft()) return;
+    QString target;
+    if (action == QLatin1String("choose")) target = chooseMoveTarget(this, &project_, id);
+    else if (action == QLatin1String("up")) target = project_.canvasOf(project_.canvas());
+    else if (action == QLatin1String("root")) target = project_.scope();
+    if (target.isEmpty()) return;
+    const auto original = currentLocation();
+    QString error;
+    if (!project_.moveBranch(id, target, graph_->newNodePosition(target), &error)) {
+        prompt(this, QStringLiteral("无法移动任务"), error);
+        return;
     }
-    if (changePlan) project_.setScope(node->planId);
-    setPage(0);
+    canvasHistory_.append(original);
+    forwardHistory_.clear();
+    project_.setCanvas(target);
+    inspect(id);
+    graph_->centerOnId(id);
+    refreshPath();
+    status_->showMessage(QStringLiteral("已移动到 %1，可撤销").arg(project_.path(target)), 5000);
+}
+
+void MainWindow::inspect(const QString &id, bool focusName) {
+    if (id != project_.selectedId() && !resolveDraft()) {
+        list_->updateSelection();
+        follow_->updateSelection();
+        return;
+    }
+    if (!id.isEmpty() && project_.canvasOf(id) != project_.canvas()) {
+        rememberLocation();
+        project_.setCanvas(project_.canvasOf(id));
+    }
     project_.setSelectedId(id);
+    if (id.isEmpty()) {
+        detailDock_->hide();
+        return;
+    }
+    const bool opening = detailDock_->isHidden();
+    detailDock_->show();
+    if (opening && !detailDock_->isFloating()) {
+        resizeDocks({detailDock_, followDock_}, {550, 240}, Qt::Vertical);
+    }
+    if (focusName) detail_->focusName();
+}
+
+MainWindow::CanvasLocation MainWindow::currentLocation() const {
+    return {project_.canvas(), page_, project_.selectedId(), graph_->transform(),
+            graph_->cameraCenter(), graph_->highlightedIds()};
+}
+
+void MainWindow::rememberLocation() {
+    if (!project_.canvas().isEmpty()) canvasHistory_.append(currentLocation());
+    forwardHistory_.clear();
+}
+
+void MainWindow::refreshPath() {
+    const QString canvas = project_.canvas();
+    const auto *owner = project_.node(canvas);
+    const bool inside = page_ == 0 && owner;
+    backButton_->setVisible(!canvasHistory_.isEmpty());
+    forwardButton_->setVisible(!forwardHistory_.isEmpty());
+    upButton_->setVisible(inside);
+    addChild_->setVisible(inside && project_.canvasIds(canvas).isEmpty());
+    pageTitle_->setText(inside ? owner->title : canvas.isEmpty() ? project_.title() : project_.scopeTitle());
+    pageTitle_->setToolTip(project_.path(canvas));
+    ancestors_.clear();
+    if (!inside) {
+        pageLabel_->setText(page_ == 1 ? QStringLiteral("任务清单") : page_ == 2 ? QStringLiteral("甘特图")
+                             : QStringLiteral("计划图"));
+        pageLabel_->setToolTip({});
+        return;
+    }
+    for (auto id = project_.canvasOf(canvas); !id.isEmpty(); id = project_.canvasOf(id))
+        ancestors_.prepend(id);
+    QStringList links;
+    for (int i = 0; i < ancestors_.size(); ++i) {
+        if (i > 0 && i + 1 < ancestors_.size()) {
+            if (i == 1) links << QStringLiteral("<a href='more'>…</a>");
+            continue;
+        }
+        const auto *task = project_.node(ancestors_[i]);
+        const auto title = task ? task->title : project_.scopeTitle();
+        links << QStringLiteral("<a href='%1'>%2</a>").arg(i)
+                     .arg(pageLabel_->fontMetrics().elidedText(title, Qt::ElideRight, compact_ ? 65 : 125).toHtmlEscaped());
+    }
+    pageLabel_->setText(links.join(QStringLiteral(" / ")));
+    pageLabel_->setToolTip(project_.path(canvas));
+}
+
+void MainWindow::navigate(const QString &canvas) {
+    if (canvas.isEmpty() || !resolveDraft()) return;
+    if (canvas != project_.canvas() || page_ != 0) rememberLocation();
+    detailDock_->hide();
+    project_.setCanvas(canvas);
+    setPage(0);
+    graph_->setFocus(Qt::OtherFocusReason);
+}
+
+void MainWindow::locate(const QString &id) {
+    const auto *node = project_.node(id);
+    if (!node || node->archived || !resolveDraft()) return;
+    if (project_.canvasOf(id) != project_.canvas() || page_ != 0) rememberLocation();
+    project_.setCanvas(project_.canvasOf(id));
+    setPage(0);
+    inspect(id);
     graph_->setSelected(id);
     graph_->setHighlight(project_.explicitNeighbors(id));
     graph_->centerOnId(id);
@@ -1111,30 +1269,52 @@ void MainWindow::locate(const QString &id, bool switchPlan) {
 
 void MainWindow::openSearch() {
     const QString id = searchNodesDialog(this, &project_);
-    if (!id.isEmpty()) locate(id, false);
+    if (!id.isEmpty()) locate(id);
 }
 
-void MainWindow::returnToCanvas() {
-    if (canvasHistory_.isEmpty()) return;
-    const CanvasLocation location = canvasHistory_.takeLast();
-    backButton_->setVisible(!canvasHistory_.isEmpty());
-    project_.setScope(location.scope);
-    const auto *node = project_.node(location.id);
-    project_.setSelectedId(node && !node->archived ? location.id : QString());
-    graph_->setSelected(project_.selectedId());
-    graph_->setHighlight(location.highlight);
-    graph_->restoreCamera(location.transform, location.center);
-    setPage(location.page);
-    stack_->currentWidget()->setFocus(Qt::OtherFocusReason);
-    if (location.page == 0) graph_->setFocus(Qt::OtherFocusReason);
+void MainWindow::visitHistory(bool forward) {
+    auto &source = forward ? forwardHistory_ : canvasHistory_;
+    auto &destination = forward ? canvasHistory_ : forwardHistory_;
+    if (source.isEmpty() || !resolveDraft()) return;
+    while (!source.isEmpty()) {
+        const auto location = source.takeLast();
+        const auto *owner = project_.node(location.canvas);
+        if (!project_.hasScope(location.canvas) && (!owner || owner->archived)) continue;
+        destination.append(currentLocation());
+        detailDock_->hide();
+        project_.setCanvas(location.canvas);
+        const auto *node = project_.node(location.id);
+        project_.setSelectedId(node && !node->archived && project_.canvasOf(location.id) == location.canvas
+                               ? location.id : QString());
+        setPage(location.page);
+        graph_->setSelected(project_.selectedId());
+        graph_->setHighlight(location.highlight);
+        graph_->restoreCamera(location.transform, location.center);
+        (page_ == 0 ? static_cast<QWidget *>(graph_) : stack_->currentWidget())->setFocus(Qt::OtherFocusReason);
+        break;
+    }
+    refreshPath();
 }
 
 void MainWindow::openScope(const QString &scope) {
-    if (!scope.isEmpty()) project_.setScope(scope);
+    if (!project_.hasScope(scope) || scope == project_.scope()) return;
+    if (!resolveDraft()) {
+        refreshChrome();
+        return;
+    }
+    rememberLocation();
+    detailDock_->hide();
+    project_.setScope(scope);
 }
 
 void MainWindow::setPage(int index) {
     if (!pages_->button(index)) return;
+    if (index != page_ && !resolveDraft()) {
+        pages_->button(page_)->setChecked(true);
+        return;
+    }
+    if (index == 1 && page_ != index) list_->sync();
+    if (index == 2 && page_ != index) timeline_->sync();
     page_ = index;
     detail_->setReadOnly(index == 2);
     follow_->setReadOnly(index == 2);
@@ -1181,5 +1361,5 @@ void MainWindow::fitDockWidths() {
         dock->widget()->layout()->setContentsMargins(inset, detail ? 8 : 1, inset, detail ? 2 : 0);
     }
     resizeDocks({planDock_}, {compact_ ? 161 : 195}, Qt::Horizontal);
-    if (!detailDock_->isFloating()) resizeDocks({detailDock_}, {compact_ ? 260 : 307}, Qt::Horizontal);
+    if (!followDock_->isFloating()) resizeDocks({followDock_}, {compact_ ? 290 : 335}, Qt::Horizontal);
 }

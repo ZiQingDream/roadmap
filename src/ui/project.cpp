@@ -71,26 +71,26 @@ void Project::loadSample() {
     auto add = [this](Node node) { nodes_.push_back(std::move(node)); };
 
     add({QStringLiteral("T-PACK"), QStringLiteral("发布准备"), QStringLiteral("release"), QStringLiteral("陈晨"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), {}, day(-7), {}, {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("todo"), {}, day(-7), {}, {}, {}, false, false, {}});
     add({QStringLiteral("T-CHECK"), QStringLiteral("核对交付清单"), QStringLiteral("release"), QStringLiteral("陈晨"),
-         {}, QStringLiteral("T-PACK"), false, QStringLiteral("task"), QStringLiteral("done"),
+         {}, QStringLiteral("T-PACK"), false, QStringLiteral("done"),
          day(-3), day(-7), day(-3), {}, day(-4), false, false, {}});
     add({QStringLiteral("T-ROLL"), QStringLiteral("验证回滚步骤"), QStringLiteral("release"), QStringLiteral("李明"),
-         {}, QStringLiteral("T-PACK"), false, QStringLiteral("task"), QStringLiteral("done"),
+         {}, QStringLiteral("T-PACK"), false, QStringLiteral("done"),
          day(-2), day(-2), day(-2), {}, day(-2), false, false, {}});
     add({QStringLiteral("T-NOTE"), QStringLiteral("整理发布说明"), QStringLiteral("release"), QStringLiteral("周岚"),
-         {}, QStringLiteral("T-PACK"), false, QStringLiteral("task"), QStringLiteral("done"),
+         {}, QStringLiteral("T-PACK"), false, QStringLiteral("done"),
          day(-1), {}, day(-1), {}, day(-1), false, false, {}});
     add({QStringLiteral("M-RELEASE"), QStringLiteral("发布验收"), QStringLiteral("release"), QStringLiteral("周岚"),
-         {}, {}, true, QStringLiteral("task"), QStringLiteral("todo"), day(1), {}, day(1), {}, {}, false, false, {}});
+         {}, {}, true, QStringLiteral("todo"), day(1), {}, day(1), {}, {}, false, false, {}});
     add({QStringLiteral("T-LAUNCH"), QStringLiteral("上线准备"), QStringLiteral("release"), QStringLiteral("李明"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("todo"), day(2), day(1), day(2), {}, {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("todo"), day(2), day(1), day(2), {}, {}, false, false, {}});
     add({QStringLiteral("M-SIGN"), QStringLiteral("客户签收"), QStringLiteral("release"), QStringLiteral("周岚"),
-         {}, {}, true, QStringLiteral("task"), QStringLiteral("todo"), day(4), {}, day(4), {}, {}, false, false, {}});
+         {}, {}, true, QStringLiteral("todo"), day(4), {}, day(4), {}, {}, false, false, {}});
     add({QStringLiteral("T-MATERIAL"), QStringLiteral("提交评审材料"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("done"), day(-3), day(-5), day(-3), {}, day(-3), false, false, {}});
+         {}, {}, {}, QStringLiteral("done"), day(-3), day(-5), day(-3), {}, day(-3), false, false, {}});
     add({QStringLiteral("T-SEC"), QStringLiteral("安全评审"), QStringLiteral("platform"), QStringLiteral("王宇"),
-         {}, {}, {}, QStringLiteral("task"), QStringLiteral("doing"), day(-2), day(-2), day(-1), day(-1), {}, false, false, {}});
+         {}, {}, {}, QStringLiteral("doing"), day(-2), day(-2), day(-1), day(-1), {}, false, false, {}});
 
     edges_ = {{QStringLiteral("T-MATERIAL"), QStringLiteral("T-SEC")},
               {QStringLiteral("T-CHECK"), QStringLiteral("M-RELEASE")},

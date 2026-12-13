@@ -874,7 +874,7 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
             emit moveRequested(id, QStringLiteral("root"));
         })->setEnabled(nested);
         menu->addSeparator();
-        menu->addAction(QStringLiteral("在图中定位"), this, [this, id = card.id] { emit locateRequested(id, false); });
+        menu->addAction(QStringLiteral("在图中定位"), this, [this, id = card.id] { emit locateRequested(id); });
         menu->addAction(QStringLiteral("查看前置"), this, [this, id = card.id] { showDependencies(id, true); });
         menu->addAction(QStringLiteral("查看后续"), this, [this, id = card.id] { showDependencies(id, false); });
     } else if (!keyboard) {
@@ -887,9 +887,9 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
             const auto &to = model_->card(id.inNodeId);
             auto *actions = menu->addMenu(QStringLiteral("%1 → %2").arg(from.title, to.title));
             actions->addAction(QStringLiteral("定位前置：%1").arg(from.title), this,
-                               [this, id = from.id] { emit locateRequested(id, false); });
+                               [this, id = from.id] { emit locateRequested(id); });
             actions->addAction(QStringLiteral("定位后续：%1").arg(to.title), this,
-                               [this, id = to.id] { emit locateRequested(id, false); });
+                               [this, id = to.id] { emit locateRequested(id); });
             addDialogAction(actions, QStringLiteral("删除依赖…"),
                             [this, from = from.id, to = to.id] { emit dependencyRemoveRequested(from, to); });
         }
@@ -950,7 +950,7 @@ void GraphView::keyPressEvent(QKeyEvent *event) {
         break;
     case Qt::Key_Return:
     case Qt::Key_Enter:
-        if (!id.isEmpty()) emit locateRequested(id, false);
+        if (!id.isEmpty()) emit locateRequested(id);
         break;
     case Qt::Key_Menu:
         showContextMenu(viewport()->rect().center(), true);

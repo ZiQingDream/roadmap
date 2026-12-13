@@ -660,6 +660,12 @@ TaskListPanel::TaskListPanel(Project *project, QWidget *parent) : QWidget(parent
         if (id != project_->selectedId()) emit openRequested(id);
         if (id != project_->selectedId()) updateSelection();
     });
+    // Clicking an already selected row should reopen the inspector after undo, navigation or file load.
+    connect(table_, &QTableWidget::cellClicked, this, [this](int row, int) {
+        const auto *item = table_->item(row, 0);
+        if (item && item->isSelected() && item->data(Qt::UserRole).toString() == project_->selectedId())
+            emit openRequested(project_->selectedId());
+    });
     const auto edit = [this](int row, int) {
         if (const auto *item = table_->item(row, 0)) emit editRequested(item->data(Qt::UserRole).toString());
     };

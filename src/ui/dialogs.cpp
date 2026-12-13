@@ -134,6 +134,9 @@ QString createNodeDialog(QWidget *parent, Project *project, const QString &kind,
     name->setBuddy(title);
     form->addWidget(name);
     form->addWidget(title);
+    auto *milestone = new QCheckBox(QStringLiteral("标记为里程碑"), body);
+    milestone->setChecked(kind == QLatin1String("milestone"));
+    form->addWidget(milestone);
     auto *plan = new QComboBox(body);
     for (const auto &item : project->plans()) plan->addItem(item.second, item.first);
     const QString planId = parentNode ? parentNode->planId : project->scope();
@@ -203,7 +206,8 @@ QString createNodeDialog(QWidget *parent, Project *project, const QString &kind,
         Project::Edit defaults;
         defaults.owner = owner->text();
         defaults.endDate = endDate->date();
-        id = project->createNode(title->text(), kind, planId, parentId, canvas, position, &error, &defaults);
+        const auto preset = milestone->isChecked() ? QStringLiteral("milestone") : QStringLiteral("task");
+        id = project->createNode(title->text(), preset, planId, parentId, canvas, position, &error, &defaults);
         if (!id.isEmpty()) parts.dialog->accept();
         else showError(parts.dialog, error);
     });

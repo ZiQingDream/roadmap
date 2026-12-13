@@ -93,6 +93,8 @@ add_library(roadmap-workbench-ui OBJECT
     ${UI_DIR}/panels.cpp
     ${UI_DIR}/dialogs.hpp
     ${UI_DIR}/dialogs.cpp
+    ${UI_DIR}/taskpicker.hpp
+    ${UI_DIR}/taskpicker.cpp
     ${UI_DIR}/mainwindow.hpp
     ${UI_DIR}/mainwindow.cpp
 )

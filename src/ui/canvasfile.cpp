@@ -17,8 +17,8 @@ namespace {
 Q_LOGGING_CATEGORY(canvasLog, "roadmap.canvas")
 
 constexpr auto format = "roadmap-canvas";
-constexpr int version = 1;
-const QLatin1String legacyOverview("all");
+constexpr int version = 2;
+
 
 constexpr struct {
     const char *key;
@@ -26,7 +26,7 @@ constexpr struct {
 } nodeStrings[] = {
     {"id", &Project::Node::id}, {"title", &Project::Node::title}, {"planId", &Project::Node::planId},
     {"owner", &Project::Node::owner}, {"notes", &Project::Node::notes}, {"parentId", &Project::Node::parentId},
-    {"milestoneId", &Project::Node::milestoneId}, {"kind", &Project::Node::kind}, {"status", &Project::Node::status},
+    {"status", &Project::Node::status},
 };
 
 constexpr struct {
@@ -76,14 +76,14 @@ bool readPoint(const QJsonValue &value, QPointF &point) {
 }
 
 bool validId(const QString &id) {
-    return !id.trimmed().isEmpty() && id != legacyOverview && !id.contains(QLatin1Char('|')) && !id.contains(QLatin1Char('>'));
+    return !id.trimmed().isEmpty() && id != QLatin1String("all") && !id.contains(QLatin1Char('|')) && !id.contains(QLatin1Char('>'));
 }
 
 QJsonObject writeNode(const Project::Node &node) {
     QJsonArray history;
     for (const auto &entry : node.history)
         history.append(QJsonObject{{"message", entry.message}, {"at", entry.at.toUTC().toString(Qt::ISODateWithMs)}});
-    QJsonObject object{{"riskAccepted", node.riskAccepted}, {"archived", node.archived}, {"history", history}};
+    QJsonObject object{{"milestone", node.milestone}, {"riskAccepted", node.riskAccepted}, {"archived", node.archived}, {"history", history}};
     for (const auto &field : nodeStrings) object.insert(QLatin1String(field.key), node.*field.field);
     for (const auto &field : nodeDates) object.insert(QLatin1String(field.key), writeDate(node.*field.field));
     return object;
@@ -100,11 +100,10 @@ bool readNode(const QJsonObject &object, Project::Node &node) {
     }
     if (!validId(node.id) || node.title.trimmed().isEmpty()) return false;
     if (node.startDate.isValid() && node.endDate.isValid() && node.startDate > node.endDate) return false;
-    const bool task = node.kind == QLatin1String("task")
-        && (node.status == QLatin1String("todo") || node.status == QLatin1String("doing") || node.status == QLatin1String("done"));
-    const bool milestone = node.kind == QLatin1String("milestone")
-        && (node.status == QLatin1String("pending") || node.status == QLatin1String("confirmed"));
-    if (!task && !milestone) return false;
+    const auto milestone = object.value("milestone");
+    if (!milestone.isBool() || (node.status != QLatin1String("todo") && node.status != QLatin1String("doing")
+                                && node.status != QLatin1String("done"))) return false;
+    node.milestone = milestone.toBool();
 
     const auto riskAccepted = object.value("riskAccepted");
     const auto archived = object.value("archived");
@@ -122,6 +121,17 @@ bool readNode(const QJsonObject &object, Project::Node &node) {
     return true;
 }
 
+QString canvasPlan(const Project &project, const QString &canvas) {
+    if (project.hasScope(canvas)) return canvas;
+    const auto *parent = project.node(canvas);
+    return parent && !parent->archived ? parent->planId : QString{};
+}
+
+bool validSelection(const Project &project, const QString &canvas, const QString &id) {
+    const auto *node = project.node(id);
+    return node && !node->archived && project.canvasOf(id) == canvas;
+}
+
 }  // namespace
 
 QJsonObject Project::toJson() const {
@@ -132,7 +142,8 @@ QJsonObject Project::toJson() const {
     QHash<QString, QJsonObject> positions;
     for (const auto &node : nodes_) {
         nodes.append(writeNode(node));
-        positions[node.planId].insert(node.id, writePoint(position(node.planId, node.id)));
+        const auto &canvas = node.parentId.isEmpty() ? node.planId : node.parentId;
+        positions[canvas].insert(node.id, writePoint(position(canvas, node.id)));
     }
     QJsonObject layouts;
     for (auto it = positions.cbegin(); it != positions.cend(); ++it) layouts.insert(it.key(), it.value());
@@ -142,10 +153,8 @@ QJsonObject Project::toJson() const {
     QJsonArray efforts;
     for (const auto &effort : efforts_)
         efforts.append(QJsonObject{{"nodeId", effort.nodeId}, {"date", writeDate(effort.date)}, {"days", effort.days}});
-    QStringList expanded = expanded_.values();
-    expanded.sort(Qt::CaseSensitive);
     return {{"title", title_}, {"plans", plans}, {"nodes", nodes}, {"dependencies", dependencies},
-            {"efforts", efforts}, {"positions", layouts}, {"expanded", QJsonArray::fromStringList(expanded)}};
+            {"efforts", efforts}, {"positions", layouts}};
 }
 
 std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *error) {
@@ -155,7 +164,7 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
     };
     const auto title = json.value("title").toString();
     if (title.trimmed().isEmpty()) return invalid(QStringLiteral("项目名称为空。"));
-    for (const char *key : {"plans", "nodes", "dependencies", "efforts", "expanded"}) {
+    for (const char *key : {"plans", "nodes", "dependencies", "efforts"}) {
         if (!json.value(QLatin1String(key)).isArray())
             return invalid(QStringLiteral("项目字段 %1 应为数组。").arg(QLatin1String(key)));
     }
@@ -188,36 +197,11 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
 
     QHash<QString, const Node *> byId;
     for (const Node &node : std::as_const(project->nodes_)) byId.insert(node.id, &node);
-    for (const Node &node : std::as_const(project->nodes_)) {
-        if (!node.parentId.isEmpty()) {
-            const Node *parent = byId.value(node.parentId);
-            if (!parent || parent->kind != QLatin1String("task") || node.kind != QLatin1String("task")
-                || parent->planId != node.planId || (!node.archived && parent->archived))
-                return invalid(QStringLiteral("节点 %1 的父任务无效。").arg(node.id));
-        }
-        if (!node.milestoneId.isEmpty()) {
-            const Node *milestone = byId.value(node.milestoneId);
-            if (!milestone || milestone->kind != QLatin1String("milestone") || node.kind != QLatin1String("task")
-                || (!node.archived && milestone->archived))
-                return invalid(QStringLiteral("节点 %1 的所属里程碑无效。").arg(node.id));
-        }
-    }
-
     for (const QJsonValue &value : json.value("dependencies").toArray()) {
-        const auto object = value.toObject();
-        const auto from = byId.value(object.value("from").toString());
-        const auto to = byId.value(object.value("to").toString());
-        if (!from || !to || from->archived || to->archived || project->edges_.contains({from->id, to->id}))
-            return invalid(QStringLiteral("项目包含无效或重复的显式依赖。"));
-        project->edges_.append({from->id, to->id});
+        const auto edge = value.toObject();
+        project->edges_.append({edge.value("from").toString(), edge.value("to").toString()});
     }
-    auto constraints = project->constraintEdges({}, {});
-    for (const Node &node : std::as_const(project->nodes_)) {
-        if (node.archived && !node.parentId.isEmpty()) constraints.append({node.id, node.parentId});
-    }
-    QStringList cycle;
-    if (project->introducesCycle(constraints, &cycle))
-        return invalid(QStringLiteral("项目包含循环关系：%1。").arg(cycle.join(QStringLiteral(" → "))));
+    if (!project->validateRelations(error)) return {};
 
     for (const QJsonValue &value : json.value("efforts").toArray()) {
         const auto object = value.toObject();
@@ -229,25 +213,22 @@ std::unique_ptr<Project> Project::fromJson(const QJsonObject &json, QString *err
             return invalid(QStringLiteral("项目包含无效的投入记录。"));
         project->efforts_.append(std::move(effort));
     }
-    for (const QJsonValue &value : json.value("expanded").toArray()) {
-        const QString id = value.toString();
-        if (!byId.contains(id)) return invalid(QStringLiteral("折叠状态引用了未知节点：%1。").arg(id));
-        project->expanded_.insert(id);
-    }
+    QSet<QString> placed;
     const auto positions = json.value("positions").toObject();
     for (auto scope = positions.begin(); scope != positions.end(); ++scope) {
-        if (scope.key() == legacyOverview) continue;
-        if (!project->hasScope(scope.key()) || !scope.value().isObject())
+        if ((!planIds.contains(scope.key()) && !byId.contains(scope.key())) || !scope.value().isObject())
             return invalid(QStringLiteral("画布 %1 的坐标格式不正确。").arg(scope.key()));
         const auto points = scope.value().toObject();
         for (auto point = points.begin(); point != points.end(); ++point) {
             const Node *node = byId.value(point.key());
             QPointF position;
-            if (!node || project->isExternal(scope.key(), node->id) || !readPoint(point.value(), position))
+            if (!node || (node->parentId.isEmpty() ? node->planId : node->parentId) != scope.key() || !readPoint(point.value(), position))
                 return invalid(QStringLiteral("画布 %1 上节点 %2 的坐标无效。").arg(scope.key(), point.key()));
+            placed.insert(node->id);
             project->setPosition(scope.key(), node->id, position);
         }
     }
+    if (placed != nodeIds) return invalid(QStringLiteral("缺少任务在所属画布上的坐标。"));
     project->rebuild();
     return project;
 }
@@ -277,7 +258,7 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     if (root.value("format").toString() != QLatin1String(format))
         return invalid("validate", "unsupported_format", QStringLiteral("无法识别画布文件格式。"));
     if (root.value("version").toDouble() != version)
-        return invalid("validate", "unsupported_version", QStringLiteral("此画布文件的格式版本不受支持。"));
+        return invalid("validate", "unsupported_version", QStringLiteral("此画布文件的格式版本不受支持。请打开版本 2 的画布。"));
 
     CanvasFile result;
     QString projectError;
@@ -285,30 +266,35 @@ CanvasFile CanvasFile::open(const QString &path, QString *error) {
     if (!result.project) return invalid("validate", "invalid_project_data", projectError);
     const auto view = root.value("view").toObject();
     const auto activeScope = view.value("activeScope");
-    const auto selectedId = view.value("selectedId");
     const auto cameras = view.value("cameras");
-    QString scope = activeScope.toString();
-    const bool validScope = activeScope.isString() && (scope == legacyOverview
-        || result.project->hasScope(scope) || (scope.isEmpty() && result.project->scope().isEmpty()));
-    if (!validScope || !selectedId.isString() || !cameras.isObject())
-        return invalid("validate", "invalid_view", QStringLiteral("当前画布或视角数据无效。"));
-    const Project::Node *selected = nullptr;
-    if (!selectedId.toString().isEmpty()) {
-        selected = result.project->node(selectedId.toString());
-        if (!selected || selected->archived)
-            return invalid("validate", "invalid_selection", QStringLiteral("当前选中的节点无效。"));
+    const auto lastCanvas = view.value("lastCanvas").toObject();
+    const auto selections = view.value("selections").toObject();
+    auto &project = *result.project;
+    const QString scope = activeScope.toString();
+    if (!activeScope.isString() || !(project.hasScope(scope) || (scope.isEmpty() && project.plans_.isEmpty()))
+        || !view.value("lastCanvas").isObject() || !view.value("selections").isObject() || !cameras.isObject())
+        return invalid("validate", "invalid_view", QStringLiteral("当前计划或视图格式无效。"));
+    for (auto it = lastCanvas.begin(); it != lastCanvas.end(); ++it) {
+        const QString canvas = it.value().toString();
+        if (!project.hasScope(it.key()) || canvasPlan(project, canvas) != it.key())
+            return invalid("validate", "invalid_view", QStringLiteral("计划 %1 的当前画布无效。").arg(it.key()));
+        project.lastCanvas_.insert(it.key(), canvas);
     }
-    if (scope == legacyOverview) scope = selected ? selected->planId : result.project->scope();
-    result.project->setScope(scope);
-    result.project->setSelectedId(selectedId.toString());
+    for (auto it = selections.begin(); it != selections.end(); ++it) {
+        const QString id = it.value().toString();
+        if (!validSelection(project, it.key(), id))
+            return invalid("validate", "invalid_selection", QStringLiteral("画布 %1 的选中任务无效。").arg(it.key()));
+        project.selections_.insert(it.key(), id);
+    }
+    project.scope_ = scope;
+    project.selectedId_ = project.selections_.value(project.canvas());
     const auto byScope = cameras.toObject();
     for (auto it = byScope.begin(); it != byScope.end(); ++it) {
-        if (it.key() == legacyOverview) continue;
         const auto camera = it.value().toObject();
         GraphView::Camera state;
         state.scale = camera.value("scale").toDouble();
         constexpr qreal minimumScale = 1.0 / std::numeric_limits<int>::max();
-        if (!result.project->hasScope(it.key()) || !(state.scale >= minimumScale && state.scale <= 2.4)
+        if (canvasPlan(project, it.key()).isEmpty() || !(state.scale >= minimumScale && state.scale <= 2.4)
             || !readPoint(camera.value("center"), state.center))
             return invalid("validate", "invalid_camera",
                            QStringLiteral("画布 %1 的缩放或平移数据无效。").arg(it.key()));
@@ -324,10 +310,19 @@ bool CanvasFile::save(const QString &path, const Project &project,
     const char *operation = mode == SaveMode::SaveAs ? "canvas.save_as" : "canvas.save";
     QJsonObject byScope;
     for (auto it = cameras.cbegin(); it != cameras.cend(); ++it) {
-        if (project.hasScope(it.key()))
+        if (!canvasPlan(project, it.key()).isEmpty())
             byScope.insert(it.key(), QJsonObject{{"scale", it->scale}, {"center", writePoint(it->center)}});
     }
-    const QJsonObject view{{"activeScope", project.scope()}, {"selectedId", project.selectedId()}, {"cameras", byScope}};
+    QJsonObject lastCanvas, selections;
+    for (const auto &plan : project.plans_) {
+        const QString canvas = project.lastCanvas_.value(plan.first, plan.first);
+        lastCanvas.insert(plan.first, canvasPlan(project, canvas) == plan.first ? canvas : plan.first);
+    }
+    for (auto it = project.selections_.cbegin(); it != project.selections_.cend(); ++it) {
+        if (validSelection(project, it.key(), it.value())) selections.insert(it.key(), it.value());
+    }
+    const QJsonObject view{{"activeScope", project.scope()}, {"lastCanvas", lastCanvas},
+                           {"selections", selections}, {"cameras", byScope}};
     const QJsonObject root{{"format", QLatin1String(format)}, {"version", version},
                            {"project", project.toJson()}, {"view", view}};
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
