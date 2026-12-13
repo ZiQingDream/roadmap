@@ -860,13 +860,6 @@ Project::ListMoveState TaskListPanel::moveState() const {
     return {collapsedByPlan_.value(project_->scope()), filteredCollapsed_};
 }
 
-void TaskListPanel::reveal(const QString &id) {
-    auto &folds = collapsedTasks();
-    for (auto parent = project_->canvasOf(id); !parent.isEmpty(); parent = project_->canvasOf(parent))
-        folds.remove(parent);
-    sync();
-}
-
 QString TaskListPanel::scope() const { return filter_->scope(); }
 
 void TaskListPanel::restoreListFolds(ListFolds folds) {
