@@ -243,6 +243,95 @@ private slots:
         for (const auto &entry : entries) QVERIFY(!entry.message.contains(QStringLiteral("private-")));
     }
 
+    void eachAncestorContributesItsOwnPrerequisites() {
+        Project project;
+        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
+        const auto frontend = project.createNode(QStringLiteral("前端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        const auto page = project.createNode(QStringLiteral("页面"), QStringLiteral("task"), plan, frontend, frontend, {}, nullptr);
+        const auto integration = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, page, page, {}, nullptr);
+        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        QVERIFY(project.addEdge(api, frontend, nullptr));
+        QVERIFY(project.addEdge(api, page, nullptr));
+        QVERIFY(project.addEdge(api, integration, nullptr));
+        QCOMPARE(project.predecessors(integration), QStringList{api});
+        const auto inherited = project.inheritedPredecessors(integration);
+        QCOMPARE(inherited.size(), 2);
+        QVERIFY(inherited.contains(qMakePair(api, frontend)));
+        QVERIFY(inherited.contains(qMakePair(api, page)));
+        QCOMPARE(project.analysisOf(integration).blockers, QStringList{api});
+        QVERIFY(project.removeEdge(api, integration, nullptr));
+        QVERIFY(project.removeEdge(api, page, nullptr));
+        QVERIFY(project.predecessors(integration).isEmpty());
+        QCOMPARE(project.analysisOf(integration).blockers, QStringList{api});
+        QStringList blockers;
+        QCOMPARE(project.setStatus(integration, QStringLiteral("done"), false, &blockers, nullptr), Project::StatusResult::Blocked);
+        QCOMPARE(blockers, QStringList{api});
+        Project::Edit edit;
+        edit.title = project.node(integration)->title;
+        edit.status = QStringLiteral("done");
+        QVERIFY(!project.editNode(integration, edit, nullptr));
+        edit.force = true;
+        QVERIFY(project.editNode(integration, edit, nullptr));
+        QVERIFY(project.analysisOf(integration).risk);
+        QVERIFY(project.analysisOf(frontend).risk);
+        QVERIFY(project.removeEdge(api, frontend, nullptr));
+        QVERIFY(project.analysisOf(integration).blockers.isEmpty());
+        QVERIFY(!project.node(integration)->riskAccepted);
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.node(integration)->riskAccepted);
+        QCOMPARE(project.setStatus(api, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        QVERIFY(!project.analysisOf(integration).risk);
+        QVERIFY(!project.node(integration)->riskAccepted);
+        QCOMPARE(project.inheritedPredecessors(integration).size(), 1);
+    }
+
+    void rejectInheritedCycleEvenWhenBothLeavesAreDone() {
+        Project project;
+        const auto plan = project.createPlan(QStringLiteral("发布"), nullptr);
+        const auto frontend = project.createNode(QStringLiteral("前端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        const auto backend = project.createNode(QStringLiteral("后端"), QStringLiteral("task"), plan, {}, plan, {}, nullptr);
+        const auto integration = project.createNode(QStringLiteral("联调"), QStringLiteral("task"), plan, frontend, frontend, {}, nullptr);
+        const auto api = project.createNode(QStringLiteral("接口"), QStringLiteral("task"), plan, backend, backend, {}, nullptr);
+        QVERIFY(project.addEdge(api, frontend, nullptr));
+        const auto historySize = project.node(backend)->history.size();
+        for (int pass = 0; pass < 2; ++pass) {
+            QString error;
+            QVERIFY(!project.addEdge(integration, backend, &error));
+            QVERIFY(error.contains(QStringLiteral("循环")));
+            QVERIFY(error.contains(project.path(integration)));
+            QVERIFY(error.contains(project.path(api)));
+            QVERIFY(project.predecessors(backend).isEmpty());
+            QCOMPARE(project.node(backend)->history.size(), historySize);
+            QCOMPARE(project.predecessors(frontend), QStringList{api});
+            QCOMPARE(project.setStatus(api, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+            QCOMPARE(project.setStatus(integration, QStringLiteral("done"), false, nullptr, nullptr), Project::StatusResult::Ok);
+        }
+        QVERIFY(!project.addEdge(api, backend, nullptr));
+        QVERIFY(!project.addEdge(backend, api, nullptr));
+        QVERIFY(!project.addEdge(api, frontend, nullptr));
+        QVERIFY(!project.addEdge(api, api, nullptr));
+        QVERIFY(!project.addEdge(api, QStringLiteral("missing"), nullptr));
+        QVERIFY(project.undo(nullptr));
+        QVERIFY(project.predecessors(frontend).isEmpty());
+        QVERIFY(project.redo(nullptr));
+        QCOMPARE(project.predecessors(frontend), QStringList{api});
+    }
+
+    void replayRejectsInvalidRelationsBeforeChangingLayout() {
+        Project project(Project::InitialContent::Sample);
+        const auto pack = QStringLiteral("T-PACK");
+        const auto check = QStringLiteral("T-CHECK");
+        const auto moved = QPointF(300, 310);
+        project.moveNodes(project.scope(), {{pack, moved}}, QStringLiteral("移动"));
+        project.node(pack)->parentId = check;
+        QString error;
+        QVERIFY(!project.undo(&error));
+        QVERIFY(error.contains(QStringLiteral("循环")));
+        QCOMPARE(project.position(project.scope(), pack), moved);
+        project.node(pack)->parentId.clear();
+        QVERIFY(project.undo(nullptr));
+    }
+
     void dependencyPreviewAndOtherNoOpsStayQuiet() {
         Project project(Project::InitialContent::Sample);
         QVERIFY(!project.dependencyError(QStringLiteral("M-RELEASE"), QStringLiteral("T-SEC")).isEmpty());
