@@ -840,6 +840,20 @@ QSet<QString> &TaskListPanel::collapsedTasks() {
     return collapsedByPlan_[project_->scope()];
 }
 
+void TaskListPanel::reveal(const QString &id) {
+    const auto *task = project_->node(id);
+    if (!task || task->archived || task->planId != project_->scope()) return;
+    const auto scope = filter_->scope();
+    QSet<QString> ancestors;
+    while (task && task->id != scope && !task->parentId.isEmpty()) {
+        ancestors.insert(task->parentId);
+        task = project_->node(task->parentId);
+    }
+    collapsedTasks().subtract(ancestors);
+    sync();
+    table_->scrollToItem(table_->currentItem(), QAbstractItemView::PositionAtCenter);
+}
+
 void TaskListPanel::toggleTask(const QString &id) {
     auto &folds = collapsedTasks();
     if (!folds.remove(id)) folds.insert(id);

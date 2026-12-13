@@ -1276,6 +1276,7 @@ void MainWindow::locateInList(const QString &id) {
     if (!node || node->archived || node->planId != project_.scope() || !resolveDraft()) return;
     setPage(1);
     inspect(id);
+    list_->reveal(id);
 }
 
 void MainWindow::openSearch() {

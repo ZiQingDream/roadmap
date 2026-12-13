@@ -98,6 +98,7 @@ public:
     void setTheme(const Theme &theme);
     void sync();
     void updateSelection();
+    void reveal(const QString &id);
     void setBranchCollapsed(const QString &id, bool collapsed);
 
 signals:

@@ -563,6 +563,41 @@ private slots:
         search(Action::List, table);
     }
 
+    void locateHiddenTaskExpandsAndScrollsOnlyWithinTheActiveBranch() {
+        ReleaseTasks tasks;
+        tasks.populate();
+        auto &project = tasks.project;
+        for (int i = 0; i < 20; ++i)
+            project.createNode(QString::number(i), "task", tasks.plan, tasks.frontend, tasks.frontend, {}, &tasks.error);
+        project.setCanvas(tasks.frontend);
+        QTemporaryDir directory;
+        const auto path = directory.filePath("scroll.json");
+        QVERIFY2(CanvasFile::save(path, project, {}, &tasks.error), qPrintable(tasks.error));
+        MainWindow window;
+        window.resize(1024, 680);
+        show(window);
+        canvasFileDialog(window, false, path);
+        click(window, QStringLiteral("任务清单"));
+        auto *list = window.findChild<TaskListPanel *>();
+        auto *table = list->findChild<QAbstractItemView *>();
+        auto *scope = list->findChild<QComboBox *>();
+        click(*list, QStringLiteral("全部折叠"));
+        choose(*scope, QStringLiteral("当前分支"));
+        QCOMPARE(table->model()->rowCount(), 1);
+        withDialog(QStringLiteral("搜索任务"), [&] { click(window, QStringLiteral("搜索节点")); }, [](QDialog &dialog) {
+            auto *input = dialog.findChild<QLineEdit *>();
+            input->setText("19");
+            QTest::keyClick(input, Qt::Key_Return);
+        });
+        QCOMPARE(scope->currentText(), QStringLiteral("当前分支"));
+        QCOMPARE(table->currentIndex().data().toString(), QStringLiteral("19"));
+        QVERIFY(table->selectionModel()->isSelected(table->currentIndex()));
+        QTRY_VERIFY(table->viewport()->rect().contains(table->visualRect(table->currentIndex()).center()));
+        QCOMPARE(propertyField<QLineEdit>(window, QStringLiteral("名称"))->text(), QStringLiteral("19"));
+        choose(*scope, QStringLiteral("整个计划"));
+        QCOMPARE(table->model()->rowCount(), 2);
+    }
+
     void locateInspectedParentFromGanttAndEnterItsSubtaskCanvas() {
         MainWindow window(Project::InitialContent::Sample);
         window.resize(1024, 680);
