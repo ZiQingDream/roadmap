@@ -101,6 +101,7 @@ signals:
 private:
     Project *project_;
     Theme theme_ = Theme::light();
+    class TaskFilter *filter_ = nullptr;
     class QTableWidget *table_ = nullptr;
     bool guard_ = false;
 };
@@ -131,10 +132,9 @@ private:
     bool fitPending_ = true;
     qreal zoom_ = 1;
     QPoint origin_;
-    QString filter_;
     QString displayedScope_;
     QVector<Row> rows_;
-    class QComboBox *filterBox_ = nullptr;
+    class TaskFilter *filter_ = nullptr;
     class QPushButton *currentButton_ = nullptr;
     class QPushButton *originalButton_ = nullptr;
 };
