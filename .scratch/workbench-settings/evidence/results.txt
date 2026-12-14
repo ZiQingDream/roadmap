@@ -1,0 +1,166 @@
+Roadmap Workbench   2026-12-14   Windows x64   Debug
+CTest and Qt Test excerpts. Qt totals include initTestCase and cleanupTestCase.
+
+settings-core.log
+1/7 Test #1: consumer .........................   Passed    0.03 sec
+2/7 Test #2: session ..........................   Passed    0.16 sec
+3/7 Test #3: workspace ........................   Passed    0.04 sec
+4/7 Test #4: commands .........................   Passed    0.03 sec
+5/7 Test #5: replay-failure ...................   Passed    0.02 sec
+6/7 Test #6: project-logging ..................   Passed    0.79 sec
+7/7 Test #7: log-destination ..................   Passed    0.04 sec
+100% tests passed out of 7
+Total Test time (real) =   1.12 sec
+
+settings-full.log
+1/11 Test  #1: consumer .........................   Passed    0.03 sec
+2/11 Test  #2: session ..........................   Passed    0.13 sec
+3/11 Test  #3: workspace ........................   Passed    0.04 sec
+4/11 Test  #4: commands .........................   Passed    0.03 sec
+5/11 Test  #5: replay-failure ...................   Passed    0.02 sec
+6/11 Test  #6: project-logging ..................   Passed    0.81 sec
+7/11 Test  #7: log-destination ..................   Passed    0.04 sec
+8/11 Test  #8: settings .........................   Passed   27.47 sec
+9/11 Test  #9: workbench-e2e ....................   Passed   49.37 sec
+10/11 Test #10: graph-gestures ...................   Passed    2.93 sec
+11/11 Test #11: runtime-logging ..................   Passed   11.75 sec
+100% tests passed out of 11
+Total Test time (real) =  92.61 sec
+
+settings-native.txt
+Config: Using QtTest library 5.14.2, Qt 5.14.2 (x86_64-little_endian-llp64 shared (dynamic) debug build; by MSVC 2017)
+QINFO  : SettingsTest::initTestCase() QRect(0,0 3440x1392) 96 1
+QINFO  : SettingsTest::initTestCase() QRect(-2560,0 2560x1392) 96 1
+PASS   : SettingsTest::initTestCase()
+PASS   : SettingsTest::storeRecovery()
+PASS   : SettingsTest::concurrentWrites()
+PASS   : SettingsTest::bindings()
+PASS   : SettingsTest::recoveryAndMerge()
+PASS   : SettingsTest::layoutGenerations()
+PASS   : SettingsTest::dialogTransaction()
+PASS   : SettingsTest::rebindAndUndoText()
+PASS   : SettingsTest::conflictDialogAndRetry()
+PASS   : SettingsTest::layoutRoundTrip()
+PASS   : SettingsTest::layoutWriteFailure()
+PASS   : SettingsTest::createKeysAndScope()
+QINFO  : SettingsTest::appearanceMatrix() Font "Microsoft YaHei"
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 0 90 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 0 100 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 0 110 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 0 125 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 1 90 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 1 100 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 1 110 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1100, 740) 1 125 QSize(1100, 740)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 0 90 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 0 100 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 0 110 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 0 125 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 1 90 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 1 100 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 1 110 QSize(1440, 900)
+QINFO  : SettingsTest::appearanceMatrix() Appearance QSize(1440, 900) 1 125 QSize(1440, 900)
+PASS   : SettingsTest::appearanceMatrix()
+PASS   : SettingsTest::monitorRestore()
+QINFO  : SettingsTest::themeAndRecovery() Restored font "icomoon"
+PASS   : SettingsTest::themeAndRecovery()
+PASS   : SettingsTest::startupAndRepair()
+PASS   : SettingsTest::independentProcesses()
+PASS   : SettingsTest::singleKeyTransfer()
+PASS   : SettingsTest::layoutChangesAfterNewGeneration()
+PASS   : SettingsTest::limitSurvivesReset()
+PASS   : SettingsTest::cleanupTestCase()
+Totals: 21 passed, 0 failed, 0 skipped, 0 blacklisted, 39979ms
+
+settings-native-gestures.txt
+Config: Using QtTest library 5.14.2, Qt 5.14.2 (x86_64-little_endian-llp64 shared (dynamic) debug build; by MSVC 2017)
+PASS   : GraphGestures::initTestCase()
+PASS   : GraphGestures::scaledCardInteractions()
+PASS   : GraphGestures::doubleClickNeverOpensProperties()
+PASS   : GraphGestures::clickOpensPropertiesButMultiSelectionDoesNot()
+PASS   : GraphGestures::cancelledSelectionKeepsFocusAndCamera()
+PASS   : GraphGestures::chevronEntersLeafWithoutEditing()
+PASS   : GraphGestures::taskMenuTargetsBranchWithoutEditing()
+PASS   : GraphGestures::dragAndConnectDoNotEditOrEnter()
+PASS   : GraphGestures::canvasesRememberTheirOwnCameraAndChildren(even viewport)
+PASS   : GraphGestures::canvasesRememberTheirOwnCameraAndChildren(odd viewport)
+PASS   : GraphGestures::newPositionUsesDestinationCanvasEvenBeforeEnteringIt()
+PASS   : GraphGestures::onlyLocalEdgesAreDrawnAndCardsExplainCrossCanvasLinks()
+PASS   : GraphGestures::cleanupTestCase()
+Totals: 13 passed, 0 failed, 0 skipped, 0 blacklisted, 3940ms
+
+settings-e2e-native.txt
+Config: Using QtTest library 5.14.2, Qt 5.14.2 (x86_64-little_endian-llp64 shared (dynamic) debug build; by MSVC 2017)
+PASS   : WorkbenchE2E::initTestCase()
+PASS   : WorkbenchE2E::planAndDirectParentStayAboveAllDetailTabs()
+PASS   : WorkbenchE2E::longParentLinkFitsTheInspectorWithoutLosingItsNameOrPath()
+PASS   : WorkbenchE2E::parentDetailsFollowRenameMoveAndReplay()
+PASS   : WorkbenchE2E::taskDraftSurvivesTabChangesAndCommitsTogether()
+PASS   : WorkbenchE2E::splittingShowsAffectedTasksAndCopiesOnlyOwnerAndEndDate()
+PASS   : WorkbenchE2E::invalidDatesAndCancelledRiskLeaveTheDraftIntact()
+PASS   : WorkbenchE2E::listScopeAndMilestonesDoNotRestrictPlanFollowUps()
+PASS   : WorkbenchE2E::timelineFiltersDatedTasksWithoutChangingThem()
+PASS   : WorkbenchE2E::dependenciesShowBothSourcesAndLocateThePrerequisiteById()
+PASS   : WorkbenchE2E::taskListKeepsInterleavedBranchesTogether()
+PASS   : WorkbenchE2E::taskListShowsLeafProgressEvenForMilestoneParents()
+PASS   : WorkbenchE2E::deepTaskListAllowsColumnResizingAndScrolling()
+PASS   : WorkbenchE2E::browsingParentsKeepsTheListPosition()
+PASS   : WorkbenchE2E::taskListArrowsPreserveNestedFoldsAndSelection()
+PASS   : WorkbenchE2E::bulkFoldingRespectsScopePlanAndHiddenDescendants()
+PASS   : WorkbenchE2E::listArrowKeysNavigateOnlyWithinScopeAndEditingKeepsFolds()
+PASS   : WorkbenchE2E::hidingADraftKeepsTheInspectorAndRestoresTheRow()
+PASS   : WorkbenchE2E::editHiddenLeafAndFilteredAncestorWithoutChangingProgressScope()
+PASS   : WorkbenchE2E::milestonePathsUseTemporaryFoldsAndFullProgress()
+PASS   : WorkbenchE2E::changingMilestonesUpdatesAncestorsWithoutDiscardingTheInspectedTask()
+PASS   : WorkbenchE2E::listFoldsAreWrittenOnlyOnSaveAndSaveAs()
+PASS   : WorkbenchE2E::resettingTheSampleClearsItsListFoldsAndFilter()
+PASS   : WorkbenchE2E::invalidListFoldsKeepTheDraftViewAndSavePath()
+PASS   : WorkbenchE2E::savingDuringMilestoneFilteringRestoresOnlyNormalPlanFolds()
+PASS   : WorkbenchE2E::nonGraphicalEditorPreservesWorkbenchContext()
+PASS   : WorkbenchE2E::savesVersionTwoAndRejectsOtherVersions()
+PASS   : WorkbenchE2E::resetAndRejectInvalidOpenWithoutLosingEdits()
+PASS   : WorkbenchE2E::openingAProjectSavedOverTheCandidateLoadsTheNewContents()
+PASS   : WorkbenchE2E::movingANodeAlonePromptsOnClose()
+PASS   : WorkbenchE2E::enterAndReturnWithMouse()
+PASS   : WorkbenchE2E::startsWithEmptyCanvas()
+PASS   : WorkbenchE2E::createFromCanvasContextMenu()
+PASS   : WorkbenchE2E::createEditUndoAndRedoTask()
+PASS   : WorkbenchE2E::inspectAnotherLayerWithoutNavigatingOrLosingMultiSelection()
+PASS   : WorkbenchE2E::searchDefaultsToTheOriginatingViewAndAllowsAnExplicitDestination()
+PASS   : WorkbenchE2E::locateHiddenTaskExpandsAndScrollsOnlyWithinTheActiveBranch()
+PASS   : WorkbenchE2E::listLocationRelaxesOnlyFiltersThatExcludeTheTarget()
+PASS   : WorkbenchE2E::locateInspectedParentFromGanttAndEnterItsSubtaskCanvas()
+PASS   : WorkbenchE2E::protectDraftWhenLocatingTheSameTaskFromDetails()
+PASS   : WorkbenchE2E::browseParentsOutsideTheCurrentBranchAndInReadOnlyGantt()
+PASS   : WorkbenchE2E::resolveDraftBeforeBrowsingParent()
+PASS   : WorkbenchE2E::dependenciesAndSearchStayInPlan()
+PASS   : WorkbenchE2E::saveReopenAndContinueEditing()
+PASS   : WorkbenchE2E::listMenuFoldsOnlyTheClickedBranchDuringEditing()
+PASS   : WorkbenchE2E::listMenuTargetsTheClickedRowWithoutDiscardingAnotherDraft()
+PASS   : WorkbenchE2E::markingFromMenuSavesMatchingDraftOnlyOnce()
+PASS   : WorkbenchE2E::listMenuMarksFollowsAndLocatesTheClickedTask()
+PASS   : WorkbenchE2E::creatingFromHiddenDetailsRevealsOnlySuccessfulTasks()
+PASS   : WorkbenchE2E::taskCreationUsesListScopeAndPreservesTheOpenCanvas()
+PASS   : WorkbenchE2E::depthLimitAfterOpenAndMove()
+PASS   : WorkbenchE2E::exportWithLongLabels()
+PASS   : WorkbenchE2E::createThreeLevelsAndSaveAnEmptyLayer()
+PASS   : WorkbenchE2E::protectDraftBeforeLeavingAndSaveWithShortcuts()
+PASS   : WorkbenchE2E::cancellingDockResetKeepsFloatingDraftVisible()
+PASS   : WorkbenchE2E::retryAfterWriteFailureAndExplicitlySaveView()
+PASS   : WorkbenchE2E::promoteAndMoveToPlanUseTheListTaskEvenWithAnotherCanvasOpen()
+PASS   : WorkbenchE2E::aFormerLeafDoesNotRecoverItsOldFoldWhenItGetsAChildAgain()
+PASS   : WorkbenchE2E::cancelledListMoveKeepsTheBranchAndItsFolds()
+PASS   : WorkbenchE2E::undoListMoveRestoresTemporaryFoldsWithoutChangingNormalFolds()
+PASS   : WorkbenchE2E::listMoveReplayDoesNotReplaceAnotherPlansFolds()
+PASS   : WorkbenchE2E::listMovesRestoreTheBranchAndItsFoldsOnReplay()
+PASS   : WorkbenchE2E::moveBranchFromContextMenuAndUndoAcrossHistory()
+PASS   : WorkbenchE2E::movingIntoCompletedLeafShowsSplitImpactBeforeChangingTheBranch()
+PASS   : WorkbenchE2E::ganttDisablesEditingWithoutLosingUndoOrRedo()
+PASS   : WorkbenchE2E::createPlansThroughBothMenus()
+PASS   : WorkbenchE2E::canvasStoresOnlyLiveParentsOfEachPlan()
+PASS   : WorkbenchE2E::rejectsInvalidListFoldReferences()
+PASS   : WorkbenchE2E::saveLayerViewsAndRejectBrokenReferences()
+PASS   : WorkbenchE2E::createFirstPlanInEmptyProject()
+PASS   : WorkbenchE2E::saveAndReloadFiveIndependentPlans()
+PASS   : WorkbenchE2E::cleanupTestCase()
+Totals: 72 passed, 0 failed, 0 skipped, 0 blacklisted, 69988ms

@@ -87,6 +87,7 @@ DialogParts formDialog(QWidget *parent, const QString &title, QWidget *body, con
     accept->setDefault(acceptIsDefault);
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    dialog->adjustSize();
     return {dialog, accept};
 }
 
@@ -145,8 +146,9 @@ QString createPlanDialog(QWidget *parent, WorkbenchPresenter *project) {
     return id;
 }
 
-bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const QString &target, const QString &moving, std::string &confirmation) {
-    const auto impact = project.splitImpact(target, moving);
+bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const QString &target, const QString &moving, std::string &confirmation, QString &error) {
+    const auto impact = project.splitImpact(target, moving, &error);
+    if (!error.isEmpty()) return false;
     if (!impact) return true;
     auto *body = new QWidget;
     auto *form = new QVBoxLayout(body);
@@ -166,6 +168,7 @@ bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const 
 
 QString createNodeDialog(QWidget *parent, WorkbenchPresenter *project, const QString &kind, const QString &parentId,
                          const QPointF &position) {
+    if (!project->creationError(parentId).isEmpty()) return {};
     const WorkbenchPresenter::Node *parentNode = project->node(parentId);
     const QString heading = parentNode ? QStringLiteral("新建子任务") : QStringLiteral("新建任务");
     auto *body = new QWidget;

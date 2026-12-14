@@ -62,6 +62,11 @@ struct IProjectSession {
     virtual Result<void> save() = 0;
     virtual Result<void> saveAs(const std::string &path) = 0;
 
+    // Session policy only. nullopt removes the limit. Top-level tasks are at depth 1.
+    virtual Result<void> setMaxTaskDepth(std::optional<int> limit) = 0;
+    virtual std::optional<int> maxTaskDepth() const = 0;
+    virtual int deepestTaskDepth() const = 0;
+
     virtual IPlanService &plans() = 0;
     virtual ITaskService &tasks() = 0;
     virtual IDependencyService &dependencies() = 0;

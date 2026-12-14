@@ -16,6 +16,9 @@ public:
     bool dirty() const override;
     Result<void> save() override;
     Result<void> saveAs(const std::string &path) override;
+    Result<void> setMaxTaskDepth(std::optional<int> limit) override;
+    std::optional<int> maxTaskDepth() const override { return depthLimit_; }
+    int deepestTaskDepth() const override;
     IPlanService &plans() override { return *this; }
     ITaskService &tasks() override { return *this; }
     IDependencyService &dependencies() override { return *this; }
@@ -28,6 +31,8 @@ public:
     IViewStateService &view() override { return *this; }
 
 private:
+    std::optional<int> depthLimit_;
+    Error checkDepth(const TaskId &parent, std::optional<TaskId> moving = {}) const;
     Result<void> write(const std::string &path, bool saveAs);
     QHash<QString, QPointF> positions() const;
     void publish(Change change);

@@ -8,12 +8,35 @@ QString WorkbenchPresenter::createPlan(const QString &name, QString *error) {
     return succeeded(result.error, error) ? text(result.value) : QString();
 }
 
+void WorkbenchPresenter::setMaxTaskDepth(int limit) {
+    if (session_->setMaxTaskDepth(limit ? std::optional<int>(limit) : std::nullopt)) maxDepth_ = limit;
+}
+
+QString WorkbenchPresenter::creationError(const QString &parent) const {
+    if (!maxDepth_ || parent.isEmpty() || hasScope(parent)) return {};
+    QString error;
+    splitImpact(parent, {}, &error);
+    return error;
+}
+
 std::optional<WorkbenchPresenter::SplitImpact> WorkbenchPresenter::splitImpact(const QString &parent,
-                                                                              const QString &moving) const {
+                                                                              const QString &moving, QString *error) const {
     if (parent.isEmpty() || hasScope(parent)) return {};
     std::optional<roadmap::TaskId> branch;
     if (!moving.isEmpty()) branch = task(moving);
-    auto impact = session_->tasks().splitImpact(task(parent), branch).value;
+    auto result = session_->tasks().splitImpact(task(parent), branch);
+    if (!result) {
+        if (error) {
+            *error = text(result.error.diagnostic);
+            if (const auto violation = result.error.depth) {
+                *error = QStringLiteral("最大任务层级为 %1，预计最深为第 %2 层。可在「编辑 → 设置 → 任务与层级」调整。")
+                    .arg(violation->limit).arg(violation->projected);
+                if (!branch) error->prepend(QStringLiteral("父任务在第 %1 层。").arg(violation->projected - 1));
+            }
+        }
+        return {};
+    }
+    const auto &impact = result.value;
     if (!impact) return {};
     return SplitImpact{status(impact->parentStatus), strings(impact->waiting), strings(impact->completed), impact->token};
 }

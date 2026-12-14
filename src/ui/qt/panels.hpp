@@ -1,4 +1,5 @@
 #pragma once
+#include "shortcuts.hpp"
 
 #include "presenter.hpp"
 #include "theme.hpp"
@@ -96,6 +97,7 @@ class TaskListPanel : public QWidget {
 public:
     explicit TaskListPanel(WorkbenchPresenter *project, QWidget *parent = nullptr);
     QString scope() const;
+    void setBindings(const Shortcuts::Bindings &bindings);
     WorkbenchPresenter::ListMoveState moveState(const QString &id, const QString &target) const;
     const WorkbenchPresenter::ListFolds &listFolds() const { return collapsedByPlan_; }
     void restoreListFolds(WorkbenchPresenter::ListFolds folds);
@@ -109,6 +111,7 @@ public:
 signals:
     void openRequested(const QString &id);
     void editRequested(const QString &id);
+    void scopeChanged();
     void menuRequested(const QString &id, const QPoint &globalPosition);
 
 protected:
@@ -123,6 +126,7 @@ private:
     WorkbenchPresenter *project_;
     Theme theme_ = Theme::light();
     class TaskFilter *filter_ = nullptr;
+    QList<class QShortcut *> editShortcuts_;
     class QTableWidget *table_ = nullptr;
     WorkbenchPresenter::ListFolds collapsedByPlan_;
     QSet<QString> filteredCollapsed_;
@@ -146,6 +150,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    bool event(QEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
 private:

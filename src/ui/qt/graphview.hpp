@@ -2,6 +2,7 @@
 
 #include "presenter.hpp"
 #include "theme.hpp"
+#include "shortcuts.hpp"
 
 #include <QtNodes/Definitions>
 
@@ -35,6 +36,7 @@ public:
     explicit GraphView(WorkbenchPresenter *project, QWidget *parent = nullptr);
     ~GraphView() override;
     std::function<bool()> allowChange;
+    void setBindings(const Shortcuts::Bindings &bindings);
     void setTheme(const Theme &theme);
     void sync();
     void setSelected(const QString &id);
@@ -94,6 +96,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
+    Shortcuts::Bindings bindings_ = Shortcuts::resolve({});
     QtNodes::NodeGraphicsObject *nodeAt(const QPoint &pos) const;
     const QtNodes::NodeGraphicsObject *portNodeAt(const QPoint &pos, QtNodes::PortType type) const;
     enum class Gesture { Idle, RightPending, Pan, Box, Move, Connect, Enter };

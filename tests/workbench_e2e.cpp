@@ -1297,6 +1297,149 @@ private slots:
         QCOMPARE(parent->text(), QStringLiteral("发布准备"));
     }
 
+    void depthLimitAfterOpenAndMove() {
+        QTemporaryDir dir;
+        auto path = dir.filePath("deep.json");
+        auto prefs = dir.filePath("preferences.json");
+        Preferences limited, saved;
+        limited.maxDepth = 3;
+        Shortcuts::assign(limited.shortcuts, "task", {"Ctrl+N", {}});
+        QVERIFY(PreferenceStore(prefs).save({}, limited, saved).isEmpty());
+        auto session = roadmap::makeApplication()->createProject().value;
+        const auto plan = session->plans().createPlan("发布").value;
+        const auto add = [&](std::string title, std::optional<roadmap::TaskId> parent = {}) {
+            return session->tasks().createTask({plan, title, parent}).value;
+        };
+        auto a = add("A"), b = add("B", a), c = add("C", b), d = add("D", c);
+        add("E", d);
+        auto r1 = add("R1"), r2 = add("R2", r1), r3 = add("R3", r2);
+        add("R4", r3);
+        auto p = add("P");
+        add("P1", p);
+        auto leaf = add("已完成", b);
+        QVERIFY(session->tasks().setStatus(leaf, roadmap::Status::Done));
+        QVERIFY(session->plans().createPlan("其他"));
+        auto state = session->view().state();
+        state.activePlan = plan;
+        QVERIFY(session->view().setState(state));
+        QVERIFY(session->saveAs(path.toStdString()));
+        MainWindow window(WorkbenchPresenter::InitialContent::Empty, nullptr, prefs);
+        show(window);
+        canvasFileDialog(window, false, path);
+        window.setPage(1);
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QTableWidget *>();
+        selectRow(*table, "已完成");
+        auto *detail = window.findChild<DetailPanel *>();
+        QVERIFY(!button(*detail, "新建子任务")->isEnabled());
+        auto *menu = taskMenu(*table, "已完成");
+        QVERIFY(menu);
+        bool found = false;
+        for (auto *item : menu->actions()) {
+            if (item->text() != "新建子任务") continue;
+            found = true;
+            QVERIFY(!item->isEnabled() && item->toolTip().contains("第 4 层"));
+        }
+        QVERIFY(found);
+        menu->close();
+        click(*detail, "进入子任务");
+        auto *graph = window.findChild<GraphView *>();
+        QCOMPARE(graph->nodeCount(), 0);
+        QVERIFY(!button(window, "新建子任务")->isEnabled());
+        QVERIFY(!window.findChild<QAction *>("command_milestone")->isEnabled());
+        QTest::keyClick(graph, Qt::Key_N, Qt::ControlModifier);
+        QCOMPARE(graph->nodeCount(), 0);
+        window.setPage(1);
+        withDialog("设置", [&] { triggerCommand(window, QKeySequence("Ctrl+,")); }, [](QDialog &dialog) {
+            QVERIFY(dialog.findChild<QLabel *>("depthImpact")->text().contains("超限"));
+            bool deepest = false;
+            for (auto *label : dialog.findChildren<QLabel *>()) deepest |= label->text().contains("5 层");
+            QVERIFY(deepest);
+            click(dialog, "取消");
+        });
+        selectRow(*table, "P");
+        auto *title = propertyField<QLineEdit>(window, "名称");
+        title->setText("Draft");
+        const auto move = [&](QString source, QString target, int rejectedDepth) {
+            auto *popup = taskMenu(*table, source);
+            QVERIFY(popup);
+            withDialog("移动到", [&] { clickMenuAction(*popup, "移动到…"); }, [&](QDialog &picker) {
+                selectTask(picker.findChild<QTreeWidget *>(), target);
+                click(picker, "确认移动");
+                if (rejectedDepth) {
+                    auto *error = picker.findChild<QLabel *>("formError");
+                    QVERIFY(error && error->text().contains("层级为 3"));
+                    QVERIFY(error->text().contains(QStringLiteral("第 %1 层").arg(rejectedDepth)));
+                    picker.reject();
+                }
+            });
+        };
+        move("P", "R2", 4);
+        QCOMPARE(title->text(), QString("Draft"));
+        QVERIFY(detail->hasDraft());
+        detail->discard();
+        move("D", "R3", 5);
+        move("D", "R4", 6);
+        QVERIFY(!window.findChild<QAction *>("command_undo")->isEnabled());
+        move("D", "R2", 0);
+        QVERIFY(rowFor(*table, "发布 / R1 / R2 / D / E") >= 0);
+        triggerCommand(window, QKeySequence::Undo);
+        QVERIFY(rowFor(*table, "发布 / A / B / C / D / E") >= 0);
+        triggerCommand(window, QKeySequence("Ctrl+Y"));
+        QVERIFY(rowFor(*table, "发布 / R1 / R2 / D / E") >= 0);
+    }
+
+    void exportWithLongLabels() {
+        QTemporaryDir dir;
+        auto path = dir.filePath("long.json");
+        auto session = roadmap::makeApplication()->createProject().value;
+        auto plan = session->plans().createPlan("发布").value;
+        roadmap::CreateTask longTask{plan, "研发平台交付前的多轮中文需求核查与验收准备工作"};
+        longTask.owner = "用户体验研究与开发质量保障工作组";
+        longTask.endDate.emplace(roadmap::Date{2027, 12, 31});
+        longTask.position = roadmap::Point{0, 0};
+        auto task = session->tasks().createTask(longTask);
+        QVERIFY(task);
+        longTask.milestone = true;
+        longTask.position = roadmap::Point{185, 0};
+        auto parent = session->tasks().createTask(longTask);
+        QVERIFY(parent);
+        auto id = parent.value;
+        for (int i = 0; i < 18; ++i)
+            id = session->tasks().createTask({plan, "子任务", id}).value;
+        auto state = session->view().state();
+        state.activePlan = plan;
+        QVERIFY(session->view().setState(state));
+        QVERIFY(session->saveAs(path.toStdString()));
+        MainWindow window;
+        show(window);
+        canvasFileDialog(window, false, path);
+        auto *graph = window.findChild<GraphView *>();
+        QCOMPARE(graph->nodeCount(), 2);
+        QImage last;
+        for (int theme : {0, 1}) {
+            withDialog("设置", [&] { triggerCommand(window, QKeySequence("Ctrl+,")); }, [&](QDialog &dialog) {
+                dialog.findChild<QComboBox *>("theme")->setCurrentIndex(theme);
+                dialog.findChild<QComboBox *>("fontScale")->setCurrentIndex(theme ? 3 : 1);
+                click(dialog, "确定");
+            });
+            graph->zoomBy(.3);
+            auto png = dir.filePath(QString("export-%1.png").arg(theme));
+            withDialog<QFileDialog>("导出画布图片", [&] { clickFileAction(window, "导出图片（PNG）…"); },
+                                    [&](QFileDialog &dialog) { choosePath(dialog, png); });
+            QImage image(png);
+            QVERIFY(!image.isNull() && image != last);
+            QCOMPARE(image, graph->renderCanvas());
+            const auto out = qEnvironmentVariable("ROADMAP_SETTINGS_SCREENSHOTS");
+            if (!out.isEmpty()) QVERIFY(image.save(out + QString("/long-%1.png").arg(theme)));
+            last = image;
+        }
+        window.setPage(1);
+        auto *table = window.findChild<TaskListPanel *>()->findChild<QTableWidget *>();
+        QCOMPARE(table->rowCount(), 20);
+        QVERIFY(table->item(0, 0)->toolTip().contains(QString::fromStdString(longTask.title)));
+        QVERIFY(window.close());
+    }
+
     void createThreeLevelsAndSaveAnEmptyLayer() {
         MainWindow window;
         show(window);
@@ -1426,9 +1569,11 @@ private slots:
     }
 
     void retryAfterWriteFailureAndExplicitlySaveView() {
-        MainWindow window(WorkbenchPresenter::InitialContent::Sample);
-        show(window);
         QTemporaryDir dir;
+        const auto preferences = dir.filePath("preferences.json");
+        MainWindow window(WorkbenchPresenter::InitialContent::Sample, nullptr, preferences);
+        show(window);
+        window.resize(1220, 760);
         QDir root(dir.path());
         QVERIFY(root.mkdir("target"));
         const auto path = dir.filePath("target/retry.json");
@@ -1441,6 +1586,20 @@ private slots:
         QVERIFY(root.rename("target", "unavailable"));
         withDialog(QStringLiteral("无法保存画布"), [&] { triggerCommand(window, QKeySequence::Save); },
                    [](QDialog &dialog) { dialog.accept(); });
+        QStringList stages;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &driver, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            stages.append(dialog->windowTitle());
+            if (dialog->windowTitle() == "保存画布") click(*dialog, "保存");
+            else dialog->reject();
+        });
+        driver.start(10);
+        QVERIFY(!window.close());
+        driver.stop();
+        QCOMPARE(stages, QStringList({"保存画布", "无法保存画布"}));
+        QVERIFY(window.isVisible() && !QFile::exists(preferences));
         QVERIFY(root.rename("unavailable", "target"));
         QString error;
         auto before = openSaved(path, &error);
@@ -1452,6 +1611,7 @@ private slots:
             click(dialog, QStringLiteral("取消"));
         });
         QVERIFY(window.isVisible());
+        QVERIFY(!QFile::exists(preferences));
         triggerCommand(window, QKeySequence::Save);
         auto retried = openSaved(path, &error);
         QVERIFY2(retried.project, qPrintable(error));

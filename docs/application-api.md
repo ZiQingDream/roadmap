@@ -64,6 +64,26 @@ target_link_libraries(my-view PRIVATE roadmap-core)
 | 记录跟进 | 填写结果和下次日期，或用 `clearNext` 明确暂不安排。投入可省略，填写时提供实际日期及半天倍数。历史用事件类型、前后值及发生时的事实展示，参见 [ADR-0010](adr/0010-structured-task-history.md)。 |
 | 处理错误 | 依据 `error.code`、`reason`、`field`、对象 ID、`conflictPath` 和 `impact` 决策。诊断文字仅供展示。失败时保留草稿，用户修正后再提交。 |
 
+## 会话级最大任务层级
+
+新会话默认不限层级，调用方负责在新建、打开或替换会话后设置上限。核心不读取桌面偏好。以下操作使用 `roadmap::IProjectSession &session` 和目标 `roadmap::TaskId parent`。
+
+```cpp
+auto policy = session.setMaxTaskDepth(3);
+auto limit = session.maxTaskDepth();       // std::optional<int>
+int deepest = session.deepestTaskDepth(); // 所有计划的最深未归档任务，空项目为 0
+auto preview = session.tasks().splitImpact(parent);
+if (!preview && preview.error.depth) {
+    const auto [allowed, projected] = *preview.error.depth;
+    // 向用户显示 allowed 和 projected
+}
+auto cleared = session.setMaxTaskDepth(std::nullopt);
+```
+
+上限须为正整数，无效参数返回 `InvalidArgument / invalid_depth`，保留原值。顶层任务为第 1 层。移动预览传入 `splitImpact(parent, moving)`。调用方必须先判断查询是否成功，成功且 `value` 为空才表示无需确认。预览、`createTask`、`moveBranch` 都会检查上限，超限返回 `RuleViolation / task_depth_limit`，`error.depth` 给出 `limit` 和 `projected`。即使已取得拆分确认令牌，提交仍按当前政策校验。
+
+移动按整支最深未归档任务判断，移后合规或严格变浅即可通过层级检查。已有超限任务仍可读写。调整上限不产生项目变更、脏标记或撤销记录。撤销与重做允许恢复超限结构，仍验证归属和依赖。见 [ADR-0011](adr/0011-task-depth-limit-for-edits.md)。
+
 ## 视图、撤销和保存
 
 创建、移动任务时可省略位置。使用 `layout()` 可单独查询位置和批量移动。布局移动与业务修改按实际顺序共同撤销。计划创建、跟进和投入不增加撤销步骤。历史记录会随回放追加，是否还有修改请以 `dirty()` 为准。

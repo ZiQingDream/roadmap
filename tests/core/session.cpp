@@ -224,6 +224,64 @@ void failedSaveAndInvalidCandidate(const std::filesystem::path &file) {
     std::filesystem::remove(invalid);
 }
 
+void depthPolicy(IRoadmapApplication &app, const std::string &file) {
+    auto s = app.createProject().value;
+    CHECK(!s->maxTaskDepth() && s->deepestTaskDepth() == 0);
+    auto plan = s->plans().createPlan("发布").value;
+    const auto add = [&](std::string title, std::optional<TaskId> parent = {}) {
+        auto result = s->tasks().createTask({plan, title, parent});
+        CHECK(result);
+        return result.value;
+    };
+    CHECK(s->setMaxTaskDepth(1));
+    auto a = add("A");
+    CHECK(!s->tasks().createTask({plan, "B", a}));
+    CHECK(s->setMaxTaskDepth({}));
+    auto b = add("B", a), c = add("C", b), d = add("D", c), e = add("E", d);
+    auto r1 = add("R1"), r2 = add("R2", r1), r3 = add("R3", r2), r4 = add("R4", r3);
+    auto p = add("P"), child = add("P1", p), leaf = add("已完成", child);
+    CHECK(s->tasks().setStatus(leaf, Status::Done));
+    auto x = add("X");
+    CHECK(s->dependencies().addDependency({x, a}));
+    CHECK(s->saveAs(file));
+    auto other = app.openProject(file).value;
+    auto preview = s->tasks().splitImpact(leaf);
+    CHECK(preview && preview.value);
+    int events = 0;
+    auto watch = s->changes().subscribe([&](const Change &) { ++events; });
+    CHECK(s->setMaxTaskDepth(3));
+    CHECK(!s->setMaxTaskDepth(0) && s->maxTaskDepth() == 3);
+    CHECK(!other->maxTaskDepth() && other->tasks().createTask({plan, "第四层", c}));
+    CreateTask extra{plan, "里程碑", leaf};
+    extra.milestone = true;
+    extra.confirmation = preview.value->token;
+    auto rejected = s->tasks().createTask(extra);
+    CHECK(!rejected && rejected.error.depth && rejected.error.depth->projected == 4);
+    CHECK(rejected.error.depth->limit == 3 && !s->tasks().splitImpact(leaf));
+    CHECK(s->deepestTaskDepth() == 5 && s->query().task(a).value.analysis.total == 1);
+    CHECK(s->query().task(e).value.analysis.blockers == std::vector<TaskId>{x});
+    for (const auto &target : {r3, r4}) {
+        const int depth = target == r3 ? 5 : 6;
+        CHECK(s->tasks().splitImpact(target, d).error.depth->projected == depth);
+        CHECK(s->tasks().moveBranch({d, plan, target}).error.depth->projected == depth);
+    }
+    CHECK(s->tasks().moveBranch({child, plan, r2}).error.depth->projected == 4);
+    CHECK(events == 0 && !s->dirty());
+    for (const auto &target : {r1, r2}) {
+        CHECK(s->tasks().moveBranch({d, plan, target}));
+        CHECK(s->undoService().undo() && s->deepestTaskDepth() == 5);
+    }
+    CHECK(!s->dependencies().addDependency({e, a}));
+    CHECK(s->tasks().editTask({e, "深层修改"}));
+    CHECK(s->followUps().recordFollowUp({e, "跟进", {}, true}));
+    CHECK(s->tasks().setStatus(e, Status::Doing));
+    CHECK(s->save() && app.openProject(file).value->query().task(e).value.title == "深层修改");
+    CHECK(s->setMaxTaskDepth({}));
+    auto newId = add("第四层", c);
+    CHECK(s->undoService().undo() && s->setMaxTaskDepth(3));
+    CHECK(s->undoService().redo() && s->query().task(newId));
+}
+
 int main() {
     try {
         independentSessions();
@@ -236,6 +294,7 @@ int main() {
             ("roadmap-core-" + std::to_string(std::random_device{}()));
         CHECK(std::filesystem::create_directory(directory));
         const auto file = directory / std::filesystem::u8path("画布.json");
+        depthPolicy(*makeApplication(), file.u8string());
         twoPlansAndTwoSessions(*makeApplication(), file.u8string());
         std::filesystem::remove(std::filesystem::u8path(file.u8string() + ".copy"));
         saveAndReopen(*makeApplication(), file.u8string());

@@ -30,6 +30,8 @@ struct Error {
     std::vector<PlanId> plans;
     std::vector<TaskId> conflictPath;
     std::optional<Impact> impact;
+    struct DepthViolation { int limit, projected; };
+    std::optional<DepthViolation> depth;
 };
 
 // Value is meaningful only on success. Inspect code and reason, never diagnostic.

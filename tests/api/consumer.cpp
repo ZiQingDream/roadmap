@@ -9,6 +9,11 @@ static_assert(!std::is_convertible_v<TaskId, PlanId>);
 static_assert(!std::is_convertible_v<PlanId, TaskId>);
 static_assert(!std::is_convertible_v<std::string, TaskId>);
 
+Result<void> configureDepth(IProjectSession &session, std::optional<int> limit) {
+    if (session.maxTaskDepth() == limit) return {};
+    return session.setMaxTaskDepth(limit);
+}
+
 Scope branchOf(TaskId task) {
     return Scope::branch(task);
 }

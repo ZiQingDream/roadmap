@@ -81,7 +81,55 @@ Project::Edit editFields(const EditTask &request, bool confirmed = false) {
             request.status ? statusKey(*request.status) : QString{}, confirmed};
 }
 
+int taskDepth(const Project &project, const QString &id) {
+    int depth = 0;
+    for (auto task = project.node(id); task; task = project.node(task->parentId)) ++depth;
+    return depth;
+}
+
+// Count active levels below a plan or task without recursion, even for imported deep plans.
+int descendantLevels(const Project &project, const QString &root) {
+    QVector<QString> level{root};
+    int depth = 0;
+    while (!level.isEmpty()) {
+        QVector<QString> next;
+        for (const auto &id : level) next += project.childIds(id);
+        if (!next.isEmpty()) ++depth;
+        level.swap(next);
+    }
+    return depth;
+}
+
 }  // namespace
+
+Result<void> ProjectSession::setMaxTaskDepth(std::optional<int> limit) {
+    if (limit && *limit < 1)
+        return {{ErrorCode::InvalidArgument, "invalid_depth", "maxTaskDepth", "最大任务层级必须为正整数。"}};
+    depthLimit_ = limit;
+    return {};
+}
+
+int ProjectSession::deepestTaskDepth() const {
+    int deepest = 0;
+    for (const auto &plan : model_.plans())
+        deepest = qMax(deepest, descendantLevels(model_, plan.first));
+    return deepest;
+}
+
+Error ProjectSession::checkDepth(const TaskId &parent, std::optional<TaskId> moving) const {
+    if (!depthLimit_) return {};
+    const int root = taskDepth(model_, qt(parent)) + 1;
+    // Moving upwards reduces the depth of every descendant, including over-limit ones.
+    if (moving && root < taskDepth(model_, qt(*moving))) return {};
+    const int projected = root + (moving ? descendantLevels(model_, qt(*moving)) : 0);
+    if (projected <= *depthLimit_) return {};
+    Error error{ErrorCode::RuleViolation, "task_depth_limit", "parent",
+                QStringLiteral("最大任务层级为 %1，预计最深为第 %2 层。").arg(*depthLimit_).arg(projected).toStdString(),
+                {parent}};
+    if (moving) error.tasks.push_back(*moving);
+    error.depth = Error::DepthViolation{*depthLimit_, projected};
+    return error;
+}
 
 Result<std::optional<Impact>> ProjectSession::splitImpact(const TaskId &parent, std::optional<TaskId> moving) const {
     const auto *item = model_.node(qt(parent));
@@ -93,6 +141,7 @@ Result<std::optional<Impact>> ProjectSession::splitImpact(const TaskId &parent, 
         if (problem) return {{}, {ErrorCode::RuleViolation, problem.reason, "parent", problem.message.toStdString(),
                                   {*moving, parent}, {}, ids(problem.path)}};
     }
+    if (auto error = checkDepth(parent, moving); error.depth) return {{}, error};
     return {confirmations_.split(model_, parent, moving)};
 }
 
@@ -107,6 +156,9 @@ Result<TaskId> ProjectSession::createTask(const CreateTask &request) {
     if (parent && parent->planId != plan)
         return {{}, rejected("node.create", {ErrorCode::RuleViolation, "cross_plan", "parent",
                                               "父任务属于其他计划。", {*request.parent}, {request.plan}})};
+    if (request.parent) {
+        if (auto error = checkDepth(*request.parent); error.depth) return {{}, rejected("node.create", error)};
+    }
     EditTask fields{{}, request.title,
                     request.owner.value_or(parent ? parent->owner.toStdString() : std::string{}),
                     request.notes, request.originalDue, request.startDate,
@@ -223,6 +275,9 @@ Result<void> ProjectSession::moveBranch(const MoveBranch &request) {
                     {request.id}, {request.plan}, ids(conflict.path)};
         if (request.parent) error.tasks.push_back(*request.parent);
         return {rejected("branch.move", std::move(error))};
+    }
+    if (request.parent) {
+        if (auto error = checkDepth(*request.parent, request.id); error.depth) return {rejected("branch.move", error)};
     }
     auto location = placement(target, request.position);
     if (!location) return {rejected("branch.move", location.error)};

@@ -155,10 +155,20 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
         painter->drawText(QRectF(inset, 42, titleWidth, 46), Qt::AlignVCenter,
                           QFontMetrics(compact).elidedText(card.title, Qt::ElideRight, titleWidth));
     } else {
-        const QFont caption = appFont(8.5);
+        const auto fit = [](QFont font, int height, const QString &text = {}, int width = 0) {
+            while (font.pointSizeF() > 6) {
+                const QFontMetrics metrics(font);
+                if (metrics.height() <= height && (text.isEmpty() || metrics.horizontalAdvance(text) <= width)) break;
+                font.setPointSizeF(font.pointSizeF() - .5);
+            }
+            return font;
+        };
+        const auto primary = card.compactBadges.value(0);
+        const QFont caption = fit(appFont(8.5), 20, primary, titleWidth - 14);
         const QFontMetrics captionMetrics(caption);
         const auto draw = [&](const QRectF &rect, const QString &text, const QFont &font, const QColor &color,
                               Qt::Alignment alignment = Qt::AlignLeft) {
+            if (rect.width() <= 0) return;
             painter->setFont(font);
             painter->setPen(color);
             painter->drawText(rect, alignment | Qt::AlignVCenter,
@@ -167,13 +177,14 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
         drawSketchIcon(*painter, icon, QRectF(inset, 11, 15, 15), baseEdge);
         const QString heading = card.childCount ? QStringLiteral("%1 · %2").arg(card.kind, card.owner) : card.kind;
         draw(QRectF(inset + 19, 8, width - 62, 20), heading, caption, theme_.muted);
-        draw(QRectF(inset, 30, titleWidth, 29), card.title, titleFont, theme_.text);
+        draw(QRectF(inset, 30, titleWidth, 27), card.title, fit(titleFont, 27), theme_.text);
 
         QStringList counts;
         if (card.crossPredecessors) counts << QStringLiteral("前置 %1").arg(card.crossPredecessors);
         if (card.crossSuccessors) counts << QStringLiteral("后续 %1").arg(card.crossSuccessors);
         const QString cross = counts.join(QStringLiteral(" · "));
-        const int crossWidth = qMin(captionMetrics.horizontalAdvance(cross) + 2, titleWidth - 51);
+        const int remaining = titleWidth - captionMetrics.horizontalAdvance(primary) - 16;
+        const int crossWidth = qBound(0, captionMetrics.horizontalAdvance(cross) + 2, qMax(0, remaining));
         if (!cross.isEmpty())
             draw(QRectF(width - inset - crossWidth, 57, crossWidth, 20), cross, caption, theme_.cross, Qt::AlignRight);
         const int statusEnd = width - inset - (cross.isEmpty() ? 0 : crossWidth + 3);
@@ -198,7 +209,7 @@ void CardPainter::paint(QPainter *painter, NodeGraphicsObject &node) const {
         const QString left = showProgress ? QStringLiteral("直接子任务 %1").arg(card.childCount) : card.owner;
         const QString right = showProgress ? card.progress
                                 : card.due.isEmpty() ? QStringLiteral("未安排日期") : QStringLiteral("截至 %1").arg(card.due);
-        const QFont rightFont = showProgress ? numberFont(10) : caption;
+        const QFont rightFont = fit(showProgress ? numberFont(10) : caption, 23, right, titleWidth - 2);
         const int rightWidth = QFontMetrics(rightFont).horizontalAdvance(right) + 2;
         const int rightEdge = width - inset;
         draw(QRectF(inset, height - 25, rightEdge - inset - rightWidth - 5, 23), left, caption, theme_.muted);
@@ -326,7 +337,7 @@ GraphView::GraphView(WorkbenchPresenter *project, QWidget *parent)
         const QString id = pendingClick_;
         selectNodes({id}, id, Selection::Inspect);
     });
-    setAccessibleDescription(QStringLiteral("拖动空白平移，Ctrl+拖动框选，方向键选节点，F2 编辑，Shift+F10 打开操作菜单。"));
+    setBindings(bindings_);
     panDelay_.setSingleShot(true);
     panDelay_.setInterval(280);
     connect(&panDelay_, &QTimer::timeout, this, [this] {
@@ -340,6 +351,12 @@ GraphView::GraphView(WorkbenchPresenter *project, QWidget *parent)
 GraphView::~GraphView() {
     disconnect(graphScene_.get(), nullptr, this, nullptr);
     setScene(nullptr);
+}
+
+void GraphView::setBindings(const Shortcuts::Bindings &bindings) {
+    bindings_ = bindings;
+    setAccessibleDescription(QStringLiteral("拖动空白平移，Ctrl+拖动框选，方向键选节点，%1，Shift+F10 打开操作菜单。")
+        .arg(bindings_.hint("edit", "编辑")));
 }
 
 void GraphView::setTheme(const Theme &theme) {
@@ -805,7 +822,7 @@ bool GraphView::viewportEvent(QEvent *event) {
                 lines << QStringLiteral("直接子任务 %1 · 叶子进度 %2").arg(card.childCount).arg(card.progress);
             if (card.crossPredecessors) lines << QStringLiteral("跨画布前置 %1").arg(card.crossPredecessors);
             if (card.crossSuccessors) lines << QStringLiteral("跨画布后续 %1").arg(card.crossSuccessors);
-            lines << QStringLiteral("单击或按 F2 编辑，双击进入子任务");
+            lines << bindings_.hint("edit", "编辑") + "，双击进入子任务";
             lines.removeAll(QString());
             QToolTip::showText(help->globalPos(), lines.join(QLatin1Char('\n')), viewport());
             return true;
@@ -852,11 +869,15 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
             menu->deleteLater();
             return;
         }
-        addDialogAction(menu, QStringLiteral("编辑（F2）"), [this, id = card.id] { emit nodeEditRequested(id); });
+        addDialogAction(menu, bindings_.hint("edit", "编辑"), [this, id = card.id] { emit nodeEditRequested(id); });
         addDialogAction(menu, QStringLiteral("进入子任务"), [this, id = card.id] { emit enterRequested(id); });
-        addDialogAction(menu, QStringLiteral("新建子任务…"), [this, id = card.id] {
+        auto *create = addDialogAction(menu, QStringLiteral("新建子任务…"), [this, id = card.id] {
             emit nodeCreateRequested(QStringLiteral("task"), id, newNodePosition(id));
         });
+        const auto reason = project_->creationError(card.id);
+        create->setEnabled(reason.isEmpty());
+        create->setToolTip(reason);
+        menu->setToolTipsVisible(true);
         addDialogAction(menu, card.milestone ? QStringLiteral("取消里程碑标记") : QStringLiteral("标记为里程碑"),
                         [this, id = card.id, marked = !card.milestone] { emit milestoneRequested(id, marked); });
         addDialogAction(menu, QStringLiteral("记录跟进…"), [this, id = card.id] { emit followRequested(id); });
@@ -896,10 +917,14 @@ void GraphView::showContextMenu(const QPoint &pos, bool keyboard) {
     if (menu->isEmpty()) {
         const QPointF point = keyboard ? newNodePosition() : mapToScene(pos);
         const QString parent = canvas_ == project_->scope() ? QString() : canvas_;
-        addDialogAction(menu, parent.isEmpty() ? QStringLiteral("新建任务…") : QStringLiteral("新建子任务…"),
+        auto *create = addDialogAction(menu, parent.isEmpty() ? QStringLiteral("新建任务…") : QStringLiteral("新建子任务…"),
                         [this, point, parent] { emit nodeCreateRequested(QStringLiteral("task"), parent, point); });
+        const auto reason = project_->creationError(parent);
+        create->setEnabled(reason.isEmpty());
+        create->setToolTip(reason);
+        menu->setToolTipsVisible(true);
         menu->addSeparator();
-        menu->addAction(QStringLiteral("适配全部（Ctrl+0）"), this, &GraphView::fitAll);
+        menu->addAction(bindings_.hint("fit", "适配全部"), this, &GraphView::fitAll);
     }
     menu->popup(viewport()->mapToGlobal(pos));
 }
@@ -928,9 +953,21 @@ QString GraphView::nearestNode(const QPointF &origin, const QPointF &direction) 
 }
 
 void GraphView::keyPressEvent(QKeyEvent *event) {
+    // Modifier presses precede a modified edit shortcut. Keep the single-click target pending.
+    if (event->key() >= Qt::Key_Shift && event->key() <= Qt::Key_Alt) {
+        event->ignore();
+        return;
+    }
+    const auto key = Shortcuts::portable(QKeySequence(event->key() | int(event->modifiers())));
+    const auto keys = bindings_.keys.value("edit");
+    const bool editing = !key.isEmpty() && (keys[0] == key || keys[1] == key);
     if (clickDelay_.isActive()) {
         clickDelay_.stop();
-        if (event->key() == Qt::Key_F2 && !selectNodes({pendingClick_}, pendingClick_)) return;
+        if (editing && !selectNodes({pendingClick_}, pendingClick_)) return;
+    }
+    if (editing) {
+        if (!selected_.isEmpty()) emit nodeEditRequested(selected_);
+        return;
     }
     const QString id = selected_;
     switch (event->key()) {
@@ -942,9 +979,6 @@ void GraphView::keyPressEvent(QKeyEvent *event) {
             emit interactionMessage(QStringLiteral("已取消连线"));
         } else if (gesture_ != Gesture::Idle) cancelGesture();
         else selectNodes({}, {}, Selection::Inspect);
-        break;
-    case Qt::Key_F2:
-        if (!id.isEmpty()) emit nodeEditRequested(id);
         break;
     case Qt::Key_Return:
     case Qt::Key_Enter:

@@ -34,6 +34,27 @@ class GraphGestures : public QObject {
     Q_OBJECT
 
 private slots:
+    void scaledCardInteractions() {
+        Canvas c;
+        const auto before = c.project.position(c.first);
+        const auto center = c.view.cameraCenter();
+        const auto original = c.view.renderCanvas();
+        applyFonts({}, 125);
+        c.view.setTheme(Theme::darkTheme());
+        QCOMPARE(c.project.position(c.first), before);
+        QCOMPARE(c.view.cameraCenter(), center);
+        const auto normal = c.view.renderCanvas();
+        QCOMPARE(original.size(), normal.size());
+        QVERIFY(original != normal);
+        c.view.zoomBy(.3);
+        QCOMPARE(c.view.renderCanvas(), normal);
+        c.view.resetZoom();
+        QTest::mouseClick(c.view.viewport(), Qt::LeftButton, Qt::NoModifier, c.view.mapFromScene(157, 17));
+        QCOMPARE(c.enter.count(), 1);
+        dragAndConnectDoNotEditOrEnter();
+        applyFonts({}, 100);
+    }
+
     void doubleClickNeverOpensProperties() {
         Canvas c;
         QVERIFY2(!c.first.isEmpty(), qPrintable(c.error));

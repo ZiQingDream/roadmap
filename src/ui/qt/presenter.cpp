@@ -18,6 +18,7 @@ WorkbenchPresenter::WorkbenchPresenter(roadmap::Session session) {
 void WorkbenchPresenter::bind(roadmap::Session session) {
     subscription_.reset();
     session_ = std::move(session);
+    setMaxTaskDepth(maxDepth_);
     inspectedId_.clear();
     listMoves_.clear();
     refreshProject();

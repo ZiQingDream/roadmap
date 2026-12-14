@@ -2,6 +2,8 @@
 
 #include "presenter.hpp"
 #include "theme.hpp"
+#include "preferences.hpp"
+#include "shortcuts.hpp"
 
 #include <QMainWindow>
 #include <QTransform>
@@ -35,7 +37,8 @@ class MainWindow : public QMainWindow, private WorkbenchPresenter::Editor {
     Q_OBJECT
 
 public:
-    explicit MainWindow(WorkbenchPresenter::InitialContent content = WorkbenchPresenter::InitialContent::Empty, QWidget *parent = nullptr);
+    explicit MainWindow(WorkbenchPresenter::InitialContent content = WorkbenchPresenter::InitialContent::Empty, QWidget *parent = nullptr,
+                        const QString &preferencePath = {});
     void setPage(int index);
     void openScope(const QString &scope);
 
@@ -46,6 +49,17 @@ protected:
 
 private:
     static constexpr int TaskListPage = 1;
+    PreferenceStore store_;
+    Preferences preferences_;
+    QMap<QString, QAction *> commands_;
+    Shortcuts::Bindings bindings_;
+    QPushButton *searchButton_ = nullptr;
+    QPushButton *fitButton_ = nullptr;
+    void openSettings(bool shortcuts = false);
+    void changeTheme(bool dark);
+    void applyPreferences(const Preferences &preferences);
+    void updateShortcuts();
+    void updateCreation();
     void buildToolbar();
     void buildDocks();
     void rebuildPlanButtons();
@@ -137,7 +151,13 @@ private:
     QButtonGroup *pages_ = nullptr;
     QButtonGroup *plans_ = nullptr;
     QVBoxLayout *planLayout_ = nullptr;
-    QByteArray defaultDocks_;
+    void restoreDocks(const QByteArray &state);
+    void captureDocks();
+    void initializeLayouts();
+    bool persistLayouts();
+    QByteArray defaultDocks_, initialGeometry_, entryDocks_;
+    QMap<int, QByteArray> viewDocks_, changedDocks_;
+    bool restoring_ = false;
     bool laidOut_ = false;
     bool compact_ = false;
     int page_ = 0;

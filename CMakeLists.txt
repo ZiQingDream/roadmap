@@ -131,6 +131,10 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(UI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/qt)
 add_library(roadmap-ui-qt OBJECT
+    ${UI_DIR}/settingsdialog.cpp
+    ${UI_DIR}/shortcuteditor.cpp
+    ${UI_DIR}/preferences.cpp
+    ${UI_DIR}/shortcuts.cpp
     ${UI_DIR}/presenter.hpp
     ${UI_DIR}/presenter.cpp
     ${UI_DIR}/actions.cpp

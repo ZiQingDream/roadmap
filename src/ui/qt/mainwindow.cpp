@@ -1,6 +1,9 @@
 #include "mainwindow.hpp"
 
 #include "dialogs.hpp"
+#include "settingsdialog.hpp"
+#include <QPointer>
+#include <QScreen>
 #include "graphview.hpp"
 #include "panels.hpp"
 #include "taskpicker.hpp"
@@ -29,7 +32,6 @@
 #include <QResizeEvent>
 #include <QSaveFile>
 #include <QScrollArea>
-#include <QShortcut>
 #include <QShowEvent>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -38,6 +40,7 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <optional>
 
 namespace {
@@ -127,7 +130,7 @@ public:
         setObjectName(QStringLiteral("planButton"));
         setCheckable(true);
         setCursor(Qt::PointingHandCursor);
-        setFont(appFont(10.5, QFont::Medium));
+        setUiFont(this, 10.5, QFont::Medium);
         setMinimumHeight(42);
     }
 
@@ -249,7 +252,7 @@ QHBoxLayout *dockHeading(QDockWidget *dock, SketchIcon icon) {
     symbol->setFixedSize(18, 18);
     layout->addWidget(symbol);
     auto *label = new QLabel(dock->windowTitle(), title);
-    label->setFont(appFont(10.5, QFont::DemiBold));
+    setUiFont(label, 10.5, QFont::DemiBold);
     layout->addWidget(label, 1);
     dock->setTitleBarWidget(host);
     return layout;
@@ -287,6 +290,7 @@ Decision prompt(QWidget *parent, const QString &title, const QString &message,
         safe->setDefault(true);
         safe->setFocus();
     }
+    dialog.adjustSize();
     return static_cast<Decision>(dialog.exec());
 }
 
@@ -303,8 +307,8 @@ QString chooseSavePath(QWidget *parent, const QString &title, const QString &sug
 
 }  // namespace
 
-MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *parent)
-    : QMainWindow(parent), project_(content) {
+MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *parent, const QString &preferencePath)
+    : QMainWindow(parent), store_(preferencePath), project_(content) {
     resize(1440, 900);
     setMinimumSize(1024, 680);
     buildToolbar();
@@ -321,11 +325,11 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     auto *heading = new QVBoxLayout;
     heading->setSpacing(0);
     pageLabel_ = new QLabel(header);
-    pageLabel_->setFont(appFont(9));
+    setUiFont(pageLabel_, 9);
     pageLabel_->setProperty("role", "muted");
     pageTitle_ = new SketchTitle(header);
     pageTitle_->setTextFormat(Qt::PlainText);
-    pageTitle_->setFont(displayFont(32, true));
+    setUiFont(pageTitle_, 32, -1, Face::Handwriting);
     pageTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     pageTitle_->setContentsMargins(0, 0, 9, 6);
     heading->addWidget(pageLabel_);
@@ -345,9 +349,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
         }
     });
     backButton_ = iconButton(QStringLiteral("后退"), SketchIcon::Back, header);
-    backButton_->setToolTip(QStringLiteral("返回原画布和视角（Alt+←）"));
     forwardButton_ = iconButton(QStringLiteral("前进"), SketchIcon::Arrow, header);
-    forwardButton_->setToolTip(QStringLiteral("前进（Alt+→）"));
     upButton_ = makeButton(QStringLiteral("上级"), QStringLiteral("quiet"), header);
     upButton_->setAccessibleName(QStringLiteral("返回上级"));
     upButton_->setToolTip(QStringLiteral("返回上级画布"));
@@ -381,6 +383,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     overlay->addWidget(addChild_, 0, Qt::AlignCenter);
     auto *createMenu = new QMenu(createButton_);
     createButton_->setMenu(createMenu);
+    createMenu->setToolTipsVisible(true);
     const auto createHere = [this](const QString &kind) {
         const auto scope = page_ == TaskListPage ? list_->scope() : project_.canvas();
         createTask(kind, scope == project_.scope() ? QString() : scope, graph_->newNodePosition(scope));
@@ -429,7 +432,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     auto *zoomOut = iconButton(QStringLiteral("缩小"), SketchIcon::Minus, legendHost, 29);
     auto *zoomIn = iconButton(QStringLiteral("放大"), SketchIcon::Plus, legendHost, 29);
     auto *fit = iconButton(QStringLiteral("适配全部"), SketchIcon::Fit, legendHost);
-    fit->setToolTip(QStringLiteral("适配全部（Ctrl+0）"));
+    fitButton_ = fit;
     auto *fitSelection = iconButton(QStringLiteral("聚焦所选"), SketchIcon::Focus, legendHost);
     legendLayout->addWidget(legend, 1);
     legendLayout->addWidget(zoomOut);
@@ -450,7 +453,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     emptyPage_ = new QWidget(stack_);
     auto *emptyLayout = new QVBoxLayout(emptyPage_);
     auto *emptyMessage = new QLabel(QStringLiteral("当前项目还没有计划"), emptyPage_);
-    emptyMessage->setFont(appFont(12));
+    setUiFont(emptyMessage, 12);
     auto *firstPlan = makeButton(QStringLiteral("新建计划"), QStringLiteral("primary"), emptyPage_);
     connect(firstPlan, &QPushButton::clicked, createPlanAction_, &QAction::trigger);
     emptyLayout->addStretch();
@@ -462,7 +465,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     workspaceLayout->addWidget(board, 1);
     status_ = new QStatusBar(workspace);
     status_->setSizeGripEnabled(false);
-    status_->setFont(appFont(9));
+    setUiFont(status_, 9);
     workspaceLayout->addWidget(status_);
     setCentralWidget(workspace);
 
@@ -472,6 +475,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
         follow_->sync();
         detail_->sync(false);
         list_->sync();
+        updateCreation();
         timeline_->sync();
         metrics_->followScope(project_.scope());
         legend->apply(theme_);
@@ -546,25 +550,31 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     });
     connect(detail_, &DetailPanel::removeDependencyRequested, this, removeEdge);
     connect(detail_, &DetailPanel::selectRequested, this, &MainWindow::locate);
+    connect(list_, &TaskListPanel::scopeChanged, this, &MainWindow::updateCreation);
     connect(list_, &TaskListPanel::menuRequested, this, &MainWindow::showListMenu);
     connect(list_, &TaskListPanel::openRequested, this, selectTask);
     connect(list_, &TaskListPanel::editRequested, this, editNode);
     connect(timeline_, &TimelinePanel::openRequested, this, selectTask);
 
-    auto *searchShortcut = new QShortcut(QKeySequence::Find, this);
-    connect(searchShortcut, &QShortcut::activated, this, &MainWindow::openSearch);
-    auto *backShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Left), this);
-    connect(backShortcut, &QShortcut::activated, this, [this] { visitHistory(false); });
-    auto *forwardShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Right), this);
-    connect(forwardShortcut, &QShortcut::activated, this, [this] { visitHistory(true); });
-    auto *locateShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this);
-    connect(locateShortcut, &QShortcut::activated, this, [this] {
+    const auto command = [this](const QString &id, auto execute) {
+        auto *action = new QAction(Shortcuts::name(id), this);
+        connect(action, &QAction::triggered, this, execute);
+        commands_[id] = action;
+        addAction(action);
+    };
+    commands_["plan"] = createPlanAction_;
+    commands_["task"] = createTaskAction_;
+    commands_["milestone"] = createMilestoneAction_;
+    addAction(createTaskAction_);
+    addAction(createMilestoneAction_);
+    command("search", [this] { if (!project_.scope().isEmpty()) openSearch(); });
+    command("back", [this] { visitHistory(false); });
+    command("forward", [this] { visitHistory(true); });
+    command("locate", [this] {
         if (!project_.inspectedId().isEmpty()) locate(project_.inspectedId());
     });
-    auto *fitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
-    connect(fitShortcut, &QShortcut::activated, graph_, &GraphView::fitAll);
-    auto *focusShortcut = new QShortcut(QKeySequence(Qt::Key_F6), this);
-    connect(focusShortcut, &QShortcut::activated, this, [this] {
+    command("fit", [this] { if (page_ == 0) graph_->fitAll(); });
+    command("focus", [this] {
         QWidget *center = page_ == 0 ? static_cast<QWidget *>(graph_) : stack_->currentWidget();
         QWidget *panes[] = {planDock_, center, followDock_, detailDock_};
         QWidget *focus = QApplication::focusWidget();
@@ -578,7 +588,7 @@ MainWindow::MainWindow(WorkbenchPresenter::InitialContent content, QWidget *pare
     connect(status_, &QStatusBar::messageChanged, this, [this](const QString &message) {
         if (message.isEmpty()) refreshStatus();
     });
-    applyTheme(theme_);
+    applyPreferences(store_.load());
     refreshChrome();
     timeline_->sync();
     refreshStatus();
@@ -590,9 +600,9 @@ void MainWindow::buildToolbar() {
     auto *file = menu->addMenu(QStringLiteral("文件"));
     createPlanAction_ = file->addAction(QStringLiteral("新建计划…"), this, &MainWindow::createPlan);
     file->addSeparator();
-    file->addAction(QStringLiteral("打开画布…"), this, &MainWindow::openCanvas)->setShortcut(QKeySequence::Open);
-    file->addAction(QStringLiteral("保存画布"), this, [this] { saveCanvas(false); })->setShortcut(QKeySequence::Save);
-    file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); })->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+    commands_["open"] = file->addAction(QStringLiteral("打开画布…"), this, &MainWindow::openCanvas);
+    commands_["save"] = file->addAction(QStringLiteral("保存画布"), this, [this] { saveCanvas(false); });
+    commands_["saveAs"] = file->addAction(QStringLiteral("画布另存为…"), this, [this] { saveCanvas(true); });
     exportAction_ = file->addAction(QStringLiteral("导出图片（PNG）…"), this, &MainWindow::exportCanvas);
     file->addSeparator();
     resetAction_ = file->addAction(QStringLiteral("重置示例"), this, [this] {
@@ -615,13 +625,10 @@ void MainWindow::buildToolbar() {
 
     auto *edit = menu->addMenu(QStringLiteral("编辑"));
     auto *undo = edit->addAction(QStringLiteral("撤销"));
-    undo->setShortcut(QKeySequence::Undo);
+    commands_["undo"] = undo;
     undo->setEnabled(false);
     auto *redo = edit->addAction(QStringLiteral("重做"));
-    auto redoKeys = QKeySequence::keyBindings(QKeySequence::Redo);
-    const QKeySequence ctrlY(Qt::CTRL | Qt::Key_Y);
-    if (!redoKeys.contains(ctrlY)) redoKeys.append(ctrlY);
-    redo->setShortcuts(redoKeys);
+    commands_["redo"] = redo;
     redo->setEnabled(false);
     auto replay = [this](bool undoing) {
         if (!resolveDraft()) return;
@@ -645,6 +652,9 @@ void MainWindow::buildToolbar() {
     editActions_->setExclusive(false);
     for (auto *action : edit->actions()) editActions_->addAction(action);
 
+    edit->addSeparator();
+    commands_["settings"] = edit->addAction(QStringLiteral("设置…"), this, [this] { openSettings(); });
+
     auto *view = menu->addMenu(QStringLiteral("视图"));
     auto *appearance = new QActionGroup(this);
     auto *light = lightAction_ = view->addAction(QStringLiteral("浅色"));
@@ -654,15 +664,23 @@ void MainWindow::buildToolbar() {
     light->setChecked(true);
     appearance->addAction(light);
     appearance->addAction(dark);
-    connect(light, &QAction::triggered, this, [this] { applyTheme(Theme::light()); });
-    connect(dark, &QAction::triggered, this, [this] { applyTheme(Theme::darkTheme()); });
+    connect(light, &QAction::triggered, this, [this] { changeTheme(false); });
+    connect(dark, &QAction::triggered, this, [this] { changeTheme(true); });
     view->addSeparator();
     view->addAction(QStringLiteral("停靠近期跟进"), this, [this] {
         followDock_->setFloating(false);
         followDock_->show();
     });
     view->addAction(QStringLiteral("复位停靠"), this, [this] {
-        if (!defaultDocks_.isEmpty() && resolveDraft()) restoreState(defaultDocks_);
+        QPointer<QWidget> focus = QApplication::focusWidget();
+        if (defaultDocks_.isEmpty()) return;
+        if (resolveDraft()) {
+            restoreDocks(defaultDocks_);
+            changedDocks_[page_] = saveState();
+        } else if (focus && focus->isVisible()) {
+            focus->window()->activateWindow();
+            focus->setFocus();
+        }
     });
 
     auto *help = menu->addMenu(QStringLiteral("帮助"));
@@ -670,8 +688,9 @@ void MainWindow::buildToolbar() {
         prompt(this, QStringLiteral("画布操作"),
             QStringLiteral("单击打开属性，双击或点击 › 进入子任务，Ctrl+单击增减选区，Ctrl+拖动空白处框选。\n"
                            "拖动空白处平移，右键打开菜单。滚轮围绕指针缩放。\n"
-                           "方向键选择节点，F2 编辑，回车定位，Shift+F10 打开节点菜单。\n"
-                           "Ctrl+F 搜索，Ctrl+0 适配全部，Alt+← / → 后退或前进。"));
+                           "方向键选择节点，回车定位，Shift+F10 打开节点菜单。\n%1 · %2 · %3 · %4 · %5")
+                .arg(bindings_.hint("edit", "编辑"), bindings_.hint("search", "搜索"), bindings_.hint("fit", "适配全部"),
+                     bindings_.hint("back", "后退"), bindings_.hint("forward", "前进")));
     });
     help->addAction(QStringLiteral("关于"), this, [this] {
         prompt(this, QStringLiteral("项目路线图工作台"),
@@ -703,10 +722,10 @@ void MainWindow::buildToolbar() {
     auto *brandLabels = new QVBoxLayout;
     brandLabels->setSpacing(3);
     auto *brandTitle = new QLabel(QStringLiteral("路线图工作台"), identity);
-    brandTitle->setFont(displayFont(15));
+    setUiFont(brandTitle, 15, -1, Face::Heading);
     projectTitle_ = new QLabel(project_.title(), identity);
     projectTitle_->setTextFormat(Qt::PlainText);
-    projectTitle_->setFont(appFont(9.5));
+    setUiFont(projectTitle_, 9.5);
     projectTitle_->setProperty("role", "muted");
     projectTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     brandLabels->addWidget(brandTitle);
@@ -729,7 +748,8 @@ void MainWindow::buildToolbar() {
         pages_->addButton(button, index);
         connect(button, &QPushButton::clicked, this, [this, index] { setPage(index); });
         switchLayout->addWidget(button);
-        view->addAction(names.at(index), this, [this, index] { setPage(index); })->setShortcut(QKeySequence(Qt::CTRL | (Qt::Key_1 + index)));
+        const QStringList ids{"canvas", "list", "gantt"};
+        commands_[ids.at(index)] = view->addAction(names.at(index), this, [this, index] { setPage(index); });
     }
     topLayout->addWidget(switcher, 0, 1);
 
@@ -738,7 +758,7 @@ void MainWindow::buildToolbar() {
     buttons->setContentsMargins(0, 0, 0, 0);
     buttons->setSpacing(6);
     buttons->addStretch();
-    auto *search = makeButton(QStringLiteral("搜索  Ctrl+F"), QStringLiteral("quiet"), actions);
+    auto *search = searchButton_ = makeButton(QStringLiteral("搜索"), QStringLiteral("quiet"), actions);
     search->setAccessibleName(QStringLiteral("搜索节点"));
     bindIcon(search, SketchIcon::Search);
     connect(search, &QPushButton::clicked, this, &MainWindow::openSearch);
@@ -770,7 +790,7 @@ void MainWindow::buildDocks() {
     folder->setProperty("sketchIcon", int(SketchIcon::Folder));
     plansHeading->addWidget(folder);
     auto *planLabel = new QLabel(QStringLiteral("项目计划"), planBody);
-    planLabel->setFont(appFont(10.5, QFont::DemiBold));
+    setUiFont(planLabel, 10.5, QFont::DemiBold);
     plansHeading->addWidget(planLabel, 1);
     navigation->addLayout(plansHeading);
     navigation->addSpacing(13);
@@ -795,16 +815,16 @@ void MainWindow::buildDocks() {
     noteLayout->setSpacing(5);
     progressTitle_ = new QLabel(note);
     progressTitle_->setProperty("role", "muted");
-    progressTitle_->setFont(appFont(9, QFont::Medium));
+    setUiFont(progressTitle_, 9, QFont::Medium);
     noteLayout->addWidget(progressTitle_);
     auto *measures = new QHBoxLayout;
     measures->setSpacing(5);
     progressValue_ = new QLabel(note);
-    progressValue_->setFont(numberFont(21));
+    setUiFont(progressValue_, 21, -1, Face::Number);
     measures->addWidget(progressValue_);
     auto *unit = new QLabel(QStringLiteral("任务完成"), note);
     unit->setProperty("role", "muted");
-    unit->setFont(appFont(8.5));
+    setUiFont(unit, 8.5);
     measures->addWidget(unit, 1, Qt::AlignBottom);
     noteLayout->addLayout(measures);
     progressBar_ = makeProgressBar(note);
@@ -825,7 +845,7 @@ void MainWindow::buildDocks() {
     foot->setSpacing(3);
     observationDate_ = new QLabel(footer);
     observationDate_->setProperty("role", "muted");
-    observationDate_->setFont(appFont(9));
+    setUiFont(observationDate_, 9);
     foot->addWidget(observationDate_);
     auto *reset = makeButton(QStringLiteral("重置示例"), QStringLiteral("quiet"), footer);
     bindIcon(reset, SketchIcon::Reset, 16);
@@ -932,9 +952,95 @@ void MainWindow::revealMetrics() {
     metricsDock_->raise();
 }
 
+void MainWindow::updateShortcuts() {
+    bindings_ = Shortcuts::resolve(preferences_.shortcuts, true);
+    for (auto it = commands_.begin(); it != commands_.end(); ++it) {
+        QList<QKeySequence> keys;
+        for (const auto &key : bindings_.keys.value(it.key()))
+            if (!key.isEmpty()) keys << QKeySequence::fromString(key);
+        it.value()->setObjectName("command_" + it.key());
+        it.value()->setShortcuts(keys);
+        it.value()->setToolTip(bindings_.hint(it.key(), Shortcuts::name(it.key())));
+    }
+    const auto hint = [this](QAbstractButton *button, const QString &id, const QString &title) {
+        const auto text = bindings_.hint(id, title);
+        button->setToolTip(text);
+        button->setAccessibleDescription(text);
+    };
+    hint(backButton_, "back", "返回原画布和视角");
+    hint(forwardButton_, "forward", "前进");
+    hint(fitButton_, "fit", "适配全部");
+    hint(searchButton_, "search", "搜索");
+    const auto key = bindings_.label("search");
+    searchButton_->setText(key.isEmpty() ? QStringLiteral("搜索") : "搜索  " + key);
+    int index = 0;
+    for (const auto &id : {"canvas", "list", "gantt"}) hint(pages_->button(index++), id, Shortcuts::name(id));
+    graph_->setBindings(bindings_);
+    list_->setBindings(bindings_);
+    if (auto *save = detail_->findChild<QPushButton *>("submitDraft"))
+        hint(save, "save", "提交到当前项目。保存画布文件");
+}
+
+void MainWindow::openSettings(bool shortcuts) {
+    QPointer<QWidget> focus = QApplication::focusWidget();
+    Preferences saved;
+    if (editPreferences(this, store_, preferences_, project_.deepestTaskDepth(), saved, shortcuts))
+        applyPreferences(saved);
+    if (focus && focus->isVisible() && focus->isEnabled()) {
+        focus->window()->activateWindow();
+        focus->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+void MainWindow::changeTheme(bool dark) {
+    auto draft = preferences_;
+    draft.dark = dark;
+    Preferences saved;
+    const auto error = store_.save(preferences_, draft, saved);
+    if (error.isEmpty()) applyPreferences(saved);
+    else {
+        darkAction_->setChecked(preferences_.dark);
+        lightAction_->setChecked(!preferences_.dark);
+        prompt(this, "无法保存主题", error);
+    }
+}
+
+void MainWindow::applyPreferences(const Preferences &preferences) {
+    const auto previousFont = preferences_.font;
+    const auto previousConflicts = bindings_.suspended;
+    if (!defaultDocks_.isEmpty()) {
+        if (preferences_.windowGeneration != preferences.windowGeneration)
+            initialGeometry_ = saveGeometry();
+        if (preferences_.dockGeneration != preferences.dockGeneration) {
+            changedDocks_.clear();
+            entryDocks_ = saveState();
+        }
+    }
+    preferences_ = preferences;
+    project_.setMaxTaskDepth(preferences.maxDepth);
+    const bool found = applyFonts(preferences.font, preferences.scale);
+    lightAction_->setChecked(!preferences.dark);
+    darkAction_->setChecked(preferences.dark);
+    applyTheme(preferences.dark ? Theme::darkTheme() : Theme::light());
+    updateShortcuts();
+    updateCreation();
+    QStringList warnings;
+    if (!preferences.warning.isEmpty()) warnings << preferences.warning;
+    if (!found && previousFont != preferences.font) warnings << QStringLiteral("字体「%1」未安装，暂用工作台默认字体。").arg(preferences.font);
+    if (!bindings_.suspended.isEmpty() && !std::equal(bindings_.suspended.cbegin(), bindings_.suspended.cend(),
+                                                     previousConflicts.cbegin(), previousConflicts.cend()))
+        warnings << QStringLiteral("以下快捷键有冲突，已临时停用。%1").arg(bindings_.suspended.join("、"));
+    if (!warnings.isEmpty()) QTimer::singleShot(0, this, [this, warnings] {
+        const bool repairKeys = !bindings_.suspended.isEmpty();
+        if (prompt(this, "工作台偏好", warnings.join("\n"), repairKeys ? "打开设置" : "") == Decision::Accept && repairKeys)
+            openSettings(true);
+    });
+}
+
 void MainWindow::applyTheme(const Theme &theme) {
     theme_ = theme;
     theme_.apply(qApp);
+    refreshWidgetFonts(this);
     if (brand_) brand_->apply(theme_);
     const SketchIcon themeIcon = theme_.dark ? SketchIcon::Sun : SketchIcon::Moon;
     const auto themeTip = theme_.dark ? QStringLiteral("切换浅色") : QStringLiteral("切换深色");
@@ -979,8 +1085,8 @@ void MainWindow::refreshChrome() {
     }
     if (QAbstractButton *page = pages_->button(page_)) page->setChecked(true);
     stack_->setCurrentWidget(page_ == 0 && !hasPlan ? emptyPage_ : stack_->widget(page_));
-    createTaskAction_->setEnabled(hasPlan && page_ != 2);
-    createMilestoneAction_->setEnabled(hasPlan && page_ != 2);
+    updateCreation();
+    commands_["fit"]->setEnabled(hasPlan && page_ == 0);
     editActions_->setEnabled(hasPlan && page_ != 2);
     exportAction_->setEnabled(hasPlan);
     graphActions_->setVisible(page_ == 0 && hasPlan);
@@ -1122,7 +1228,25 @@ Decision MainWindow::askAboutDraft() {
                   QStringLiteral("保存"), QStringLiteral("放弃修改"));
 }
 
+void MainWindow::updateCreation() {
+    const auto target = page_ == TaskListPage ? list_->scope() : project_.canvas();
+    const auto reason = project_.creationError(target);
+    const bool enabled = page_ != 2 && !project_.scope().isEmpty() && reason.isEmpty();
+    for (auto *action : {createTaskAction_, createMilestoneAction_}) {
+        action->setEnabled(enabled);
+        action->setToolTip(reason.isEmpty() ? action->text() : reason);
+        action->setStatusTip(reason);
+    }
+    addChild_->setEnabled(enabled);
+    addChild_->setToolTip(reason.isEmpty() ? bindings_.hint("task", "新建子任务") : reason);
+}
+
 void MainWindow::createTask(const QString &kind, const QString &parent, const QPointF &point) {
+    const auto reason = project_.creationError(parent);
+    if (!reason.isEmpty()) {
+        status_->showMessage(reason, 6000);
+        return;
+    }
     if (!resolveDraft()) return;
     const auto id = createNodeDialog(this, &project_, kind, parent, point);
     if (id.isEmpty()) return;
@@ -1157,8 +1281,12 @@ void MainWindow::showListMenu(const QString &id, const QPoint &position) {
         connect(action, &QAction::triggered, this, command, Qt::QueuedConnection);
         return action;
     };
-    add(QStringLiteral("编辑任务"), [this, id] { inspect(id, true); });
-    add(QStringLiteral("新建子任务"), [this, id] { createTask("task", id, graph_->newNodePosition(id)); });
+    add(QStringLiteral("编辑任务"), [this, id] { inspect(id, true); })->setToolTip(bindings_.hint("edit", "编辑任务"));
+    auto *child = add(QStringLiteral("新建子任务"), [this, id] { createTask("task", id, graph_->newNodePosition(id)); });
+    const auto reason = project_.creationError(id);
+    child->setEnabled(reason.isEmpty());
+    child->setToolTip(reason);
+    menu->setToolTipsVisible(true);
     add(QStringLiteral("进入子任务画布"), [this, id] { navigate(id); });
     add(QStringLiteral("在图中定位"), [this, id] { locate(id); });
     menu->addSeparator();
@@ -1178,13 +1306,12 @@ void MainWindow::showListMenu(const QString &id, const QPoint &position) {
 }
 
 void MainWindow::moveTask(const QString &id, MoveTarget action) {
-    if (!resolveDraft()) return;
     QString target;
     std::string confirmation;
     if (action == MoveTarget::Choose) target = chooseMoveTarget(this, &project_, id, confirmation);
     else if (action == MoveTarget::Up) target = project_.canvasOf(project_.canvasOf(id));
     else if (action == MoveTarget::Root) target = project_.scope();
-    if (target.isEmpty()) return;
+    if (target.isEmpty() || !resolveDraft()) return;
     const auto original = currentLocation();
     QString error;
     const auto listState = page_ == TaskListPage ? std::make_optional(list_->moveState(id, target)) : std::nullopt;
@@ -1219,7 +1346,7 @@ void MainWindow::inspect(const QString &id, bool focusName) {
     }
     const bool opening = detailDock_->isHidden();
     detailDock_->show();
-    if (opening && !detailDock_->isFloating()) {
+    if (opening && !detailDock_->isFloating() && !viewDocks_.contains(page_)) {
         resizeDocks({detailDock_, followDock_}, {550, 240}, Qt::Vertical);
     }
     if (focusName) detail_->focusName();
@@ -1341,15 +1468,30 @@ void MainWindow::openScope(const QString &scope) {
 
 void MainWindow::setPage(int index) {
     if (!pages_->button(index)) return;
+    QPointer<QWidget> focus = QApplication::focusWidget();
     if (index != page_ && !resolveDraft()) {
         pages_->button(page_)->setChecked(true);
+        if (focus && focus->isVisible()) {
+            focus->window()->activateWindow();
+            focus->setFocus();
+        }
         return;
     }
+    const bool switching = index != page_ && !defaultDocks_.isEmpty();
+    const bool inspecting = detailDock_->isVisible() && !project_.inspectedId().isEmpty();
+    if (switching) captureDocks();
     if (index == TaskListPage && page_ != index) list_->sync();
     if (index == 2 && page_ != index) timeline_->sync();
     page_ = index;
     detail_->setReadOnly(index == 2);
     follow_->setReadOnly(index == 2);
+    if (switching) {
+        restoreDocks(viewDocks_.value(page_, defaultDocks_));
+        // A saved hidden inspector can mean the page had no task when last visited.
+        // Keep the active inspection available while switching between views.
+        if (inspecting) detailDock_->show();
+        entryDocks_ = saveState();
+    }
     refreshChrome();
     if (index == 0 && !project_.scope().isEmpty()) {
         graph_->showReady();
@@ -1363,7 +1505,66 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
-    QMainWindow::closeEvent(event);
+    if (persistLayouts()) QMainWindow::closeEvent(event);
+    else event->ignore();
+}
+
+namespace {
+void ensureVisible(QWidget *widget) {
+    const auto frame = widget->frameGeometry();
+    auto *screen = QGuiApplication::screenAt(frame.center());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+    const auto area = screen->availableGeometry();
+    if (area.contains(frame)) return;
+    const auto borders = frame.size() - widget->size();
+    widget->resize(widget->size().boundedTo(area.size() - borders));
+    const auto room = area.size() - widget->frameGeometry().size();
+    widget->move(qBound(area.left(), frame.left(), area.left() + qMax(0, room.width())),
+                 qBound(area.top(), frame.top(), area.top() + qMax(0, room.height())));
+}
+}
+
+void MainWindow::initializeLayouts() {
+    defaultDocks_ = saveState();
+    if (!preferences_.geometry.isEmpty()) {
+        restoring_ = true;
+        if (restoreGeometry(preferences_.geometry) && !isMaximized()) ensureVisible(this);
+        restoring_ = false;
+    }
+    initialGeometry_ = saveGeometry();
+    viewDocks_ = preferences_.docks;
+    if (viewDocks_.contains(page_)) restoreDocks(viewDocks_[page_]);
+    entryDocks_ = saveState();
+}
+
+void MainWindow::restoreDocks(const QByteArray &state) {
+    restoring_ = true;
+    if (!restoreState(state)) restoreState(defaultDocks_);
+    if (project_.inspectedId().isEmpty()) detailDock_->hide();
+    for (auto *dock : {planDock_, detailDock_, followDock_, metricsDock_})
+        if (dock->isFloating()) ensureVisible(dock);
+    restoring_ = false;
+}
+
+void MainWindow::captureDocks() {
+    const auto bytes = saveState();
+    viewDocks_[page_] = bytes;
+    if (bytes != entryDocks_) changedDocks_[page_] = bytes;
+}
+
+bool MainWindow::persistLayouts() {
+    if (defaultDocks_.isEmpty()) return true;
+    captureDocks();
+    const auto geometry = saveGeometry();
+    const auto window = preferences_.rememberWindow && geometry != initialGeometry_ ? geometry : QByteArray();
+    const auto docks = preferences_.rememberDocks ? changedDocks_ : QMap<int, QByteArray>();
+    while (true) {
+        const auto error = store_.saveLayout(preferences_, window, docks);
+        if (error.isEmpty()) return true;
+        const auto answer = prompt(this, "无法保存窗口布局", error, "重试", "继续退出");
+        if (answer != Decision::Accept) return answer == Decision::Discard;
+    }
 }
 
 void MainWindow::showEvent(QShowEvent *event) {
@@ -1374,14 +1575,14 @@ void MainWindow::showEvent(QShowEvent *event) {
     resizeDocks({detailDock_, followDock_}, {550, 260}, Qt::Vertical);
     if (page_ == 0 && !project_.scope().isEmpty()) graph_->setFocus(Qt::OtherFocusReason);
     QTimer::singleShot(0, this, [this] {
+        initializeLayouts();
         graph_->showReady();
-        defaultDocks_ = saveState();
     });
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event) {
     QMainWindow::resizeEvent(event);
-    if (laidOut_ && compact_ != (event->size().width() < 1150)) fitDockWidths();
+    if (laidOut_ && !restoring_ && compact_ != (event->size().width() < 1150)) fitDockWidths();
 }
 
 void MainWindow::fitDockWidths() {

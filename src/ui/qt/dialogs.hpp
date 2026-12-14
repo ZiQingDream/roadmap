@@ -18,7 +18,7 @@ private:
 };
 
 QString createPlanDialog(QWidget *parent, WorkbenchPresenter *project);
-bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const QString &target, const QString &moving, std::string &confirmation);
+bool confirmMoveSplit(QWidget *parent, const WorkbenchPresenter &project, const QString &target, const QString &moving, std::string &confirmation, QString &error);
 QString createNodeDialog(QWidget *parent, WorkbenchPresenter *project, const QString &kind, const QString &parentId,
                          const QPointF &position);
 enum class SearchTarget { Canvas, TaskList };

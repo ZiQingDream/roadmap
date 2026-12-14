@@ -61,6 +61,25 @@ class RuntimeLoggingTest(unittest.TestCase):
             timeout=15,
         )
 
+    def test_cli_ignores_preferences(self):
+        self.default_config.parent.mkdir(parents=True)
+        prefs = self.default_config.with_name("preferences.json")
+        output = self.directory / "sample.png"
+        check = self.launch("--check")
+        grab = self.launch("--grab", str(output), "--scope", "release")
+        self.assertEqual(grab.returncode, 0, grab.stderr)
+        expected = output.read_bytes()
+        self.assertFalse(prefs.exists())
+        for contents in [b'{"version":1,"dark":true,"scale":125,"maxTaskDepth":1}', b"{broken"]:
+            prefs.write_bytes(contents)
+            run = self.launch("--check")
+            self.assertEqual((run.returncode, run.stdout), (0, check.stdout))
+            run = self.launch("--grab", str(output), "--scope", "release")
+            self.assertEqual((run.returncode, run.stdout), (0, grab.stdout))
+            self.assertEqual(output.read_bytes(), expected)
+            self.assertEqual(prefs.read_bytes(), contents)
+            self.assertFalse(prefs.with_suffix(".json.lock").exists())
+
     def test_default_startup_logs_to_stderr_and_file(self):
         check = self.launch("--check")
 

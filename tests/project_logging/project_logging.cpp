@@ -271,6 +271,12 @@ private slots:
         QVERIFY(top.status == Status::Doing);
         QCOMPARE(top.total, 1);
         QCOMPARE(int(f.ids(Scope::plan(plan)).size()), depth);
+        QCOMPARE(f.session->deepestTaskDepth(), depth);
+        QVERIFY(f.session->tasks().editTask({{"2499"}, "Deep edit"}));
+        QVERIFY(f.session->save());
+        f.session = require(f.app->openProject(doc.path));
+        QCOMPARE(f.session->deepestTaskDepth(), depth);
+        QVERIFY(f.task({"2499"}).title == "Deep edit");
     }
 
     void identicalTitlesStayInTheirOwnPlans() {

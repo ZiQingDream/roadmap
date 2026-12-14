@@ -1,5 +1,7 @@
 #include "theme.hpp"
 
+#include <QFontDatabase>
+#include <QVariant>
 #include <QLocale>
 #include <QPainter>
 #include <QPainterPath>
@@ -7,6 +9,9 @@
 #include <QPalette>
 
 namespace {
+
+QString selectedFamily;
+qreal fontScale = 1;
 
 QString hex(const QColor &color) {
     return color.name(QColor::HexRgb);
@@ -345,6 +350,35 @@ QProgressBar *makeProgressBar(QWidget *parent) {
     return new PencilProgress(parent);
 }
 
+void setUiFont(QWidget *widget, qreal points, int weight, Face face) {
+    // Always derive from the design size. Repeated changes never scale the last rounded size.
+    widget->setProperty("designPoints", points);
+    widget->setProperty("designWeight", weight);
+    widget->setProperty("designFace", int(face));
+    switch (face) {
+    case Face::Body: widget->setFont(appFont(points, weight)); break;
+    case Face::Number: widget->setFont(numberFont(points)); break;
+    default: widget->setFont(displayFont(points, face == Face::Handwriting)); break;
+    }
+}
+
+bool applyFonts(const QString &family, int scale) {
+    const bool available = family.isEmpty() || QFontDatabase().families().contains(family);
+    selectedFamily = available ? family : QString();
+    fontScale = scale / 100.0;
+    qApp->setFont(appFont(12));
+    return available;
+}
+
+void refreshWidgetFonts(QWidget *root) {
+    for (auto *widget : root->findChildren<QWidget *>()) {
+        const auto points = widget->property("designPoints");
+        if (points.isValid())
+            setUiFont(widget, points.toDouble(), widget->property("designWeight").toInt(),
+                      Face(widget->property("designFace").toInt()));
+    }
+}
+
 QFont displayFont(qreal pointSize, bool handwritten) {
     QFont font;
     if (handwritten)
@@ -353,14 +387,15 @@ QFont displayFont(qreal pointSize, bool handwritten) {
     else
         font.setFamilies({QStringLiteral("Noto Serif CJK SC"), QStringLiteral("Songti SC"), QStringLiteral("SimSun")});
     font.setStyleHint(QFont::Serif);
-    font.setPointSizeF(pointSize);
+    if (!selectedFamily.isEmpty()) font.setFamilies({selectedFamily});
+    font.setPointSizeF(pointSize * fontScale);
     font.setBold(true);
     return font;
 }
 
 QFont numberFont(qreal pointSize) {
     QFont font = displayFont(pointSize);
-    font.setFamilies({QStringLiteral("Georgia"), QStringLiteral("Noto Serif CJK SC")});
+    if (selectedFamily.isEmpty()) font.setFamilies({QStringLiteral("Georgia"), QStringLiteral("Noto Serif CJK SC")});
     font.setItalic(true);
     return font;
 }
@@ -376,9 +411,9 @@ QColor statusInk(StatusTone tone, const Theme &theme) {
 }
 
 QFont appFont(qreal pointSize, int weight) {
-    QFont font(QStringLiteral("Noto Sans CJK SC"));
+    QFont font(selectedFamily.isEmpty() ? QStringLiteral("Noto Sans CJK SC") : selectedFamily);
     font.setStyleHint(QFont::SansSerif);
-    font.setPointSizeF(pointSize);
+    font.setPointSizeF(pointSize * fontScale);
     if (weight >= 0) font.setWeight(static_cast<QFont::Weight>(weight));
     return font;
 }
@@ -388,7 +423,7 @@ QPushButton *makeButton(const QString &text, const QString &role, QWidget *paren
     button->setProperty("role", role);
     button->setCursor(Qt::PointingHandCursor);
     button->setMinimumHeight(role == QLatin1String("segment") || role == QLatin1String("tab") ? 32 : 35);
-    button->setFont(appFont(10.5, QFont::Medium));
+    setUiFont(button, 10.5, QFont::Medium);
     return button;
 }
 

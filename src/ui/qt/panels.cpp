@@ -26,6 +26,8 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QShortcut>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QStyledItemDelegate>
 #include <QStyleOptionButton>
 #include <QTableWidget>
@@ -39,7 +41,7 @@ namespace {
 
 QLabel *textLabel(const QString &text, qreal size, int weight, const QString &role = {}) {
     auto *label = new QLabel(text);
-    label->setFont(appFont(size, weight));
+    setUiFont(label, size, weight);
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
     if (!role.isEmpty()) label->setProperty("role", role);
@@ -135,7 +137,8 @@ void FollowPanel::sync() {
             contents->addWidget(textLabel(meta.join(QStringLiteral(" · ")), 8.5, QFont::Normal, QStringLiteral("muted")), 1, 1, 1, 2);
             contents->setColumnStretch(1, 1);
             summary->setAccessibleName(QStringLiteral("%1，%2，%3").arg(node->title, dateText(row.date), meta.join(QStringLiteral("，"))));
-            summary->setToolTip(project_->path(row.id));
+            summary->setToolTip(project_->path(row.id) + "\n" + meta.join(" · "));
+            summary->setMinimumHeight(contents->sizeHint().height() + 4);
             for (auto *label : summary->findChildren<QLabel *>()) label->setAttribute(Qt::WA_TransparentForMouseEvents);
             rowLayout->addWidget(summary, 1);
             connect(summary, &QPushButton::clicked, this, [this, id = row.id] {
@@ -268,7 +271,7 @@ public:
     explicit ParentTaskLink(QWidget *parent) : QPushButton(parent) {
         setProperty("role", QStringLiteral("link"));
         setCursor(Qt::PointingHandCursor);
-        setFont(appFont(10.5, QFont::Medium));
+        setUiFont(this, 10.5, QFont::Medium);
         setMinimumHeight(24);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     }
@@ -302,7 +305,7 @@ DetailPanel::DetailPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget
     outer->setSpacing(4);
     kind_ = textLabel({}, 9.5, QFont::Medium, QStringLiteral("accent"));
     title_ = textLabel({}, 17, QFont::Bold);
-    title_->setFont(displayFont(17));
+    setUiFont(title_, 17, -1, Face::Heading);
     title_->setMaximumHeight(title_->fontMetrics().lineSpacing() * 2);
     plan_ = textLabel({}, 10, QFont::Normal, QStringLiteral("muted"));
     plan_->setWordWrap(false);
@@ -320,7 +323,7 @@ DetailPanel::DetailPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget
     badges_ = new QLabel(this);
     badges_->setTextFormat(Qt::RichText);
     badges_->setWordWrap(true);
-    badges_->setFont(appFont(9.5));
+    setUiFont(badges_, 9.5);
     badges_->setContentsMargins(0, 2, 0, 3);
     outer->addWidget(kind_);
     outer->addWidget(title_);
@@ -380,7 +383,7 @@ DetailPanel::DetailPanel(WorkbenchPresenter *project, QWidget *parent) : QWidget
     buttons->setContentsMargins(0, 0, 0, 0);
     auto *cancel = makeButton(QStringLiteral("取消"), QStringLiteral("quiet"), buttons_);
     auto *save = makeButton(QStringLiteral("保存修改"), QStringLiteral("primary"), buttons_);
-    save->setToolTip(QStringLiteral("提交到当前项目。按 Ctrl+S 保存画布文件。"));
+    save->setObjectName("submitDraft");
     buttons->addWidget(cancel);
     buttons->addWidget(save, 1);
     outer->addWidget(buttons_);
@@ -457,6 +460,9 @@ void DetailPanel::sync(bool resetScroll) {
     form_->setEnabled(!readOnly_);
     buttons_->setVisible(node && !readOnly_);
     create_->setVisible(!readOnly_);
+    const auto reason = project_->creationError(lastNode_);
+    create_->setEnabled(reason.isEmpty());
+    create_->setToolTip(reason);
     record_->setVisible(!readOnly_);
     if (resetScroll || switched) scroll_->verticalScrollBar()->setValue(0);
     if (!node) {
@@ -827,10 +833,10 @@ TaskListPanel::TaskListPanel(WorkbenchPresenter *project, QWidget *parent) : QWi
     table_->setColumnWidth(3, 69);
     table_->setColumnWidth(4, 125);
     table_->setColumnWidth(5, 105);
-    table_->setFont(appFont(10));
+    setUiFont(table_, 10);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    filter_ = new TaskFilter(project_, QStringLiteral("清单范围"), this, [this] { sync(); });
+    filter_ = new TaskFilter(project_, QStringLiteral("清单范围"), this, [this] { sync(); emit scopeChanged(); });
     auto *tools = new QHBoxLayout;
     tools->setContentsMargins(12, 8, 12, 0);
     tools->addWidget(filter_);
@@ -862,9 +868,22 @@ TaskListPanel::TaskListPanel(WorkbenchPresenter *project, QWidget *parent) : QWi
         if (column == 0 && item && item->isSelected()) emit editRequested(item->data(Qt::UserRole).toString());
     };
     connect(table_, &QTableWidget::cellDoubleClicked, this, edit);
-    auto *editShortcut = new QShortcut(QKeySequence(Qt::Key_F2), table_);
-    editShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(editShortcut, &QShortcut::activated, this, [this, edit] { edit(table_->currentRow(), 0); });
+}
+
+void TaskListPanel::setBindings(const Shortcuts::Bindings &bindings) {
+    qDeleteAll(editShortcuts_);
+    editShortcuts_.clear();
+    table_->setAccessibleDescription(bindings.hint("edit", "编辑任务"));
+    for (const auto &key : bindings.keys.value("edit")) {
+        if (key.isEmpty()) continue;
+        auto *shortcut = new QShortcut(QKeySequence::fromString(key), table_);
+        editShortcuts_.append(shortcut);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated, this, [this] {
+            const auto *item = table_->item(table_->currentRow(), 0);
+            if (item && item->isSelected()) emit editRequested(item->data(Qt::UserRole).toString());
+        });
+    }
 }
 
 WorkbenchPresenter::ListMoveState TaskListPanel::moveState(const QString &id, const QString &target) const {
@@ -1049,7 +1068,7 @@ void TaskListPanel::sync() {
         const auto icon = node->milestone ? SketchIcon::Diamond
                         : info.leaf ? SketchIcon::Task : SketchIcon::Folder;
         table_->insertRow(row);
-        table_->setRowHeight(row, 45);
+        table_->setRowHeight(row, qMax(45, table_->fontMetrics().height() + 14));
         auto *name = new QTableWidgetItem(sketchIcon(icon, ancestor ? theme_.muted : theme_.interactive), node->title);
         name->setData(branchLinesRole, entry.lines);
         if (!info.leaf) name->setData(Qt::AccessibleDescriptionRole, ratioText(info.done, info.total));
@@ -1106,8 +1125,10 @@ void TaskListPanel::updateSelection() {
 
 namespace {
 
-constexpr int ganttHeaderHeight = 44;
-constexpr int ganttRowHeight = 64;
+int ganttLine() { return qMax(18, QFontMetrics(appFont(10.5)).height()); }
+int ganttTitle() { return qMax(20, QFontMetrics(appFont(12, QFont::Medium)).height()); }
+int ganttHeader() { return 8 + 2 * ganttLine(); }
+int ganttRow() { return 8 + ganttTitle() + 2 * ganttLine(); }
 constexpr int ganttPadding = 30;
 constexpr qreal ganttDayWidth = 36;
 
@@ -1124,7 +1145,7 @@ void drawGanttDependency(QPainter &painter, const QPointF &from, const QPointF &
         path.lineTo(bend, from.y());
         path.lineTo(bend, to.y());
     } else {
-        const qreal lane = ganttRowHeight / 2 - 5;
+        const qreal lane = ganttRow() / 2 - 5;
         const qreal y = to.y() + (from.y() < to.y() ? -lane : lane);
         path.lineTo(from.x() + gap, from.y());
         path.lineTo(from.x() + gap, y);
@@ -1224,7 +1245,7 @@ void TimelinePanel::sync() {
 }
 
 QRect TimelinePanel::plot() const {
-    return rect().adjusted(0, 52, 0, 0);
+    return rect().adjusted(0, qMax(52, currentButton_->geometry().bottom() + 9), 0, 0);
 }
 
 void TimelinePanel::paintEvent(QPaintEvent *) {
@@ -1233,8 +1254,11 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     painter.fillRect(rect(), theme_.surface);
     painter.fillRect(QRect(0, 0, width(), 52), theme_.surface);
     const QRect area = plot();
-    const int rail = qMin(216, width() / 2);
-    const QRect body = area.adjusted(0, ganttHeaderHeight, 0, 0);
+    const int dateWidth = QFontMetrics(appFont(10.5)).horizontalAdvance("2026-12-30") + 6;
+    const int rail = qMin(qMax(216, 24 + dateWidth * 2), width() / 2);
+    const int line = ganttLine();
+    const int titleHeight = ganttTitle();
+    const QRect body = area.adjusted(0, ganttHeader(), 0, 0);
     const QRect chart = body.adjusted(rail, 0, 0, 0);
     rows_.clear();
     if (chart.isEmpty()) return;
@@ -1269,19 +1293,19 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     }
 
     painter.fillRect(QRect(0, body.top(), rail, body.height()), theme_.sidebar);
-    painter.fillRect(QRect(0, area.top(), width(), ganttHeaderHeight), theme_.surface);
+    painter.fillRect(QRect(0, area.top(), width(), ganttHeader()), theme_.surface);
     const int dateColumn = (rail - 24) / 2;
     const int startColumn = 12;
     const int endColumn = startColumn + dateColumn;
     painter.setFont(appFont(10.5, QFont::Medium));
     painter.setPen(theme_.text);
-    painter.drawText(QRect(12, area.top() + 4, rail - 24, 18), Qt::AlignVCenter, QStringLiteral("任务 / 里程碑"));
+    painter.drawText(QRect(12, area.top() + 4, rail - 24, line), Qt::AlignVCenter, QStringLiteral("任务 / 里程碑"));
     painter.setFont(appFont(10.5));
     painter.setPen(theme_.muted);
-    painter.drawText(QRect(startColumn, area.top() + 22, rail - 24, 18), Qt::AlignVCenter,
+    painter.drawText(QRect(startColumn, area.top() + 4 + line, rail - 24, line), Qt::AlignVCenter,
                      original_ ? QStringLiteral("原定截止日") : QStringLiteral("起始日期"));
     if (!original_) {
-        painter.drawText(QRect(endColumn, area.top() + 22, dateColumn, 18), Qt::AlignVCenter, QStringLiteral("终止日期"));
+        painter.drawText(QRect(endColumn, area.top() + 4 + line, dateColumn, line), Qt::AlignVCenter, QStringLiteral("终止日期"));
     }
     painter.setPen(theme_.hairline);
     painter.drawLine(rail, area.top(), rail, height());
@@ -1300,7 +1324,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     }
     const qreal dayWidth = ganttDayWidth * zoom_;
     origin_.setX(qBound(0, origin_.x(), qMax(0, qCeil(span * dayWidth + 2 * ganttPadding - chart.width()))));
-    origin_.setY(qBound(0, origin_.y(), qMax(0, int(marks.size()) * ganttRowHeight - body.height())));
+    origin_.setY(qBound(0, origin_.y(), qMax(0, int(marks.size()) * ganttRow() - body.height())));
     const qreal axisLeft = chart.left() + ganttPadding - origin_.x();
     const auto xFor = [&](const QDate &date) { return axisLeft + minDate.daysTo(date) * dayWidth; };
 
@@ -1309,8 +1333,8 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     QHash<QString, qsizetype> byId;
     for (qsizetype index = 0; index < marks.size(); ++index) {
         auto &mark = marks[index];
-        const qreal top = body.top() + index * ganttRowHeight - origin_.y();
-        const qreal center = top + ganttRowHeight / 2.0;
+        const qreal top = body.top() + index * ganttRow() - origin_.y();
+        const qreal center = top + ganttRow() / 2.0;
         const qreal start = xFor(mark.start.isValid() ? mark.start : mark.end);
         const qreal end = xFor(mark.end.isValid() ? mark.end : mark.start);
         mark.startPoint = QPointF(start, center);
@@ -1318,20 +1342,20 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         mark.shape = QRectF(start, center - 7, end - start, 14);
         if (start == end) mark.shape.adjust(-7, 0, 7, 0);
         else if (mark.milestone()) mark.shape.adjust(0, 0, 7, 0);
-        const QRectF label(0, top, rail, ganttRowHeight);
+        const QRectF label(0, top, rail, ganttRow());
         rows_.append({mark.node->id, label.intersected(body), mark.shape.adjusted(-6, -7, 6, 7).intersected(chart)});
         byId.insert(mark.node->id, index);
         if (!label.intersects(body)) continue;
 
         if (mark.node->id == project_->inspectedId()) {
-            painter.fillRect(QRectF(0, top, width(), ganttRowHeight), theme_.soft);
-            painter.fillRect(QRectF(0, top, 3, ganttRowHeight), theme_.interactive);
+            painter.fillRect(QRectF(0, top, width(), ganttRow()), theme_.soft);
+            painter.fillRect(QRectF(0, top, 3, ganttRow()), theme_.interactive);
         }
         painter.setPen(theme_.hairline);
         painter.drawLine(QPointF(0, label.bottom()), QPointF(width(), label.bottom()));
         painter.setPen(theme_.text);
         painter.setFont(appFont(12, QFont::Medium));
-        painter.drawText(QRectF(12, top + 4, rail - 24, 20), Qt::AlignVCenter,
+        painter.drawText(QRectF(12, top + 4, rail - 24, titleHeight), Qt::AlignVCenter,
                          painter.fontMetrics().elidedText(mark.node->title, Qt::ElideRight, rail - 24));
         QStringList metadata;
         if (!mark.node->owner.isEmpty()) metadata << mark.node->owner;
@@ -1340,13 +1364,13 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         if (mark.info.conflict) metadata << QStringLiteral("日期冲突");
         painter.setFont(appFont(10.5));
         painter.setPen(theme_.muted);
-        painter.drawText(QRectF(12, top + 24, rail - 24, 17), Qt::AlignVCenter,
+        painter.drawText(QRectF(12, top + 4 + titleHeight, rail - 24, line), Qt::AlignVCenter,
                          painter.fontMetrics().elidedText(metadata.join(QStringLiteral(" · ")), Qt::ElideRight, rail - 24));
         painter.setPen(theme_.text);
-        painter.drawText(QRectF(startColumn, top + 42, dateColumn, 17), Qt::AlignVCenter,
+        painter.drawText(QRectF(startColumn, top + 4 + titleHeight + line, dateColumn, line), Qt::AlignVCenter,
                          ganttDate(original_ ? mark.end : mark.start));
         if (!original_) {
-            painter.drawText(QRectF(endColumn, top + 42, dateColumn, 17), Qt::AlignVCenter, ganttDate(mark.end));
+            painter.drawText(QRectF(endColumn, top + 4 + titleHeight + line, dateColumn, line), Qt::AlignVCenter, ganttDate(mark.end));
         }
     }
     painter.restore();
@@ -1360,7 +1384,7 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
     const qint64 gridStep = dayWidth >= 10 ? 1 : labelStep;
     const qint64 from = qMax<qint64>(-gridStep, qFloor((chart.left() - axisLeft) / dayWidth));
     const qint64 to = qMin<qint64>(span + labelStep, qCeil((chart.right() - axisLeft) / dayWidth));
-    drawGanttLegend(painter, QRect(chart.left() + 12, area.top() + 2, chart.width() - 24, 18), theme_);
+    drawGanttLegend(painter, QRect(chart.left() + 12, area.top() + 2, chart.width() - 24, line), theme_);
     int lastLabelRight = chart.left();
     for (qint64 day = qFloor(qreal(from) / gridStep) * gridStep; day <= to; day += gridStep) {
         const QDate date = minDate.addDays(day);
@@ -1375,9 +1399,9 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         const int left = qBound(chart.left() + 4, qRound(x - labelWidth / 2.0), chart.right() - labelWidth - 4);
         if (left < lastLabelRight) continue;
         const bool today = date == project_->today();
-        if (today) painter.fillRect(QRectF(left - 3, area.top() + 22, labelWidth + 6, 18), theme_.soft);
+        if (today) painter.fillRect(QRectF(left - 3, area.top() + 4 + line, labelWidth + 6, line), theme_.soft);
         painter.setPen(today ? theme_.interactive : theme_.muted);
-        painter.drawText(QRectF(left, area.top() + 22, labelWidth, 18), Qt::AlignVCenter, label);
+        painter.drawText(QRectF(left, area.top() + 4 + line, labelWidth, line), Qt::AlignVCenter, label);
         lastLabelRight = left + labelWidth + 8;
     }
     painter.restore();
@@ -1433,10 +1457,24 @@ void TimelinePanel::paintEvent(QPaintEvent *) {
         if (!original_ && singleDate && (!mark.milestone() || mark.start.isValid())) {
             painter.setFont(appFont(10.5));
             painter.setPen(theme_.muted);
-            painter.drawText(QRectF(mark.endPoint.x() - 25, mark.endPoint.y() - 27, 50, 17), Qt::AlignCenter,
+            painter.drawText(QRectF(mark.endPoint.x() - 25, mark.endPoint.y() - 10 - line, 50, line), Qt::AlignCenter,
                              mark.start.isValid() ? QStringLiteral("起始") : QStringLiteral("终止"));
         }
     }
+}
+
+bool TimelinePanel::event(QEvent *event) {
+    if (event->type() == QEvent::ToolTip) {
+        auto *help = static_cast<QHelpEvent *>(event);
+        for (const auto &row : rows_) {
+            if (!row.labelArea.contains(help->pos()) && !row.markerArea.contains(help->pos())) continue;
+            if (const auto *task = project_->node(row.id)) {
+                QToolTip::showText(help->globalPos(), project_->path(row.id) + "\n" + task->owner, this);
+                return true;
+            }
+        }
+    }
+    return QWidget::event(event);
 }
 
 void TimelinePanel::mousePressEvent(QMouseEvent *event) {
@@ -1463,9 +1501,9 @@ void TimelinePanel::keyPressEvent(QKeyEvent *event) {
     if (event->key() == Qt::Key_End) index = last;
     else if (event->key() != Qt::Key_Home && selected != rows_.cend())
         index = qBound(0, int(selected - rows_.cbegin()) + (event->key() == Qt::Key_Down ? 1 : -1), last);
-    const int bodyHeight = qMax(ganttRowHeight, plot().height() - ganttHeaderHeight);
-    origin_.setY(qBound(qMax(0, (index + 1) * ganttRowHeight - bodyHeight),
-                      origin_.y(), index * ganttRowHeight));
+    const int bodyHeight = qMax(ganttRow(), plot().height() - ganttHeader());
+    origin_.setY(qBound(qMax(0, (index + 1) * ganttRow() - bodyHeight),
+                      origin_.y(), index * ganttRow()));
     emit openRequested(rows_.at(index).id);
     update();
     event->accept();

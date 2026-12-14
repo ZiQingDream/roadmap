@@ -49,7 +49,8 @@ int main(int argc, char *argv[]) {
         else if (arg == QLatin1String("--page") && index + 1 < argc) page = QString::fromLocal8Bit(argv[++index]).toInt();
         else if (arg == QLatin1String("--check")) check = true;
     }
-    logging.configure(config->logging, {config->path, check ? QString() : grabPath});
+    const auto preferences = PreferenceStore::defaultPath();
+    logging.configure(config->logging, {config->path, check ? QString() : grabPath, preferences, preferences + ".lock"});
     qCDebug(appLog, "operation=config.load result=success source=%s", config->source);
     qCInfo(appLog, "operation=app.start result=success");
     if (check) {
@@ -74,7 +75,8 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    MainWindow window(scope.isEmpty() ? WorkbenchPresenter::InitialContent::Empty : WorkbenchPresenter::InitialContent::Sample);
+    MainWindow window(scope.isEmpty() ? WorkbenchPresenter::InitialContent::Empty : WorkbenchPresenter::InitialContent::Sample,
+                      nullptr, grabPath.isEmpty() ? preferences : QString());
     if (!scope.isEmpty()) window.openScope(scope);
     if (page != 0) window.setPage(page);
     window.show();

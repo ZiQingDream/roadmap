@@ -83,6 +83,9 @@ public:
     bool openCanvas(const QString &path, Editor &editor, QString *error);
 
     QString filePath() const;
+    void setMaxTaskDepth(int limit);
+    int deepestTaskDepth() const { return session_->deepestTaskDepth(); }
+    QString creationError(const QString &parent) const;
     bool dirty() const { return session_->dirty(); }
     void reset();
     static roadmap::Session open(const QString &path, QString *error);
@@ -131,7 +134,7 @@ public:
     QString focusMilestone(const QString &plan) const;
 
     QString createPlan(const QString &name, QString *error);
-    std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}) const;
+    std::optional<SplitImpact> splitImpact(const QString &parentId, const QString &movingId = {}, QString *error = nullptr) const;
     QString createNode(const QString &title, const QString &kind, const QString &plan, const QString &parent,
                        const QPointF &position, QString *error, const Edit *defaults = nullptr,
                        const std::string &confirmation = {});
@@ -169,6 +172,7 @@ private:
     roadmap::Scope queryScope(const QString &scope) const;
     roadmap::Canvas layer(const QString &id) const;
     const roadmap::Relations &relations(const QString &id) const;
+    int maxDepth_ = 0;
     roadmap::Session session_;
     std::unique_ptr<roadmap::ISubscription> subscription_;
     QString title_, inspectedId_;

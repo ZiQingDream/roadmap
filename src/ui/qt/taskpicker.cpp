@@ -179,8 +179,10 @@ QString chooseMoveTarget(QWidget *parent, WorkbenchPresenter *project, const QSt
     auto *selector = new TaskTree(project, QStringLiteral("将「%1」移至").arg(project->node(id)->title), &dialog, id);
     dialog.fields->addWidget(selector);
     QObject::connect(dialog.confirm, &QPushButton::clicked, &dialog, [&] {
-        if (!confirmMoveSplit(&dialog, *project, selector->id(), id, confirmation)) {
-            dialog.reject();
+        QString error;
+        if (!confirmMoveSplit(&dialog, *project, selector->id(), id, confirmation, error)) {
+            if (error.isEmpty()) dialog.reject();
+            else dialog.finish(false, error);
             return;
         }
         dialog.finish(!selector->id().isEmpty(), QStringLiteral("请选择有效的目标。"));
